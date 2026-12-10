@@ -109,8 +109,12 @@ TEST_CASE("golden wav compare fails for a missing golden and writes the actual w
 TEST_CASE("golden wav compare accepts differences up to the tolerance only") {
     const TemporaryFolder temporary("golden_wav_tolerance");
     const std::string folder = copy_golden(temporary, "sine_440_880_stereo");
+    // Two sines with one changed sample each. Each comes from its own
+    // make_sine() call: GCC 14 at -O3 gives a false null pointer warning for
+    // an index into a copied vector.
     WavAudio near = make_sine(0.5, 0.25);
-    WavAudio far = near;
+    WavAudio far = make_sine(0.5, 0.25);
+    REQUIRE(near.samples.size() > 100 && far.samples.size() > 100);
     near.samples[100] += 0.5e-5F;
     far.samples[100] += 2e-5F;
     CHECK(matches_golden_wav(folder, "sine_440_880_stereo", near));

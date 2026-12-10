@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -98,11 +97,19 @@ bool read_samples(std::string_view chunk, WavAudio& audio) {
 } // namespace
 
 std::optional<WavAudio> read_wav(std::string_view path) {
-    std::ifstream file(to_path(path), std::ios::binary);
+    // Read with one read() call: GCC 14 at -O3 gives a false null pointer
+    // warning for istreambuf_iterator.
+    std::ifstream file(to_path(path), std::ios::binary | std::ios::ate);
+    const std::streamoff file_size = file.tellg();
+    if (!file || file_size < 0) {
+        return std::nullopt;
+    }
+    std::string bytes(static_cast<std::size_t>(file_size), '\0');
+    file.seekg(0);
+    file.read(bytes.data(), file_size);
     if (!file) {
         return std::nullopt;
     }
-    const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     const std::string_view view(bytes);
     constexpr std::size_t riff_header = 12;
     constexpr std::size_t chunk_header = 8;
