@@ -38,14 +38,6 @@ constexpr std::uint64_t max_data_bytes = std::numeric_limits<std::uint32_t>::max
 
 constexpr std::uint32_t bytes_per_sample = 4;
 
-// The speaker positions of the channel order of rkau_context_desc, as a
-// WAVE_FORMAT_EXTENSIBLE channel mask: front left, front right, front
-// center, low frequency, back left, back right (5.1), then side left and
-// side right (7.1).
-constexpr std::uint32_t mask_stereo = 0x3;
-constexpr std::uint32_t mask_5_1 = 0x3F;
-constexpr std::uint32_t mask_7_1 = 0x63F;
-
 constexpr std::uint32_t byte_mask = 0xFF;
 constexpr std::uint32_t byte_bits = 8;
 constexpr std::uint32_t u16_mask = 0xFFFF;
@@ -178,24 +170,14 @@ void remove_file(const NativePath& name) noexcept {
 #endif
 }
 
-std::uint32_t channel_mask(std::uint32_t channel_count) noexcept {
-    switch (channel_count) {
-    case rakit::audio::surround_5_1_channels:
-        return mask_5_1;
-    case rakit::audio::surround_7_1_channels:
-        return mask_7_1;
-    default:
-        return mask_stereo;
-    }
-}
-
 // The open WAV file of one writer. It writes to a partial file next to the
 // path, and gives it the name of the path only when the file is complete, so
 // that a render that fails never replaces an earlier file.
 class WavWriter {
   public:
-    WavWriter(std::string_view path, std::uint32_t channel_count) noexcept
-        : path_(path, ""), partial_path_(path, ".partial"), channel_count_(channel_count) {}
+    WavWriter(std::string_view path, const rakit::audio::OutputLayout& layout) noexcept
+        : path_(path, ""), partial_path_(path, ".partial"), channel_count_(layout.channel_count),
+          speaker_mask_(layout.speaker_mask) {}
     ~WavWriter() {
         if (file_ != nullptr) {
             std::fclose(file_);
@@ -297,7 +279,7 @@ class WavWriter {
         out.u16(bits);
         out.u16(extension_size);
         out.u16(bits);
-        out.u32(channel_mask(channel_count_));
+        out.u32(speaker_mask_);
         out.text(float_sub_format);
         out.text("fact");
         out.u32(fact_size);
@@ -327,6 +309,7 @@ class WavWriter {
     NativePath partial_path_;
     std::FILE* file_ = nullptr;
     std::uint32_t channel_count_;
+    std::uint32_t speaker_mask_;
     std::uint64_t data_bytes_ = 0;
     bool failed_ = false;
 };
@@ -352,11 +335,11 @@ extern "C" rkau_result rkau_desktop_wav_writer_create(const char* path, std::siz
     if (path == nullptr) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    if (!rakit::audio::is_supported_sample_rate(sample_rate) ||
-        !rakit::audio::is_supported_channel_count(channel_count)) {
+    const rakit::audio::OutputLayout* layout = rakit::audio::find_output_layout(channel_count);
+    if (!rakit::audio::is_supported_sample_rate(sample_rate) || layout == nullptr) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    auto* writer = new (std::nothrow) WavWriter(std::string_view(path, path_length), channel_count);
+    auto* writer = new (std::nothrow) WavWriter(std::string_view(path, path_length), *layout);
     if (writer == nullptr) {
         return RKAU_ERROR_OUT_OF_MEMORY;
     }
