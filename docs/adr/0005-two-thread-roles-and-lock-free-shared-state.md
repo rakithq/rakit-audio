@@ -35,8 +35,11 @@ game thread, the audio device and its callback thread.
    ring of stream blocks for each active stream, and a block of debug data
    that the audio thread writes and the game thread reads.
 3. No function takes a lock, waits, or allocates memory on the audio thread.
-   A full queue drops the new item and counts the drop in the debug data;
-   it never blocks.
+   A full queue never blocks. A full queue from the audio thread drops the
+   new item and counts the drop in the debug data. The command queue from
+   the game thread loses nothing: the game thread keeps each change that
+   does not fit and sends it at the next `rkau_context_update` (amended
+   2026-12-10, with the first command queue).
 4. The host must not call `rkau_context_destroy` while `rkau_context_render`
    runs. The host stops its audio callback first.
 5. This replaces rule 7.3 of docs/c-api-rules.md in this repository. Other

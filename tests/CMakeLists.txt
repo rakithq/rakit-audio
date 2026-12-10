@@ -97,8 +97,8 @@ rakit_add_test(rakit_audio_capi_tests
 target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 
-# The stress test of the two thread roles. CI runs all tests with
-# ThreadSanitizer too.
+# The stress test of the two thread roles. CI runs it with ThreadSanitizer
+# too (the ci-tsan preset builds and runs only this test).
 find_package(Threads REQUIRED)
 rakit_add_test(rakit_audio_thread_tests
     SOURCES capi/thread_tests.cpp

@@ -423,10 +423,12 @@ typedef uint64_t rkau_instance;
  * through the file interface of the context.
  *
  * Each event is a table [events.NAME] with `sounds`, a list of paths
- * relative to the folder of the event file, and an optional `bus`. The
- * diagnostics callback gets each warning and error. A missing or broken
- * sound file is a warning: its event loads and plays no sound. On failure,
- * the context does not change.
+ * relative to the folder of the event file, and an optional `bus`. A sound
+ * file is a WAV file with 16-bit or 24-bit PCM or 32-bit float samples, 1
+ * or 2 channels, and 1000 to 384000 frames per second. The diagnostics
+ * callback gets each warning and error. A missing or broken sound file, or
+ * an event with no sound path, is a warning: the event loads and plays no
+ * sound. On failure, the context does not change.
  *
  * @param context The context.
  * @param path The path of the event file (UTF-8, `path_length` bytes, with
