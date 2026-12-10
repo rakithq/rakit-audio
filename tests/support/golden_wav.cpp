@@ -27,10 +27,6 @@ constexpr std::uint16_t float_bits = 32;
 constexpr std::string_view float_guid_tail{
     "\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x71", 14};
 
-std::filesystem::path to_path(std::string_view utf8) {
-    return {std::u8string(utf8.begin(), utf8.end())};
-}
-
 std::uint16_t read_u16(std::string_view bytes, std::size_t offset) noexcept {
     const auto low = static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset]));
     const auto high = static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset + 1]));
@@ -97,10 +93,14 @@ bool read_samples(std::string_view chunk, WavAudio& audio) {
 
 } // namespace
 
+std::filesystem::path utf8_path(std::string_view utf8) {
+    return {std::u8string(utf8.begin(), utf8.end())};
+}
+
 std::optional<std::string> read_file_bytes(std::string_view path) {
     // Read with one read() call: GCC 14 at -O3 gives a false null pointer
     // warning for istreambuf_iterator.
-    std::ifstream file(to_path(path), std::ios::binary | std::ios::ate);
+    std::ifstream file(utf8_path(path), std::ios::binary | std::ios::ate);
     const std::streamoff file_size = file.tellg();
     if (!file || file_size < 0) {
         return std::nullopt;
@@ -170,7 +170,7 @@ bool write_wav(std::string_view path, const WavAudio& audio) {
     for (const float sample : audio.samples) {
         append_u32(bytes, std::bit_cast<std::uint32_t>(sample));
     }
-    std::ofstream file(to_path(path), std::ios::binary);
+    std::ofstream file(utf8_path(path), std::ios::binary);
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     return file.good();
 }
@@ -182,8 +182,8 @@ bool matches_golden_wav(std::string_view folder, std::string_view name, const Wa
     const std::string diff_path = file_name(folder, name, ".diff.wav");
     // Files of an earlier failed run would show an old failure as current.
     std::error_code ignored;
-    std::filesystem::remove(to_path(actual_path), ignored);
-    std::filesystem::remove(to_path(diff_path), ignored);
+    std::filesystem::remove(utf8_path(actual_path), ignored);
+    std::filesystem::remove(utf8_path(diff_path), ignored);
     const std::optional<WavAudio> golden = read_wav(golden_path);
     const auto fail = [&](const std::string& cause) {
         std::printf("golden wav %s: %s\n", golden_path.c_str(), cause.c_str());

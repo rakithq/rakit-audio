@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,6 +31,10 @@ struct WavAudio {
 // The largest difference of one sample that a compare accepts by default:
 // about -100 dB, far below what a person can hear.
 constexpr float default_wav_tolerance = 1e-5F;
+
+// A path from UTF-8 text, also on Windows, where a narrow path uses the
+// code page of the system.
+std::filesystem::path utf8_path(std::string_view utf8);
 
 // Reads all bytes of a file. `path` is UTF-8. Gives no value when the file
 // cannot be read.

@@ -45,7 +45,7 @@ std::string read_bytes(const std::string& path) {
 }
 
 bool exists(const std::string& path) {
-    return std::filesystem::exists(std::filesystem::path(std::u8string(path.begin(), path.end())));
+    return std::filesystem::exists(rakit::test::utf8_path(path));
 }
 
 std::uint32_t u32_at(std::string_view bytes, std::size_t offset) {
