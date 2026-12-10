@@ -38,7 +38,8 @@ class Reporter {
 };
 
 // Reads `sounds`, a list of paths, and sets the sound of `event` to the
-// first path.
+// first path. A list with no usable path is only a warning: the event loads
+// and plays no sound, as with a missing sound file.
 void read_sounds(const TomlValue& sounds, EventDefinition& event, Reporter& reporter) noexcept {
     if (sounds.type != TomlType::array) {
         reporter.error(sounds.position,
@@ -46,7 +47,8 @@ void read_sounds(const TomlValue& sounds, EventDefinition& event, Reporter& repo
         return;
     }
     if (sounds.first_child == nullptr) {
-        reporter.error(sounds.position, MessageBuilder().append("'sounds' must have a path"));
+        reporter.warning(sounds.position,
+                         MessageBuilder().append("'sounds' has no path; the event plays no sound"));
         return;
     }
     for (const TomlValue* item = sounds.first_child; item != nullptr; item = item->next) {
@@ -54,7 +56,11 @@ void read_sounds(const TomlValue& sounds, EventDefinition& event, Reporter& repo
             reporter.error(item->position,
                            MessageBuilder().append("a sound path must be a string"));
         } else if (item->string.empty()) {
-            reporter.error(item->position, MessageBuilder().append("a sound path cannot be empty"));
+            reporter.warning(item->position,
+                             MessageBuilder().append(item == sounds.first_child
+                                                         ? "the sound path is empty; the event "
+                                                           "plays no sound"
+                                                         : "the sound path is empty"));
         } else if (item == sounds.first_child) {
             event.sound = item->string;
             event.sound_position = item->position;
@@ -101,9 +107,10 @@ EventDefinition read_event(const TomlValue& table, Reporter& reporter) noexcept 
         }
     }
     if (sounds == nullptr) {
-        reporter.error(
-            table.key_position,
-            MessageBuilder().append("the event '").append(table.key).append("' has no 'sounds'"));
+        reporter.warning(table.key_position, MessageBuilder()
+                                                 .append("the event '")
+                                                 .append(table.key)
+                                                 .append("' has no 'sounds'; it plays no sound"));
     }
     return event;
 }

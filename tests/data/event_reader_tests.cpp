@@ -126,20 +126,32 @@ TEST_CASE("event reader gives an error for values of the wrong type and reports 
                                   "[events.b]\n"
                                   "sounds = 'b.wav'\n"
                                   "bus = 2\n"
-                                  "[events.c]\n"
-                                  "sounds = []\n"
                                   "[events.d]\n"
-                                  "sounds = [1, '']\n"
-                                  "[events.e]\n"
-                                  "bus = 'master'\n");
+                                  "sounds = [1]\n");
     CHECK(wrong.status == "invalid");
     CHECK(wrong.diagnostics == "error 2:5 the event 'a' must be a table\n"
                                "error 4:10 'sounds' must be a list of paths\n"
                                "error 5:7 'bus' must be a string\n"
-                               "error 7:10 'sounds' must have a path\n"
-                               "error 9:11 a sound path must be a string\n"
-                               "error 9:14 a sound path cannot be empty\n"
-                               "error 10:9 the event 'e' has no 'sounds'\n");
+                               "error 7:11 a sound path must be a string\n");
+}
+
+// Each of these has the right type, so the event loads and plays no sound,
+// as with a missing sound file.
+TEST_CASE("event reader warns about an event with no sound path and keeps the event") {
+    const ReadResult result = read("[events.c]\n"
+                                   "sounds = []\n"
+                                   "[events.d]\n"
+                                   "sounds = ['']\n"
+                                   "[events.e]\n"
+                                   "bus = 'master'\n"
+                                   "[events.f]\n"
+                                   "sounds = ['f.wav', '']\n");
+    CHECK(result.status == "ok");
+    CHECK(result.events == "c@1:9 @0:0\nd@3:9 @0:0\ne@5:9 @0:0\nf@7:9 f.wav@8:11\n");
+    CHECK(result.diagnostics == "warning 2:10 'sounds' has no path; the event plays no sound\n"
+                                "warning 4:11 the sound path is empty; the event plays no sound\n"
+                                "warning 5:9 the event 'e' has no 'sounds'; it plays no sound\n"
+                                "warning 8:20 the sound path is empty\n");
 }
 
 TEST_CASE("event reader shows control characters in a key as code points") {
