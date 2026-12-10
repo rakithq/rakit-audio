@@ -1,6 +1,7 @@
 #include "rakit_audio_desktop.h"
 
 #include "core/output_format.hpp"
+#include "desktop/native_path.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -9,19 +10,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <string_view>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
-
 namespace {
+
+using rakit::audio::desktop::NativePath;
+using rakit::audio::desktop::open_for_write;
 
 // The bytes of the WAV header in front of the samples: the RIFF header (12),
 // the fmt chunk (8 + 40), the fact chunk (8 + 4) and the data chunk header
@@ -71,84 +68,6 @@ class ByteWriter {
     unsigned char* bytes_;
     std::size_t size_ = 0;
 };
-
-// A path as the file functions of the operating system take it: UTF-16 on
-// Windows, UTF-8 with a terminating zero elsewhere. result() tells why the
-// path is empty.
-class NativePath {
-  public:
-    explicit NativePath(std::string_view path) noexcept {
-        // A zero byte in the path would end the name early, so another file
-        // could open.
-        if (path.empty() || path.contains('\0')) {
-            result_ = RKAU_ERROR_INVALID_ARGUMENT;
-            return;
-        }
-#ifdef _WIN32
-        // The narrow C functions of Windows use the code page of the system,
-        // not UTF-8, so change the path to UTF-16.
-        const int path_size = static_cast<int>(path.size());
-        const int wide_size =
-            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), path_size, nullptr, 0);
-        if (wide_size <= 0) {
-            result_ = RKAU_ERROR_INVALID_ARGUMENT;
-            return;
-        }
-        const auto size = static_cast<std::size_t>(wide_size);
-        name_ = static_cast<wchar_t*>(std::malloc((size + 1) * sizeof(wchar_t)));
-        if (name_ == nullptr) {
-            result_ = RKAU_ERROR_OUT_OF_MEMORY;
-            return;
-        }
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), path_size, name_,
-                            wide_size);
-        name_[size] = L'\0';
-#else
-        name_ = static_cast<char*>(std::malloc(path.size() + 1));
-        if (name_ == nullptr) {
-            result_ = RKAU_ERROR_OUT_OF_MEMORY;
-            return;
-        }
-        std::memcpy(name_, path.data(), path.size());
-        name_[path.size()] = '\0';
-#endif
-    }
-    ~NativePath() { std::free(name_); }
-    NativePath(const NativePath&) = delete;
-    NativePath& operator=(const NativePath&) = delete;
-    NativePath(NativePath&&) = delete;
-    NativePath& operator=(NativePath&&) = delete;
-
-#ifdef _WIN32
-    [[nodiscard]] const wchar_t* get() const noexcept { return name_; }
-#else
-    [[nodiscard]] const char* get() const noexcept { return name_; }
-#endif
-    // RKAU_OK, or why the path is empty.
-    [[nodiscard]] rkau_result result() const noexcept { return result_; }
-
-  private:
-#ifdef _WIN32
-    wchar_t* name_ = nullptr;
-#else
-    char* name_ = nullptr;
-#endif
-    rkau_result result_ = RKAU_OK;
-};
-
-// Opens a file for binary write. Gives null when the operating system cannot
-// open it.
-std::FILE* open_for_write(const NativePath& name) noexcept {
-#ifdef _WIN32
-    std::FILE* file = nullptr;
-    if (_wfopen_s(&file, name.get(), L"wb") != 0) {
-        file = nullptr;
-    }
-    return file;
-#else
-    return std::fopen(name.get(), "wb");
-#endif
-}
 
 // The open WAV file of one writer.
 class WavWriter {
