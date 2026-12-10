@@ -36,9 +36,12 @@ extern "C" {
  * release of the file frees that memory. A path is UTF-8. A relative path
  * starts at the root folder of the files, or at the working directory of the
  * program when there is no root folder. An absolute path does not use the
- * root folder. The root folder is not a limit: a path with ".." can name a
- * file outside it. More than one context can use the file interface, also
- * from game threads that run at the same time.
+ * root folder. On Windows, `/` and `\` separate folders; elsewhere, only
+ * `/` does. The root folder is not a limit: a path with ".." can name a file
+ * outside it. A load reads to the end of the file, so give it only regular
+ * files: a device or a pipe can stop the game thread. More than one context
+ * can use the file interface, also from game threads that run at the same
+ * time.
  */
 typedef struct rkau_desktop_files rkau_desktop_files;
 

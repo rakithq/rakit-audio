@@ -95,8 +95,14 @@ rkau_result read_all(std::FILE* file, const void** out_data, std::size_t* out_si
     return RKAU_OK;
 }
 
+// A backslash separates folders only on Windows: elsewhere, it is a part of
+// a name.
 bool is_separator(char character) noexcept {
+#ifdef _WIN32
     return character == '/' || character == '\\';
+#else
+    return character == '/';
+#endif
 }
 
 // True for a path that does not start at the working directory or a root

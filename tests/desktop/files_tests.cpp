@@ -250,3 +250,16 @@ TEST_CASE("desktop files give a context its event file and sound file from disk"
     CHECK(host.diagnostics.text().empty());
     rkau_context_destroy(context);
 }
+
+#ifndef _WIN32
+TEST_CASE("desktop files treat a backslash as a part of a name outside Windows") {
+    const TemporaryFolder folder("files_backslash");
+    std::error_code ignored;
+    std::filesystem::create_directories(rakit::test::utf8_path(folder.path()) / "root\\", ignored);
+    std::ignore = folder.write(u8"\\a.txt", "outside the root");
+    std::ignore = folder.write(u8"root\\/\\a.txt", "in the root");
+    const DesktopFiles files(folder.path() + "/root\\");
+    REQUIRE(files.ok());
+    CHECK(load(files.interface(), "\\a.txt").bytes == "in the root");
+}
+#endif
