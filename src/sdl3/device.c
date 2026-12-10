@@ -139,8 +139,11 @@ rkau_result rkau_sdl3_device_close(rkau_sdl3_device* device) {
         return RKAU_OK;
     }
     /* SDL3 runs the callback with the device locked, and the destroy takes
-     * that lock to unbind the stream, so no render runs after this call. */
-    SDL_DestroyAudioStream(device->stream);
+     * that lock to unbind the stream, so no render runs after this call.
+     * After SDL_Quit, SDL3 destroyed the stream already. */
+    if (SDL_WasInit(SDL_INIT_AUDIO) != 0) {
+        SDL_DestroyAudioStream(device->stream);
+    }
     free(device->buffer);
     free(device);
     return RKAU_OK;

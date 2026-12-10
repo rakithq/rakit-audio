@@ -7,7 +7,9 @@
  * docs/c-api-rules.md. It must compile as C11 and as C++.
  *
  * The host calls SDL_Init(SDL_INIT_AUDIO) first, and closes each device
- * before SDL_Quit. Typical use:
+ * before SDL_Quit. (SDL_Quit destroys the audio streams, so a close after it
+ * only frees the device. Do not close a device of an earlier SDL_Init after
+ * a new SDL_Init.) Typical use:
  *
  *   uint32_t rate = 0, channels = 0;
  *   rkau_sdl3_get_default_format(&rate, &channels);
@@ -106,7 +108,8 @@ RKAU_SDL3_API rkau_result rkau_sdl3_device_open(rkau_context* context, uint32_t 
  * @brief Stops the audio stream, closes the device and destroys it. When the
  * function returns, the audio thread of SDL3 does not call
  * rkau_context_render for the context any more, so the host can destroy the
- * context.
+ * context. After SDL_Quit, which destroyed the stream already, it only frees
+ * the device.
  *
  * @param device The device, or null. A null device does nothing.
  * @return RKAU_OK.

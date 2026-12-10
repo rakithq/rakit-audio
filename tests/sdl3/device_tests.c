@@ -279,6 +279,18 @@ static void test_two_devices_render_two_contexts(void) {
     rkau_context_destroy(second);
 }
 
+/* SDL_Quit destroys the stream of an open device. A close after it only
+ * frees the device: the address sanitizer finds a second destroy. */
+static void test_close_after_sdl_quit_frees_the_device(void) {
+    rkau_context* context = make_context(48000, 2);
+    CHECK(context != NULL);
+    rkau_sdl3_device* device = NULL;
+    CHECK(rkau_sdl3_device_open(context, 48000, 2, &device) == RKAU_OK);
+    SDL_Quit();
+    CHECK(rkau_sdl3_device_close(device) == RKAU_OK);
+    rkau_context_destroy(context);
+}
+
 int main(void) {
     make_tone_wav();
     test_functions_need_the_audio_subsystem();
@@ -298,7 +310,7 @@ int main(void) {
     test_device_renders_the_context(RKAU_MIN_SAMPLE_RATE, 2);
     test_device_renders_the_context(RKAU_MAX_SAMPLE_RATE, 8);
     test_two_devices_render_two_contexts();
-    SDL_Quit();
+    test_close_after_sdl_quit_frees_the_device();
 
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
