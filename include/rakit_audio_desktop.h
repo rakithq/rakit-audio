@@ -34,8 +34,10 @@ extern "C" {
  *
  * The file has 32-bit float samples in the WAVE_FORMAT_EXTENSIBLE format,
  * with the channel mask of the channel order of rkau_context_desc. The file
- * has its full sizes only after rkau_desktop_wav_writer_close succeeds; a
- * file of a render that failed has the sizes for no data. The writer gets
+ * has its full sizes only after rkau_desktop_wav_writer_close succeeds. When
+ * a call of the writer gives RKAU_ERROR_FILE_WRITE, the file is not
+ * complete: delete it. The writer never removes a file itself. Some readers
+ * (for example ffmpeg) can still read a part of such a file. The writer gets
  * its memory from the C heap. One thread uses a writer at a time. Two
  * writers on the same path write over each other's data: use one writer for
  * each file.
@@ -45,7 +47,6 @@ typedef struct rkau_desktop_wav_writer rkau_desktop_wav_writer;
 /**
  * @brief Makes a new WAV file at `path`, in place of an earlier file with
  * that name, and gives a writer for it. The file gets its header at once.
- * When the header cannot be written, the function removes the file again.
  *
  * @param path The path of the file (UTF-8, `path_length` bytes, with no
  * terminating zero), absolute or relative to the working directory.

@@ -252,7 +252,7 @@ TEST_CASE("wav writer refuses frames that would make the file larger than 4 GiB"
     CHECK(rkau_desktop_wav_writer_write(writer, nullptr, 0) == RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
     // After the failure, the writer wrote nothing more: the header still has
-    // the sizes for no frames, so no reader takes the file as complete.
+    // the sizes for no frames.
     const std::string bytes = read_bytes(path);
     REQUIRE(bytes.size() == 80 + (8 * 4));
     CHECK(u32_at(bytes, 4) == 72);
@@ -333,9 +333,9 @@ TEST_CASE("wav writer create gives a file write error when the header cannot be 
         CHECK(create(path, sample_rate, 2, &writer) == RKAU_ERROR_FILE_WRITE);
     }
     CHECK(writer == nullptr);
-    // The file that create made has no complete header, so create removes
-    // it.
-    CHECK(!exists(path));
+    // The writer never removes a file: the path can be a link or a device.
+    // The host deletes a file that is not complete.
+    CHECK(exists(path));
 }
 
 TEST_CASE("wav writer reports a failed write and writes no more") {
@@ -345,14 +345,16 @@ TEST_CASE("wav writer reports a failed write and writes no more") {
     {
         const FileSizeLimit limit(100000);
         REQUIRE(create(path, sample_rate, 2, &writer) == RKAU_OK);
-        // More than the limit, and more than the buffer of the C library, so
-        // that the error shows at once.
+        // One frame that fits, then more than the limit, and more than the
+        // buffer of the C library, so that the error shows at once.
         const std::vector<float> frames(std::size_t{2} * 65536, 0.25F);
+        CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 1) == RKAU_OK);
         CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 65536) == RKAU_ERROR_FILE_WRITE);
         CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 1) == RKAU_ERROR_FILE_WRITE);
         CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
     }
-    // The file stays, but its header has the size for no data.
+    // After the failure, close wrote nothing: the header still has the size
+    // for no data, not the size of the one frame that fit.
     const std::string bytes = read_bytes(path);
     REQUIRE(bytes.size() >= 80);
     CHECK(u32_at(bytes, 76) == 0);

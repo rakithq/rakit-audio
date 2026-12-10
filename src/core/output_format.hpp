@@ -13,14 +13,14 @@ namespace rakit::audio {
 // back left, back right, side left, side right.
 struct OutputLayout {
     std::uint32_t channel_count;
-    std::uint32_t speaker_mask;
+    std::uint32_t channel_mask;
 };
 
 // Stereo, 5.1 and 7.1. The desktop WAV writer uses the same layouts.
 constexpr std::array output_layouts{
-    OutputLayout{.channel_count = 2, .speaker_mask = 0x3},
-    OutputLayout{.channel_count = 6, .speaker_mask = 0x3F},
-    OutputLayout{.channel_count = 8, .speaker_mask = 0x63F},
+    OutputLayout{.channel_count = 2, .channel_mask = 0x3},
+    OutputLayout{.channel_count = 6, .channel_mask = 0x3F},
+    OutputLayout{.channel_count = 8, .channel_mask = 0x63F},
 };
 
 // The layout with `channel_count` channels, or null when there is none.

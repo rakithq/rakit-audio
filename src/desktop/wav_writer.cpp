@@ -150,25 +150,17 @@ std::FILE* open_for_write(const NativePath& name) noexcept {
 #endif
 }
 
-void remove_file(const NativePath& name) noexcept {
-#ifdef _WIN32
-    _wremove(name.get());
-#else
-    std::remove(name.get());
-#endif
-}
-
 // The open WAV file of one writer.
 class WavWriter {
   public:
     WavWriter(std::string_view path, const rakit::audio::OutputLayout& layout) noexcept
-        : path_(path), channel_count_(layout.channel_count), speaker_mask_(layout.speaker_mask) {}
+        : path_(path), layout_(layout) {}
     // Only a writer that open() did not open fully still has its file here.
-    // That file has no complete header, so it goes.
+    // The writer never removes a file, because the path can be a link or a
+    // device: the host deletes a file that is not complete.
     ~WavWriter() {
         if (file_ != nullptr) {
             std::fclose(file_);
-            remove_file(path_);
         }
     }
     WavWriter(const WavWriter&) = delete;
@@ -196,7 +188,7 @@ class WavWriter {
         if (failed_) {
             return RKAU_ERROR_FILE_WRITE;
         }
-        const std::uint64_t samples = std::uint64_t{frame_count} * channel_count_;
+        const std::uint64_t samples = std::uint64_t{frame_count} * layout_.channel_count;
         if (samples * bytes_per_sample > max_data_bytes - data_bytes_) {
             failed_ = true;
             return RKAU_ERROR_FILE_WRITE;
@@ -226,9 +218,10 @@ class WavWriter {
     rkau_result close() noexcept {
         const auto data_size = static_cast<std::uint32_t>(data_bytes_);
         const auto frames = static_cast<std::uint32_t>(
-            data_bytes_ / (std::uint64_t{channel_count_} * bytes_per_sample));
+            data_bytes_ / (std::uint64_t{layout_.channel_count} * bytes_per_sample));
         // After a failed write, put() fails, so the header keeps the sizes for
-        // no data and no reader takes the file as complete.
+        // no data. Some readers (ffmpeg) then read to the end of the file, so
+        // only the result code tells the host that the file is not complete.
         bool complete = patch(riff_size_offset, riff_size_base + data_size) &&
                         patch(fact_frames_offset, frames) && patch(data_size_offset, data_size);
         complete = std::fclose(file_) == 0 && complete;
@@ -241,7 +234,7 @@ class WavWriter {
     [[nodiscard]] bool write_header(std::uint32_t sample_rate) noexcept {
         std::array<unsigned char, header_size> bytes{};
         ByteWriter out(bytes.data());
-        const std::uint32_t block_align = channel_count_ * bytes_per_sample;
+        const std::uint32_t block_align = layout_.channel_count * bytes_per_sample;
         constexpr std::uint32_t format_size = 40;
         constexpr std::uint32_t format_extensible = 0xFFFE;
         constexpr std::uint32_t extension_size = 22;
@@ -252,14 +245,14 @@ class WavWriter {
         out.text("WAVEfmt ");
         out.u32(format_size);
         out.u16(format_extensible);
-        out.u16(channel_count_);
+        out.u16(layout_.channel_count);
         out.u32(sample_rate);
         out.u32(sample_rate * block_align);
         out.u16(block_align);
         out.u16(bits);
         out.u16(extension_size);
         out.u16(bits);
-        out.u32(speaker_mask_);
+        out.u32(layout_.channel_mask);
         out.text(float_sub_format);
         out.text("fact");
         out.u32(fact_size);
@@ -287,8 +280,7 @@ class WavWriter {
 
     NativePath path_;
     std::FILE* file_ = nullptr;
-    std::uint32_t channel_count_;
-    std::uint32_t speaker_mask_;
+    rakit::audio::OutputLayout layout_;
     std::uint64_t data_bytes_ = 0;
     bool failed_ = false;
 };
