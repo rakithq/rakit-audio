@@ -6,6 +6,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -298,6 +299,26 @@ TEST_CASE("toml reads floats with exponents, underscores, inf and nan") {
     CHECK(at(root, "b").type == TomlType::floating);
 }
 
+TEST_CASE("toml reads subnormal floats and numbers with more than 800 digits exactly") {
+    CountingAllocator allocator;
+    // 1 + 2^-53 is exactly half way between 1 and the next double: with no
+    // more digits it rounds to even (1), and a 1 after 800 zeros makes it
+    // round up.
+    const std::string half = "1.00000000000000011102230246251565404236316680908203125";
+    const std::string zeros(800, '0');
+    const auto document =
+        parse(allocator, "a = 5e-324\nb = 2.2250738585072011e-308\nc = 1e-400\nd = " + half +
+                             "\ne = " + half + zeros + "1\nf = 1" + zeros + "e-800\n");
+    REQUIRE(document);
+    const TomlValue& root = document->root();
+    CHECK(at(root, "a").floating == std::numeric_limits<double>::denorm_min());
+    CHECK(at(root, "b").floating == 2.2250738585072011e-308);
+    CHECK(at(root, "c").floating == 0.0);
+    CHECK(at(root, "d").floating == 1.0);
+    CHECK(at(root, "e").floating == 1.0000000000000002);
+    CHECK(at(root, "f").floating == 1.0);
+}
+
 TEST_CASE("toml accepts comments, blank lines and CRLF line ends everywhere") {
     CountingAllocator allocator;
     const auto document =
@@ -317,29 +338,58 @@ TEST_CASE("toml accepts tabs in strings and comments, and '-' and '_' in bare ke
     CHECK(at(document->root(), "foot-step_2").integer == 1);
 }
 
-// The duplicate check must not scan the whole table at each key: a 500 KB
-// file with one large table once took 12 seconds.
-TEST_CASE("toml parses tables with many keys and many headers in linear time") {
-    // Keys of the same length, so that each compare must look at the bytes.
-    std::string keys;
-    for (int index = 100000; index < 150000; ++index) {
-        keys += "key_" + std::to_string(index) + " = 1\n";
+namespace {
+
+// A file with `count` keys of the same length (so that each compare looks at
+// the bytes) in the root table, then `count` / 2 headers [t.hN].
+std::string many_keys(int count) {
+    std::string text;
+    for (int index = 0; index < count; ++index) {
+        text += "key_" + std::to_string(1000000 + index) + " = 1\n";
     }
-    std::string text = keys;
-    for (int index = 100000; index < 130000; ++index) {
+    for (int index = 0; index < count / 2; ++index) {
         text += "[t.h" + std::to_string(index) + "]\n";
     }
+    return text;
+}
+
+// The best time of three parses of `text`, so that a short stall of the
+// machine does not count.
+double best_parse_seconds(const std::string& text) {
+    double best = 1e9;
+    for (int run = 0; run < 3; ++run) {
+        CountingAllocator allocator;
+        const auto start = std::chrono::steady_clock::now();
+        const auto document = parse(allocator, text);
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        CHECK(document.has_value());
+        best = std::min(best, seconds);
+    }
+    return best;
+}
+
+} // namespace
+
+// The duplicate check must not scan the whole table at each key: a 500 KB
+// file with one large table once took 12 seconds. Four times the keys must
+// take about four times as long (a scan at each key gives sixteen times).
+// The test compares two sizes on the same machine, not with a clock limit.
+TEST_CASE("toml parses tables with many keys and many headers in linear time") {
+    const double small = best_parse_seconds(many_keys(10000));
+    const double large = best_parse_seconds(many_keys(40000));
+    CHECK(large < (8.0 * small) + 0.01);
     CountingAllocator allocator;
-    const auto start = std::chrono::steady_clock::now();
-    const auto document = parse(allocator, text);
-    const auto seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const auto document = parse(allocator, many_keys(40000));
     REQUIRE(document);
-    CHECK(at(document->root(), "key_149999").integer == 1);
-    CHECK(child_count(at(document->root(), "t")) == 30000);
-    CHECK(seconds < 2.0);
-    CHECK(failure_text(keys + "key_100123 = 2\n") ==
-          "50001:1 the key 'key_100123' is defined twice");
+    CHECK(at(document->root(), "key_1039999").integer == 1);
+    CHECK(child_count(at(document->root(), "t")) == 20000);
+    std::string keys;
+    for (int index = 0; index < 50000; ++index) {
+        keys += "key_" + std::to_string(1000000 + index) + " = 1\n";
+    }
+    CHECK(failure_text(keys + "key_1000123 = 2\n") ==
+          "50001:1 the key 'key_1000123' is defined twice");
 }
 
 TEST_CASE("toml accepts a UTF-8 byte order mark at the start") {

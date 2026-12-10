@@ -509,6 +509,17 @@ TEST_CASE("event file load reports a sound file that it cannot decode as a warni
     CHECK(host.files.live_files() == 0);
 }
 
+TEST_CASE("event file load finds sounds next to an event file with a backslash path") {
+    TestHost host;
+    host.files.add("sfx\\events.toml", "[events.tone]\nsounds = ['tone.wav']\n");
+    host.files.add("sfx\\tone.wav", fixture("input_tone_16bit_mono.wav"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx\\events.toml") == RKAU_OK);
+    CHECK(host.diagnostics.text().empty());
+    CHECK(host.files.loads("sfx\\tone.wav") == 1);
+}
+
 TEST_CASE("event file load gives the line and column of a TOML error and loads nothing") {
     TestHost host;
     host.files.add("sfx/events.toml", "[events.a]\nsounds ['a.wav']\n");

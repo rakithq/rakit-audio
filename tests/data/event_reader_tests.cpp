@@ -142,6 +142,29 @@ TEST_CASE("event reader gives an error for values of the wrong type and reports 
                                "error 10:9 the event 'e' has no 'sounds'\n");
 }
 
+TEST_CASE("event reader shows control characters in a key as code points") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.wav']\n\"x\\u0001\\u001By\" = 1\n");
+    CHECK(result.diagnostics == "warning 3:1 unknown key 'xU+0001U+001By'\n");
+}
+
+TEST_CASE("event reader cuts a long message at 256 bytes, before a code point") {
+    // 300 times a 2-byte code point: the message must stay valid UTF-8.
+    std::string key;
+    for (int index = 0; index < 300; ++index) {
+        key += "\xC3\xA9";
+    }
+    const ReadResult result = read("[events.a]\nsounds = ['a.wav']\n\"" + key + "\" = 1\n");
+    const std::string prefix = "warning 3:1 ";
+    REQUIRE(result.diagnostics.size() > prefix.size());
+    const std::string message =
+        result.diagnostics.substr(prefix.size(), result.diagnostics.size() - prefix.size() - 1);
+    // "unknown key '" has 13 bytes, and 121 code points fill 242 more: the
+    // 122nd does not fit in the last byte, but the closing quote does.
+    CHECK(message.size() == 256);
+    CHECK(message.starts_with("unknown key '\xC3\xA9"));
+    CHECK(message.ends_with("\xC3\xA9'"));
+}
+
 TEST_CASE("event reader gives an error for an empty event name") {
     const ReadResult result = read("[events.'']\nsounds = ['a.wav']\n");
     CHECK(result.status == "invalid");

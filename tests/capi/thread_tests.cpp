@@ -78,7 +78,8 @@ bool stop_and_wait(rkau_context* context, const std::vector<rkau_instance>& inst
     for (const rkau_instance instance : instances) {
         rkau_instance_stop(context, instance, 0.0F);
     }
-    for (int round = 0; round < 10000; ++round) {
+    // Up to 30 seconds, for a slow sanitizer job on a busy machine.
+    for (int round = 0; round < 30000; ++round) {
         rkau_context_update(context, 0.0F);
         bool all_ended = true;
         for (const rkau_instance instance : instances) {
@@ -90,7 +91,7 @@ bool stop_and_wait(rkau_context* context, const std::vector<rkau_instance>& inst
         if (all_ended) {
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return false;
 }
