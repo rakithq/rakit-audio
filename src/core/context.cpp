@@ -180,8 +180,10 @@ void Context::report(void* user_data, const Diagnostic& diagnostic) noexcept {
     }
     const rkau_diagnostic host_diagnostic{
         .struct_size = sizeof(rkau_diagnostic),
-        .severity =
-            diagnostic.severity == Severity::error ? RKAU_SEVERITY_ERROR : RKAU_SEVERITY_WARNING,
+        // A cast, because MSVC rejects the narrowing from the type of a C
+        // enum constant in a braced initializer.
+        .severity = static_cast<rkau_severity>(
+            diagnostic.severity == Severity::error ? RKAU_SEVERITY_ERROR : RKAU_SEVERITY_WARNING),
         .file = self->diagnostics_file_.data(),
         .file_length = self->diagnostics_file_.size(),
         .line = diagnostic.position.line,
