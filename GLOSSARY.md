@@ -1,0 +1,94 @@
+# Rakit Audio
+
+Rakit Audio plays and mixes game sound. Sound designers describe sound events and the mix in data files; game code plays events and sets parameters.
+
+## Language
+
+### Events
+
+**Sound event**:
+A named sound action that the game starts, for example "footstep". An event file says which sounds play and how.
+_Avoid_: Cue, sound, effect
+
+**Event instance**:
+One playing copy of a sound event.
+_Avoid_: Sound instance, playback
+
+**Handle**:
+A small value that names one event instance and becomes harmless when the instance ends.
+_Avoid_: Pointer, reference, id
+
+**Variant**:
+One of several sound files that a sound event can pick from.
+_Avoid_: Sample, clip
+
+**Sound set**:
+A group of variants that one value of a game parameter selects.
+_Avoid_: Switch, bank
+
+**Game parameter**:
+A named value that the game sets on an event instance, either a number in a range or one of a list of names.
+_Avoid_: RTPC, variable, property
+
+**Curve**:
+Points that map a game parameter value to a volume, pitch or filter value.
+_Avoid_: Envelope, graph
+
+**Marker**:
+A cue point inside a sound file that gives a notification when playback reaches it.
+_Avoid_: Cue point, label
+
+**Notification**:
+A message from the mixer to the game, delivered on the game thread: "ended" or "marker reached".
+_Avoid_: Callback, event
+
+### Mix
+
+**Voice**:
+One sound file that the mixer plays now. An event instance can have more than one voice.
+_Avoid_: Channel, source
+
+**Virtual voice**:
+A voice that keeps its play position but makes no sound, because it is too quiet or has a low priority.
+_Avoid_: Muted voice, culled voice
+
+**Bus**:
+A mix channel that adds voices or other buses together and can have effects.
+_Avoid_: Group, channel, mixer track
+
+**Send**:
+A part of a bus signal that also goes to another bus, for example to a reverb bus.
+_Avoid_: Aux
+
+**Ducking**:
+A rule that makes one bus quieter while another bus plays.
+_Avoid_: Sidechain
+
+**Snapshot**:
+A named mix state, with a fade time and a priority, that sets bus volumes and effect values.
+_Avoid_: Mix state, preset
+
+**Listener**:
+The point and direction from which the player hears the 3D world.
+_Avoid_: Ear, camera
+
+**Load mode**:
+How a sound file is kept: compressed (decode while it plays), decoded (decode at load) or stream (read from disk while it plays).
+_Avoid_: Load type, storage mode
+
+### Integration
+
+**Host**:
+The game or engine that uses Rakit Audio and gives memory, files and the audio device.
+_Avoid_: Client, application, user
+
+**Backend adapter**:
+A small separate library that connects the mixer output to one audio device API, for example SDL3.
+_Avoid_: Driver, device backend
+
+## Relationships
+
+- A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
+- An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
+- A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
+- A **Snapshot** and a **Ducking** rule change **Bus** values over time

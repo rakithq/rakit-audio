@@ -6,7 +6,9 @@ mix in TOML files, and the game plays an event by name. A change to a TOML
 file applies while the game runs (hot reload).
 
 > **Status: in development.** Milestone 1 is in progress. Before 1.0, each
-> minor version can break the API.
+> minor version can break the API. See
+> [docs/specs/m1-sound-test-room.md](docs/specs/m1-sound-test-room.md) for
+> milestone 1.
 
 ## Build
 
