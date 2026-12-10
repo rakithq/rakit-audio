@@ -96,7 +96,7 @@ bool read_samples(std::string_view chunk, WavAudio& audio) {
 
 } // namespace
 
-std::optional<WavAudio> read_wav(std::string_view path) {
+std::optional<std::string> read_file_bytes(std::string_view path) {
     // Read with one read() call: GCC 14 at -O3 gives a false null pointer
     // warning for istreambuf_iterator.
     std::ifstream file(to_path(path), std::ios::binary | std::ios::ate);
@@ -110,7 +110,15 @@ std::optional<WavAudio> read_wav(std::string_view path) {
     if (!file) {
         return std::nullopt;
     }
-    const std::string_view view(bytes);
+    return bytes;
+}
+
+std::optional<WavAudio> read_wav(std::string_view path) {
+    const std::optional<std::string> bytes = read_file_bytes(path);
+    if (!bytes) {
+        return std::nullopt;
+    }
+    const std::string_view view(*bytes);
     constexpr std::size_t riff_header = 12;
     constexpr std::size_t chunk_header = 8;
     if (view.size() < riff_header || !view.starts_with("RIFF") || view.substr(8, 4) != "WAVE") {

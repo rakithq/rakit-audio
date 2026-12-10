@@ -31,6 +31,10 @@ struct WavAudio {
 // about -100 dB, far below what a person can hear.
 constexpr float default_wav_tolerance = 1e-5F;
 
+// Reads all bytes of a file. `path` is UTF-8. Gives no value when the file
+// cannot be read.
+std::optional<std::string> read_file_bytes(std::string_view path);
+
 // Reads a 32-bit float WAV file (format 3, or WAVE_FORMAT_EXTENSIBLE with
 // the float sub-format). `path` is UTF-8. Gives no value for a file that is
 // missing, broken or in another format.

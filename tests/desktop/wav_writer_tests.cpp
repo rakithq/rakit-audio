@@ -10,8 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <ios>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,20 +31,9 @@ rkau_result create(const std::string& path, std::uint32_t rate, std::uint32_t ch
     return rkau_desktop_wav_writer_create(path.data(), path.size(), rate, channels, out_writer);
 }
 
-// The bytes of a file.
+// The bytes of a file, or no bytes when it cannot be read.
 std::string read_bytes(const std::string& path) {
-    // One read() call: GCC 14 at -O3 gives a false null pointer warning for
-    // istreambuf_iterator.
-    std::ifstream file(std::filesystem::path(std::u8string(path.begin(), path.end())),
-                       std::ios::binary | std::ios::ate);
-    const std::streamoff size = file.tellg();
-    if (!file || size < 0) {
-        return {};
-    }
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    file.seekg(0);
-    file.read(bytes.data(), size);
-    return bytes;
+    return rakit::test::read_file_bytes(path).value_or(std::string());
 }
 
 std::uint32_t u32_at(std::string_view bytes, std::size_t offset) {
