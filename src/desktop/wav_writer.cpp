@@ -81,14 +81,15 @@ class ByteWriter {
 };
 
 // A path as the file functions of the operating system take it: UTF-16 on
-// Windows, UTF-8 with a terminating zero elsewhere. Empty when the path is
-// not valid or there is no memory.
+// Windows, UTF-8 with a terminating zero elsewhere, with `suffix` (ASCII) at
+// the end. result() tells why the path is empty.
 class NativePath {
   public:
-    explicit NativePath(std::string_view path) noexcept {
+    NativePath(std::string_view path, std::string_view suffix) noexcept {
         // A zero byte in the path would end the name early, so another file
         // could open.
         if (path.empty() || path.contains('\0')) {
+            result_ = RKAU_ERROR_INVALID_ARGUMENT;
             return;
         }
 #ifdef _WIN32
@@ -98,23 +99,29 @@ class NativePath {
         const int wide_size =
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), path_size, nullptr, 0);
         if (wide_size <= 0) {
+            result_ = RKAU_ERROR_INVALID_ARGUMENT;
             return;
         }
-        name_ = static_cast<wchar_t*>(
-            std::malloc((static_cast<std::size_t>(wide_size) + 1) * sizeof(wchar_t)));
+        const std::size_t size = static_cast<std::size_t>(wide_size) + suffix.size();
+        name_ = static_cast<wchar_t*>(std::malloc((size + 1) * sizeof(wchar_t)));
         if (name_ == nullptr) {
+            result_ = RKAU_ERROR_OUT_OF_MEMORY;
             return;
         }
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), path_size, name_,
                             wide_size);
-        name_[wide_size] = L'\0';
+        std::copy(suffix.begin(), suffix.end(), name_ + wide_size);
+        name_[size] = L'\0';
 #else
-        name_ = static_cast<char*>(std::malloc(path.size() + 1));
+        const std::size_t size = path.size() + suffix.size();
+        name_ = static_cast<char*>(std::malloc(size + 1));
         if (name_ == nullptr) {
+            result_ = RKAU_ERROR_OUT_OF_MEMORY;
             return;
         }
         std::memcpy(name_, path.data(), path.size());
-        name_[path.size()] = '\0';
+        std::memcpy(name_ + path.size(), suffix.data(), suffix.size());
+        name_[size] = '\0';
 #endif
     }
     ~NativePath() { std::free(name_); }
@@ -128,6 +135,8 @@ class NativePath {
 #else
     [[nodiscard]] const char* get() const noexcept { return name_; }
 #endif
+    // RKAU_OK, or why the path is empty.
+    [[nodiscard]] rkau_result result() const noexcept { return result_; }
 
   private:
 #ifdef _WIN32
@@ -135,6 +144,7 @@ class NativePath {
 #else
     char* name_ = nullptr;
 #endif
+    rkau_result result_ = RKAU_OK;
 };
 
 // Opens a file for binary write. Gives null when the operating system cannot
@@ -151,6 +161,23 @@ std::FILE* open_for_write(const NativePath& name) noexcept {
 #endif
 }
 
+void remove_file(const NativePath& name) noexcept {
+#ifdef _WIN32
+    _wremove(name.get());
+#else
+    std::remove(name.get());
+#endif
+}
+
+// Gives `source` the name `target`, in place of a file that has that name.
+[[nodiscard]] bool replace_file(const NativePath& source, const NativePath& target) noexcept {
+#ifdef _WIN32
+    return MoveFileExW(source.get(), target.get(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(source.get(), target.get()) == 0;
+#endif
+}
+
 std::uint32_t channel_mask(std::uint32_t channel_count) noexcept {
     switch (channel_count) {
     case rakit::audio::surround_5_1_channels:
@@ -162,43 +189,40 @@ std::uint32_t channel_mask(std::uint32_t channel_count) noexcept {
     }
 }
 
-// The open WAV file of one writer.
+// The open WAV file of one writer. It writes to a partial file next to the
+// path, and gives it the name of the path only when the file is complete, so
+// that a render that fails never replaces an earlier file.
 class WavWriter {
   public:
-    WavWriter(std::FILE* file, std::uint32_t channel_count) noexcept
-        : file_(file), channel_count_(channel_count) {}
+    WavWriter(std::string_view path, std::uint32_t channel_count) noexcept
+        : path_(path, ""), partial_path_(path, ".partial"), channel_count_(channel_count) {}
+    ~WavWriter() {
+        if (file_ != nullptr) {
+            std::fclose(file_);
+            remove_file(partial_path_);
+        }
+    }
+    WavWriter(const WavWriter&) = delete;
+    WavWriter& operator=(const WavWriter&) = delete;
+    WavWriter(WavWriter&&) = delete;
+    WavWriter& operator=(WavWriter&&) = delete;
 
-    // Writes the header, with sizes for no frames, so that the file is
-    // valid also before close().
-    [[nodiscard]] bool write_header(std::uint32_t sample_rate) noexcept {
-        std::array<unsigned char, header_size> bytes{};
-        ByteWriter out(bytes.data());
-        const std::uint32_t block_align = channel_count_ * bytes_per_sample;
-        constexpr std::uint32_t format_size = 40;
-        constexpr std::uint32_t format_extensible = 0xFFFE;
-        constexpr std::uint32_t extension_size = 22;
-        constexpr std::uint32_t bits = bytes_per_sample * 8;
-        constexpr std::uint32_t fact_size = 4;
-        out.text("RIFF");
-        out.u32(riff_size_base);
-        out.text("WAVEfmt ");
-        out.u32(format_size);
-        out.u16(format_extensible);
-        out.u16(channel_count_);
-        out.u32(sample_rate);
-        out.u32(sample_rate * block_align);
-        out.u16(block_align);
-        out.u16(bits);
-        out.u16(extension_size);
-        out.u16(bits);
-        out.u32(channel_mask(channel_count_));
-        out.text(float_sub_format);
-        out.text("fact");
-        out.u32(fact_size);
-        out.u32(0);
-        out.text("data");
-        out.u32(0);
-        return put(bytes.data(), out.size());
+    // Opens the partial file and writes the header. The C library keeps
+    // small writes in a buffer, so the header is flushed: a path that cannot
+    // take the bytes gives its error here, not later.
+    [[nodiscard]] rkau_result open(std::uint32_t sample_rate) noexcept {
+        if (path_.result() != RKAU_OK) {
+            return path_.result();
+        }
+        if (partial_path_.result() != RKAU_OK) {
+            return partial_path_.result();
+        }
+        file_ = open_for_write(partial_path_);
+        if (file_ == nullptr) {
+            return RKAU_ERROR_FILE_WRITE;
+        }
+        return write_header(sample_rate) && std::fflush(file_) == 0 ? RKAU_OK
+                                                                    : RKAU_ERROR_FILE_WRITE;
     }
 
     rkau_result write(const float* frames, std::uint32_t frame_count) noexcept {
@@ -231,19 +255,58 @@ class WavWriter {
         return RKAU_OK;
     }
 
-    // Writes the sizes into the header and closes the file.
+    // Writes the sizes into the header, closes the file and gives it the name
+    // of the path. On failure, removes the partial file.
     rkau_result close() noexcept {
         const auto data_size = static_cast<std::uint32_t>(data_bytes_);
         const auto frames = static_cast<std::uint32_t>(
             data_bytes_ / (std::uint64_t{channel_count_} * bytes_per_sample));
-        // After a failed write, put() fails, so the sizes stay as they are.
+        // After a failed write, put() fails, so nothing more is written.
         bool complete = patch(riff_size_offset, riff_size_base + data_size) &&
                         patch(fact_frames_offset, frames) && patch(data_size_offset, data_size);
         complete = std::fclose(file_) == 0 && complete;
-        return complete ? RKAU_OK : RKAU_ERROR_FILE_WRITE;
+        file_ = nullptr;
+        complete = complete && replace_file(partial_path_, path_);
+        if (!complete) {
+            remove_file(partial_path_);
+            return RKAU_ERROR_FILE_WRITE;
+        }
+        return RKAU_OK;
     }
 
   private:
+    // Writes the header, with sizes for no frames.
+    [[nodiscard]] bool write_header(std::uint32_t sample_rate) noexcept {
+        std::array<unsigned char, header_size> bytes{};
+        ByteWriter out(bytes.data());
+        const std::uint32_t block_align = channel_count_ * bytes_per_sample;
+        constexpr std::uint32_t format_size = 40;
+        constexpr std::uint32_t format_extensible = 0xFFFE;
+        constexpr std::uint32_t extension_size = 22;
+        constexpr std::uint32_t bits = bytes_per_sample * 8;
+        constexpr std::uint32_t fact_size = 4;
+        out.text("RIFF");
+        out.u32(riff_size_base);
+        out.text("WAVEfmt ");
+        out.u32(format_size);
+        out.u16(format_extensible);
+        out.u16(channel_count_);
+        out.u32(sample_rate);
+        out.u32(sample_rate * block_align);
+        out.u16(block_align);
+        out.u16(bits);
+        out.u16(extension_size);
+        out.u16(bits);
+        out.u32(channel_mask(channel_count_));
+        out.text(float_sub_format);
+        out.text("fact");
+        out.u32(fact_size);
+        out.u32(0);
+        out.text("data");
+        out.u32(0);
+        return put(bytes.data(), out.size());
+    }
+
     [[nodiscard]] bool put(const unsigned char* bytes, std::size_t size) noexcept {
         // After one failed write, write nothing more: the file is not
         // complete anyway.
@@ -260,7 +323,9 @@ class WavWriter {
         return std::fseek(file_, offset, SEEK_SET) == 0 && put(bytes.data(), out.size());
     }
 
-    std::FILE* file_;
+    NativePath path_;
+    NativePath partial_path_;
+    std::FILE* file_ = nullptr;
     std::uint32_t channel_count_;
     std::uint64_t data_bytes_ = 0;
     bool failed_ = false;
@@ -291,23 +356,14 @@ extern "C" rkau_result rkau_desktop_wav_writer_create(const char* path, std::siz
         !rakit::audio::is_supported_channel_count(channel_count)) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    const NativePath name(std::string_view(path, path_length));
-    if (name.get() == nullptr) {
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    }
-    std::FILE* file = open_for_write(name);
-    if (file == nullptr) {
-        return RKAU_ERROR_FILE_WRITE;
-    }
-    auto* writer = new (std::nothrow) WavWriter(file, channel_count);
+    auto* writer = new (std::nothrow) WavWriter(std::string_view(path, path_length), channel_count);
     if (writer == nullptr) {
-        std::fclose(file);
         return RKAU_ERROR_OUT_OF_MEMORY;
     }
-    if (!writer->write_header(sample_rate)) {
-        writer->close();
+    const rkau_result result = writer->open(sample_rate);
+    if (result != RKAU_OK) {
         delete writer;
-        return RKAU_ERROR_FILE_WRITE;
+        return result;
     }
     *out_writer = to_handle(writer);
     return RKAU_OK;
