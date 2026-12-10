@@ -1,0 +1,12 @@
+/build/
+/out/
+/.cache/
+/CMakeUserPresets.json
+compile_commands.json
+.vs/
+.vscode/
+.idea/
+.DS_Store
+/.venv/
+*.actual.txt
+__pycache__/

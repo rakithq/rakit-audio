@@ -1,0 +1,38 @@
+# The family files: the files that must be the same in all Rakit libraries
+# (the family files ADR in docs/adr). They contain no library name.
+# scripts/check-family-files.sh compares them with the template. One path per
+# line, from the root of the repository.
+.clang-format
+.clang-tidy
+.editorconfig
+.gitattributes
+benchmarks/write_commit.cmake
+cmake/RakitBuild.cmake
+cmake/RakitHeapCheck.cmake
+scripts/abi-check.sh
+scripts/abi-structs.py
+scripts/changelog.sh
+scripts/check-family-files.sh
+scripts/check-format.sh
+scripts/compare-benchmarks.py
+scripts/family-files.txt
+scripts/run-clang-tidy.sh
+scripts/tools-requirements.txt
+tests/runner/check_runner.cmake
+tests/runner/golden/different.txt
+tests/runner/golden/same.txt
+tests/runner/no_cases.cpp
+tests/runner/runner_cases.cpp
+tests/runner/support_cases.cpp
+tests/scripts/check_abi_structs.sh
+tests/scripts/check_changelog.sh
+tests/scripts/check_compare_benchmarks.sh
+tests/scripts/check_family_files.sh
+tests/scripts/check_scripts.sh
+tests/support/global_new_counter.cpp
+tests/support/global_new_counter.hpp
+tests/support/golden.cpp
+tests/support/golden.hpp
+tests/support/heap_check_fixture.cpp
+tests/support/rakit_test.hpp
+tests/support/rakit_test_main.cpp

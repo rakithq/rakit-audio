@@ -1,0 +1,294 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # The ABI check of a push to develop or main compares with the commit before
+  # that push only, so a cancelled run there skips the check of its commits.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC (sanitizers)
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+            preset: ci-sanitize
+          # Clang 19 is the first Clang that can use std::expected from
+          # libstdc++. This job also runs clang-tidy.
+          - name: Linux Clang (sanitizers, clang-tidy)
+            os: ubuntu-24.04
+            cc: clang-19
+            cxx: clang++-19
+            preset: ci-sanitize
+            clang-tidy: true
+          - name: Linux GCC (release)
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+            preset: ci-release
+          - name: macOS Apple Clang (sanitizers)
+            os: macos-15
+            cc: clang
+            cxx: clang++
+            preset: ci-sanitize
+          - name: Windows MSVC (address sanitizer)
+            os: windows-2025
+            cc: cl
+            cxx: cl
+            preset: ci-sanitize-msvc
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja and the compiler (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          missing=""
+          command -v ninja >/dev/null || missing="$missing ninja-build"
+          command -v "$CC" >/dev/null || missing="$missing $CC"
+          if [ -n "$missing" ]; then
+            sudo apt-get update && sudo apt-get install -y $missing
+          fi
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Set up MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+
+      - name: Show tools
+        run: |
+          cmake --version
+          ninja --version
+
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+
+      - name: Install clang-tidy
+        if: matrix.clang-tidy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet -r scripts/tools-requirements.txt
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: clang-tidy
+        if: matrix.clang-tidy
+        run: sh scripts/run-clang-tidy.sh build/${{ matrix.preset }}
+
+  format:
+    name: Format (clang-format)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install clang-format
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet -r scripts/tools-requirements.txt
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Check format
+        run: sh scripts/check-format.sh
+
+      # Only the template has init-library.sh. A prefix of 5 letters makes
+      # lines longer than in the template.
+      - name: Check the format of a new library
+        if: hashFiles('scripts/init-library.sh') != ''
+        run: |
+          copy="$RUNNER_TEMP/new-library"
+          mkdir -p "$copy"
+          git ls-files -z | xargs -0 cp --parents -t "$copy"
+          cd "$copy"
+          git init -q
+          sh scripts/init-library.sh audio rkaud Audio
+          git add -A
+          sh scripts/check-format.sh
+
+  # The family files must be the same as in the template
+  # (docs/adr/0004-family-files-copied-into-each-library.md). A difference
+  # gives a warning, not a failure: a fix can be in a library before it is in
+  # the template.
+  family:
+    name: Family files (against rakit-template)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Only the template has init-library.sh, and it has nothing to compare.
+      # A failed checkout must not block a merge: the job only warns.
+      - name: Check out the template
+        if: hashFiles('scripts/init-library.sh') == ''
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          repository: rakithq/rakit-template
+          ref: develop
+          path: family-template
+
+      - name: Compare the family files with the template
+        if: hashFiles('scripts/init-library.sh') == ''
+        run: |
+          status=0
+          sh scripts/check-family-files.sh family-template >family-files.txt || status=$?
+          cat family-files.txt
+          if [ "$status" -eq 1 ]; then
+            echo "::warning title=Family files::$(grep -c . family-files.txt) family file(s) are not the same as in rakit-template develop. Copy them from the template, or put the change into the template first."
+          elif [ "$status" -ne 0 ]; then
+            echo "::warning title=Family files::Cannot compare the family files with rakit-template develop (exit status $status)."
+          fi
+
+  abi:
+    name: ABI check (C API)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build abigail-tools
+
+      - name: Find the base to compare with
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$REF_NAME" = "develop" ] || [ "$REF_NAME" = "main" ]; then
+            base="$BEFORE"
+          else
+            base=$(git merge-base HEAD origin/develop 2>/dev/null || true)
+          fi
+          case "$base" in
+            ""|0000000000000000000000000000000000000000) base="" ;;
+          esac
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "Base: ${base:-none}"
+
+      - name: Compare ABI with base
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          # A planned break is marked the Conventional Commits way:
+          # "type!: ..." or a "BREAKING CHANGE:" (or "BREAKING-CHANGE:") footer.
+          if git log --format=%B "$BASE..HEAD" | grep -Eq '^[a-z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:'; then
+            export RAKIT_ABI_ALLOW_BREAK=1
+            echo "A commit marks a breaking change, so an ABI break is reported but allowed."
+          fi
+          sh scripts/abi-check.sh "$BASE"
+
+      - name: No base to compare with
+        if: steps.base.outputs.ref == ''
+        run: echo "No base commit found; the ABI check has nothing to compare."
+
+  benchmarks:
+    name: C API benchmarks (against the base)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
+      # "--no-allocation NAME" for each. The example benchmark has none.
+      NO_ALLOCATION: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Ninja
+        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+
+      - name: Find the base to compare with
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$REF_NAME" = "develop" ] || [ "$REF_NAME" = "main" ]; then
+            base="$BEFORE"
+          else
+            base=$(git merge-base HEAD origin/develop 2>/dev/null || true)
+          fi
+          case "$base" in
+            ""|0000000000000000000000000000000000000000) base="" ;;
+          esac
+          # A base from before the benchmarks has nothing to compare.
+          if [ -n "$base" ] && ! git cat-file -e "$base:benchmarks/capi/capi_benchmarks.cpp" 2>/dev/null; then
+            base=""
+          fi
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "Base: ${base:-none}"
+
+      # Both builds run on the same runner, in turns: shared runners are
+      # noisy, so only a comparison on one machine is fair. The absolute
+      # targets are checked on a reference machine (docs/benchmarks.md).
+      - name: Build the benchmarks
+        run: |
+          cmake -S . -B build/bench-new -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRAKIT_AUDIO_BUILD_TESTS=OFF -DRAKIT_AUDIO_BUILD_BENCHMARKS=ON
+          cmake --build build/bench-new --target rakit_audio_benchmarks
+
+      - name: Build the benchmarks of the base
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          cmake -S "$RUNNER_TEMP/base" -B build/bench-base -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRAKIT_AUDIO_BUILD_TESTS=OFF -DRAKIT_AUDIO_BUILD_BENCHMARKS=ON
+          cmake --build build/bench-base --target rakit_audio_benchmarks
+
+      - name: Compare with the base
+        if: steps.base.outputs.ref != ''
+        run: |
+          python3 scripts/compare-benchmarks.py build/bench-base/benchmarks/rakit_audio_benchmarks \
+            build/bench-new/benchmarks/rakit_audio_benchmarks $NO_ALLOCATION \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      # Also with no base, the benchmarks that must not allocate are checked.
+      - name: Run the benchmarks (no base to compare with)
+        if: steps.base.outputs.ref == ''
+        run: |
+          python3 scripts/compare-benchmarks.py --no-base --rounds 1 $NO_ALLOCATION \
+            build/bench-new/benchmarks/rakit_audio_benchmarks --summary "$GITHUB_STEP_SUMMARY"

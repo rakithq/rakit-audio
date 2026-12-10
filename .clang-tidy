@@ -1,0 +1,68 @@
+# clang-tidy configuration for Rakit libraries (docs/coding-conventions.md).
+# CI treats each warning as an error. A check is turned off only when it
+# fights low-level code or a rule of docs/coding-conventions.md, and each one
+# has its reason here. tests/.clang-tidy turns off more checks for test code.
+Checks:
+  - '-*'
+  - 'bugprone-*'
+  - 'cppcoreguidelines-*'
+  - 'misc-*'
+  - 'modernize-*'
+  - 'performance-*'
+  - 'portability-*'
+  - 'readability-*'
+  # Allocators and containers on host memory must do pointer math. The
+  # sanitizers check the bounds at run time.
+  - '-cppcoreguidelines-pro-bounds-pointer-arithmetic'
+  # The alternative to operator[] is at(), which throws, and the build turns
+  # exceptions off. The code checks each index before use, and debug builds
+  # check the standard library indices with its assertions.
+  - '-cppcoreguidelines-pro-bounds-avoid-unchecked-container-access'
+  # The conventions use #pragma once, and all target compilers support it.
+  - '-portability-avoid-pragma-once'
+  # The conventions put the return type first.
+  - '-modernize-use-trailing-return-type'
+  # The C API layer changes opaque handles to core pointers, and allocators
+  # change addresses. reinterpret_cast is the tool for both.
+  - '-cppcoreguidelines-pro-type-reinterpret-cast'
+  # The check needs gsl::owner from the Guidelines Support Library, which the
+  # libraries do not use. The heap check and the counting test allocator find
+  # leaks.
+  - '-cppcoreguidelines-owning-memory'
+  # The C API fixes many signatures, for example allocator callbacks with a
+  # size and an alignment next to each other.
+  - '-bugprone-easily-swappable-parameters'
+WarningsAsErrors: '*'
+# Check each header of the project. clang-tidy matches these patterns against
+# the full path, so they must not depend on the folders above the repository.
+HeaderFilterRegex: '.*'
+# The public C headers are C, so C++ checks do not apply. The C11 host program
+# and docs/c-api-rules.md cover them. The C headers of the samples are C too,
+# and the C API test of each sample uses them.
+ExcludeHeaderFilterRegex: '(/include/rakit_[a-z0-9_]+|/samples/[a-z0-9_/]+)\.h$'
+CheckOptions:
+  # A plain struct with only public fields is allowed
+  # (docs/coding-conventions.md, section 2).
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.UnionCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: lower_case
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  readability-identifier-naming.TemplateParameterCase: CamelCase
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.MethodCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  # A style for private or protected members replaces MemberCase, so these
+  # members need their own case.
+  readability-identifier-naming.PrivateMemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ProtectedMemberCase: lower_case
+  readability-identifier-naming.ProtectedMemberSuffix: _
+  readability-identifier-naming.ConstexprVariableCase: lower_case
+  readability-identifier-naming.GlobalConstantCase: lower_case
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE

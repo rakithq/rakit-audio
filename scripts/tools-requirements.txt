@@ -1,0 +1,7 @@
+# The format and lint tools, with the versions that CI uses. Install them in a
+# virtual environment for the same results as CI:
+#
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r scripts/tools-requirements.txt
+clang-format==23.1.4
+clang-tidy==23.1.4

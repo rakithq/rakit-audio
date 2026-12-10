@@ -1,0 +1,83 @@
+add_library(rakit_test_runner STATIC support/rakit_test_main.cpp)
+target_include_directories(rakit_test_runner PUBLIC support)
+
+# Self-test of the test runner.
+add_executable(rakit_test_runner_cases runner/runner_cases.cpp)
+target_link_libraries(rakit_test_runner_cases PRIVATE rakit_test_runner)
+add_executable(rakit_test_runner_no_cases runner/no_cases.cpp)
+target_link_libraries(rakit_test_runner_no_cases PRIVATE rakit_test_runner)
+add_test(NAME rakit_test_runner_self_test
+    COMMAND ${CMAKE_COMMAND}
+        -DCASES=$<TARGET_FILE:rakit_test_runner_cases>
+        -DNO_CASES=$<TARGET_FILE:rakit_test_runner_no_cases>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/runner/check_runner.cmake)
+
+# Shared test code (docs/adr/0004-family-files-copied-into-each-library.md):
+# the golden file compare and the counter of the global operator new. A test
+# program that links the counter counts all its calls to operator new.
+add_library(rakit_test_golden STATIC support/golden.cpp)
+target_include_directories(rakit_test_golden PUBLIC support)
+# The golden compare uses the standard C file functions, which MSVC marks as
+# deprecated.
+target_compile_definitions(rakit_test_golden PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+add_library(rakit_test_new_counter STATIC support/global_new_counter.cpp)
+target_include_directories(rakit_test_new_counter PUBLIC support)
+
+# Self-test of the shared test code.
+rakit_add_test(rakit_test_support_self_test
+    SOURCES runner/support_cases.cpp
+    LIBRARIES rakit_test_golden rakit_test_new_counter)
+target_compile_definitions(rakit_test_support_self_test PRIVATE
+    RAKIT_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/runner/golden"
+    $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+
+# Tests of the check scripts, with fake tools. They need a POSIX shell.
+if(NOT WIN32)
+    add_test(NAME rakit_check_scripts_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_family_files_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# Test of the changelog script, in a new git repository. It needs a POSIX
+# shell and git.
+find_package(Git)
+if(Git_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_changelog_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_changelog.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# Tests of the ABI struct check, with small ABI files. They need Python 3.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_abi_structs_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_abi_structs.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# Test of the benchmark comparison, with fake benchmark programs. It needs
+# Python 3.
+if(Python3_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_compare_benchmarks_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_compare_benchmarks.sh
+            ${PROJECT_SOURCE_DIR})
+endif()
+
+# The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
+# and a self-test shows that the check finds heap calls.
+rakit_add_heap_check(rakit_audio_heap_check TARGETS rakit_audio)
+add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
+rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
+    EXPECT_HEAP_CALLS)
+
+# Main seam: the public C API, used the way a host uses it.
+rakit_add_test(rakit_audio_capi_tests
+    SOURCES capi/version_tests.cpp
+    LIBRARIES rakit::audio rakit_test_new_counter)
+
+# A C program that uses the C API. It checks that the header is valid C11 and
+# that a C host can link the library.
+add_executable(rakit_audio_c_host capi/c_host.c)
+target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio)
+set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)

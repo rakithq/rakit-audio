@@ -1,0 +1,116 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "${sourceDir}/build/${presetName}/install",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "ci",
+      "hidden": true,
+      "cacheVariables": { "RAKIT_WARNINGS_AS_ERRORS": "ON" }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "release",
+      "displayName": "Release",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "sanitize",
+      "displayName": "Debug with address and undefined behavior sanitizers",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "RAKIT_SANITIZE": "address;undefined"
+      }
+    },
+    {
+      "name": "sanitize-msvc",
+      "displayName": "Debug with address sanitizer (MSVC)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "RAKIT_SANITIZE": "address"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "abi",
+      "displayName": "Shared library with debug data, for the ABI check",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "BUILD_SHARED_LIBS": "ON",
+        "RAKIT_AUDIO_BUILD_TESTS": "OFF"
+      }
+    },
+    { "name": "ci-sanitize", "inherits": ["ci", "sanitize"] },
+    { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
+    { "name": "ci-release", "inherits": ["ci", "release"] }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "sanitize", "configurePreset": "sanitize" },
+    { "name": "sanitize-msvc", "configurePreset": "sanitize-msvc" },
+    { "name": "abi", "configurePreset": "abi" },
+    { "name": "ci-sanitize", "configurePreset": "ci-sanitize" },
+    { "name": "ci-sanitize-msvc", "configurePreset": "ci-sanitize-msvc" },
+    { "name": "ci-release", "configurePreset": "ci-release" }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    { "name": "debug", "inherits": "base", "configurePreset": "debug" },
+    { "name": "release", "inherits": "base", "configurePreset": "release" },
+    { "name": "sanitize", "inherits": "base", "configurePreset": "sanitize" },
+    { "name": "sanitize-msvc", "inherits": "base", "configurePreset": "sanitize-msvc" },
+    { "name": "ci-sanitize", "inherits": "base", "configurePreset": "ci-sanitize" },
+    { "name": "ci-sanitize-msvc", "inherits": "base", "configurePreset": "ci-sanitize-msvc" },
+    { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" }
+  ],
+  "workflowPresets": [
+    {
+      "name": "ci-sanitize",
+      "steps": [
+        { "type": "configure", "name": "ci-sanitize" },
+        { "type": "build", "name": "ci-sanitize" },
+        { "type": "test", "name": "ci-sanitize" }
+      ]
+    },
+    {
+      "name": "ci-sanitize-msvc",
+      "steps": [
+        { "type": "configure", "name": "ci-sanitize-msvc" },
+        { "type": "build", "name": "ci-sanitize-msvc" },
+        { "type": "test", "name": "ci-sanitize-msvc" }
+      ]
+    },
+    {
+      "name": "ci-release",
+      "steps": [
+        { "type": "configure", "name": "ci-release" },
+        { "type": "build", "name": "ci-release" },
+        { "type": "test", "name": "ci-release" }
+      ]
+    }
+  ]
+}
