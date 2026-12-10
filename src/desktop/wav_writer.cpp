@@ -238,16 +238,18 @@ class WavWriter {
         const auto data_size = static_cast<std::uint32_t>(data_bytes_);
         const auto frames = static_cast<std::uint32_t>(
             data_bytes_ / (std::uint64_t{channel_count_} * bytes_per_sample));
-        bool complete = !failed_ && patch(riff_size_offset, riff_size_base + data_size) &&
+        // After a failed write, put() fails, so the sizes stay as they are.
+        bool complete = patch(riff_size_offset, riff_size_base + data_size) &&
                         patch(fact_frames_offset, frames) && patch(data_size_offset, data_size);
-        complete = std::fflush(file_) == 0 && complete;
         complete = std::fclose(file_) == 0 && complete;
         return complete ? RKAU_OK : RKAU_ERROR_FILE_WRITE;
     }
 
   private:
     [[nodiscard]] bool put(const unsigned char* bytes, std::size_t size) noexcept {
-        if (std::fwrite(bytes, 1, size, file_) != size) {
+        // After one failed write, write nothing more: the file is not
+        // complete anyway.
+        if (failed_ || std::fwrite(bytes, 1, size, file_) != size) {
             failed_ = true;
         }
         return !failed_;

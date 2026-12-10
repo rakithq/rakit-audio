@@ -142,6 +142,18 @@ TEST_CASE("read wav reads a float wav in the extensible format") {
     CHECK(audio->samples == std::vector<float>({1.0F, -0.5F, 0.0F, 0.25F}));
 }
 
+TEST_CASE("read wav rejects an extensible wav with another sub-format") {
+    const TemporaryFolder temporary("golden_wav_sub_format");
+    // As in the test above, but the GUID is not the float GUID.
+    const std::string bytes{
+        "RIFF\x4C\x00\x00\x00WAVEfmt \x28\x00\x00\x00\xFE\xFF\x02\x00\x80\xBB\x00\x00"
+        "\x00\xDC\x05\x00\x08\x00\x20\x00\x16\x00\x20\x00\x03\x00\x00\x00"
+        "\x03\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x72"
+        "data\x10\x00\x00\x00\x00\x00\x80\x3F\x00\x00\x00\xBF\x00\x00\x00\x00\x00\x00\x80\x3E",
+        84};
+    CHECK(!read_wav(temporary.write(u8"x.wav", bytes)).has_value());
+}
+
 TEST_CASE("read wav rejects a 16-bit wav, a broken wav and a missing file") {
     const TemporaryFolder temporary("golden_wav_reject");
     const std::string pcm16{"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
@@ -155,6 +167,19 @@ TEST_CASE("read wav rejects a 16-bit wav, a broken wav and a missing file") {
                           "data\x10\x00\x00\x00\x00\x00\x80\x3F",
                           48};
     CHECK(!read_wav(temporary.write(u8"cut.wav", cut)).has_value());
+    // Format 3 with 64-bit samples.
+    const std::string doubles{"RIFF\x2C\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x03\x00\x01\x00"
+                              "\x80\xBB\x00\x00\x00\xDC\x05\x00\x08\x00\x40\x00"
+                              "data\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\xF0\x3F",
+                              52};
+    CHECK(!read_wav(temporary.write(u8"doubles.wav", doubles)).has_value());
+    // Stereo with three samples: not whole frames.
+    const std::string half_frame{"RIFF\x30\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x03\x00\x02\x00"
+                                 "\x80\xBB\x00\x00\x00\xDC\x05\x00\x08\x00\x20\x00"
+                                 "data\x0C\x00\x00\x00\x00\x00\x80\x3F\x00\x00\x80\x3F"
+                                 "\x00\x00\x80\x3F",
+                                 56};
+    CHECK(!read_wav(temporary.write(u8"half_frame.wav", half_frame)).has_value());
     CHECK(!read_wav(temporary.write(u8"text.wav", "not a wav file")).has_value());
     CHECK(!read_wav(temporary.path() + "/missing.wav").has_value());
 }

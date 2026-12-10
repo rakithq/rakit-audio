@@ -230,6 +230,19 @@ TEST_CASE("wav writer write rejects a null writer and null frames") {
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_OK);
 }
 
+TEST_CASE("wav writer refuses frames that would make the file larger than 4 GiB") {
+    const TemporaryFolder folder("wav_writer_limit");
+    rkau_desktop_wav_writer* writer = nullptr;
+    REQUIRE(create(folder.path() + "/out.wav", sample_rate, 8, &writer) == RKAU_OK);
+    // The writer checks the size before it reads a frame, so one frame of
+    // memory is enough.
+    const std::vector<float> frame(8, 0.0F);
+    CHECK(rkau_desktop_wav_writer_write(writer, frame.data(), 0xFFFFFFFFU) ==
+          RKAU_ERROR_FILE_WRITE);
+    CHECK(rkau_desktop_wav_writer_write(writer, frame.data(), 1) == RKAU_ERROR_FILE_WRITE);
+    CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
+}
+
 TEST_CASE("wav writer close accepts a null writer") {
     CHECK(rkau_desktop_wav_writer_close(nullptr) == RKAU_OK);
 }
@@ -239,12 +252,12 @@ TEST_CASE("wav writer close accepts a null writer") {
 TEST_CASE("wav writer reports a failed write and writes no more") {
     rkau_desktop_wav_writer* writer = nullptr;
     REQUIRE(create("/dev/full", sample_rate, 2, &writer) == RKAU_OK);
-    // The C library can keep the first bytes in its buffer, so a write
-    // error can show at the first write that fills it, or at close.
+    // The C library keeps small writes in its buffer, so write more than the
+    // buffer holds: the error shows at once.
     const std::vector<float> frames(std::size_t{2} * 65536, 0.25F);
-    const rkau_result first = rkau_desktop_wav_writer_write(writer, frames.data(), 65536);
-    CHECK(first == RKAU_ERROR_FILE_WRITE);
+    CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 65536) == RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 1) == RKAU_ERROR_FILE_WRITE);
+    CHECK(rkau_desktop_wav_writer_write(writer, nullptr, 0) == RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
 }
 #endif
