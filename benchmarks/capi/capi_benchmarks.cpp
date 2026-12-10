@@ -72,6 +72,14 @@ Result get_version() {
     return result;
 }
 
+// Any warning or error about the files makes the benchmark fail: an event
+// with a missing sound still plays, but it renders silence.
+void fail_on_diagnostic(void* user_data, const rkau_diagnostic* diagnostic) noexcept {
+    *static_cast<bool*>(user_data) = true;
+    std::fprintf(stderr, "render_64_voices: %.*s\n", static_cast<int>(diagnostic->message_length),
+                 diagnostic->message);
+}
+
 // A host allocator that counts allocations.
 struct CountingAllocator {
     std::size_t allocations = 0;
@@ -129,6 +137,8 @@ Result render_64_voices() {
     desc.channel_count = 2;
     desc.allocator = {&allocator, &CountingAllocator::allocate, &CountingAllocator::deallocate};
     desc.files = {&files, &MemoryFiles::load, &MemoryFiles::release};
+    bool diagnostic = false;
+    desc.diagnostics = {&diagnostic, &fail_on_diagnostic};
     desc.max_voices = voices;
     desc.max_instances = voices;
     rkau_context* context = nullptr;
@@ -136,7 +146,7 @@ Result render_64_voices() {
     Result result;
     if (rkau_context_create(&desc, &context) != RKAU_OK ||
         rkau_event_file_load(context, "events.toml", 11) != RKAU_OK ||
-        rkau_event_find(context, "tone", 4, &event) != RKAU_OK) {
+        rkau_event_find(context, "tone", 4, &event) != RKAU_OK || diagnostic) {
         std::fputs("render_64_voices: the context did not start\n", stderr);
         rkau_context_destroy(context);
         result.times.push_back(0.0);
