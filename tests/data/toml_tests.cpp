@@ -6,6 +6,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -309,6 +310,37 @@ TEST_CASE("toml accepts tabs in strings and comments, and '-' and '_' in bare ke
     const auto document = parse(allocator, "foot-step_2 = 1\n");
     REQUIRE(document);
     CHECK(at(document->root(), "foot-step_2").integer == 1);
+}
+
+// The duplicate check must not scan the whole table at each key: a 500 KB
+// file with one large table once took 12 seconds.
+TEST_CASE("toml parses tables with many keys and many headers in linear time") {
+    // Keys of the same length, so that each compare must look at the bytes.
+    std::string keys;
+    for (int index = 100000; index < 150000; ++index) {
+        keys += "key_" + std::to_string(index) + " = 1\n";
+    }
+    std::string text = keys;
+    for (int index = 100000; index < 130000; ++index) {
+        text += "[t.h" + std::to_string(index) + "]\n";
+    }
+    CountingAllocator allocator;
+    const auto start = std::chrono::steady_clock::now();
+    const auto document = parse(allocator, text);
+    const auto seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    REQUIRE(document);
+    CHECK(at(document->root(), "key_149999").integer == 1);
+    CHECK(child_count(at(document->root(), "t")) == 30000);
+    CHECK(seconds < 2.0);
+    CHECK(failure_text(keys + "key_100123 = 2\n") ==
+          "50001:1 the key 'key_100123' is defined twice");
+}
+
+TEST_CASE("toml accepts a UTF-8 byte order mark at the start") {
+    CHECK(string_of("\xEF\xBB\xBFkey = 'x'") == "x");
+    CHECK(failure_text("\xEF\xBB\xBF= 1") == "1:1 expected a key");
+    CHECK(failure_text("a = 1\n\xEF\xBB\xBF") == "2:1 expected a key");
 }
 
 TEST_CASE("toml accepts an empty file") {

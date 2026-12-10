@@ -127,6 +127,11 @@ class TomlParser {
   public:
     TomlParser(std::string_view text, TomlDocument& document) noexcept
         : text_(text), document_(&document) {}
+    ~TomlParser() { release_key_index(key_slots_); }
+    TomlParser(const TomlParser&) = delete;
+    TomlParser& operator=(const TomlParser&) = delete;
+    TomlParser(TomlParser&&) = delete;
+    TomlParser& operator=(TomlParser&&) = delete;
 
     std::expected<void, Error> parse() noexcept {
         if (const std::size_t bad = first_invalid_utf8(text_); bad != std::string_view::npos) {
@@ -142,6 +147,10 @@ class TomlParser {
         }
         document_->root_ = *root;
         current_ = *root;
+        // A UTF-8 byte order mark at the start, as some editors write it.
+        if (text_.starts_with("\xEF\xBB\xBF")) {
+            offset_ = 3;
+        }
         while (true) {
             skip_blank();
             if (at_end()) {
@@ -252,13 +261,104 @@ class TomlParser {
         parent.last_child = &child;
     }
 
-    static TomlValue* find_child(TomlValue& table, std::string_view name) noexcept {
-        for (TomlValue* child = table.first_child; child != nullptr; child = child->next) {
-            if (child->key == name) {
-                return child;
+    // The child of `table` with the key `name`, or null. The key index
+    // makes this cost the same for each key, also in a table with many keys.
+    [[nodiscard]] TomlValue* find_child(const TomlValue& table,
+                                        std::string_view name) const noexcept {
+        if (key_slots_.empty()) {
+            return nullptr;
+        }
+        for (std::size_t index = slot_of(&table, name);; index = (index + 1) & slot_mask()) {
+            const KeySlot& slot = key_slots_[index];
+            if (slot.child == nullptr) {
+                return nullptr;
+            }
+            if (slot.table == &table && slot.child->key == name) {
+                return slot.child;
             }
         }
-        return nullptr;
+    }
+
+    // Adds `child`, which has its key, at the end of `table`.
+    std::expected<void, Error> add_to_table(TomlValue& table, TomlValue& child) noexcept {
+        // At most half of the slots are in use, so that a search ends soon.
+        if ((key_count_ + 1) * 2 > key_slots_.size()) {
+            constexpr std::size_t first_slot_count = 64;
+            const std::expected<void, Error> grown =
+                rebuild_key_index(std::max(first_slot_count, key_slots_.size() * 2));
+            if (!grown) {
+                return grown;
+            }
+        }
+        insert_key(KeySlot{.table = &table, .child = &child});
+        ++key_count_;
+        append_child(table, child);
+        return {};
+    }
+
+    // ------------------------------------------------------------------
+    // Key index: an open-addressing hash set of (table, key) pairs for all
+    // tables of the document. Its memory is released after the parse.
+
+    struct KeySlot {
+        const TomlValue* table = nullptr;
+        TomlValue* child = nullptr;
+    };
+
+    [[nodiscard]] std::size_t slot_mask() const noexcept { return key_slots_.size() - 1; }
+
+    [[nodiscard]] std::size_t slot_of(const TomlValue* table,
+                                      std::string_view name) const noexcept {
+        // FNV-1a over the key, then the address of the table, then the
+        // SplitMix64 finalizer, so that similar keys spread over all slots.
+        constexpr std::uint64_t fnv_offset = 0xCBF29CE484222325U;
+        constexpr std::uint64_t fnv_prime = 0x100000001B3U;
+        constexpr std::uint64_t mix_1 = 0xBF58476D1CE4E5B9U;
+        constexpr std::uint64_t mix_2 = 0x94D049BB133111EBU;
+        constexpr unsigned shift_1 = 30;
+        constexpr unsigned shift_2 = 27;
+        constexpr unsigned shift_3 = 31;
+        std::uint64_t hash = fnv_offset;
+        for (const char character : name) {
+            hash = (hash ^ static_cast<unsigned char>(character)) * fnv_prime;
+        }
+        hash ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(table));
+        hash = (hash ^ (hash >> shift_1)) * mix_1;
+        hash = (hash ^ (hash >> shift_2)) * mix_2;
+        hash ^= hash >> shift_3;
+        return static_cast<std::size_t>(hash) & slot_mask();
+    }
+
+    void insert_key(const KeySlot& key) noexcept {
+        std::size_t index = slot_of(key.table, key.child->key);
+        while (key_slots_[index].child != nullptr) {
+            index = (index + 1) & slot_mask();
+        }
+        key_slots_[index] = key;
+    }
+
+    std::expected<void, Error> rebuild_key_index(std::size_t slot_count) noexcept {
+        const std::expected<KeySlot*, Error> memory =
+            document_->allocator_.allocate_array<KeySlot>(slot_count, document_->tag_);
+        if (!memory) {
+            return std::unexpected(memory.error());
+        }
+        const std::span<KeySlot> old_slots = key_slots_;
+        key_slots_ = std::span(*memory, slot_count);
+        std::ranges::fill(key_slots_, KeySlot{});
+        for (const KeySlot& slot : old_slots) {
+            if (slot.child != nullptr) {
+                insert_key(slot);
+            }
+        }
+        release_key_index(old_slots);
+        return {};
+    }
+
+    void release_key_index(std::span<KeySlot> slots) const noexcept {
+        if (!slots.empty()) {
+            document_->allocator_.deallocate_array(slots.data(), slots.size(), document_->tag_);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -398,18 +498,20 @@ class TomlParser {
         }
         (*value)->key = key.last().name;
         (*value)->key_position = key.last().position;
-        append_child(**target, **value);
-        return {};
+        return add_to_table(**target, **value);
     }
 
     // A new table with the name of `part` in `parent`.
     std::expected<TomlValue*, Error> add_table(TomlValue& parent, const KeyPart& part,
                                                TomlOrigin origin, SourcePosition where) noexcept {
         const std::expected<TomlValue*, Error> table = new_value(TomlType::table, origin, where);
-        if (table) {
-            (*table)->key = part.name;
-            (*table)->key_position = part.position;
-            append_child(parent, **table);
+        if (!table) {
+            return table;
+        }
+        (*table)->key = part.name;
+        (*table)->key_position = part.position;
+        if (const std::expected<void, Error> added = add_to_table(parent, **table); !added) {
+            return std::unexpected(added.error());
         }
         return table;
     }
@@ -530,7 +632,9 @@ class TomlParser {
             array = *made;
             array->key = last.name;
             array->key_position = last.position;
-            append_child(parent, *array);
+            if (const std::expected<void, Error> added = add_to_table(parent, *array); !added) {
+                return std::unexpected(added.error());
+            }
         } else if (array->type != TomlType::array || array->origin != TomlOrigin::array_of_tables) {
             return fail_with_name(last, "'", "' is not an array of tables");
         }
@@ -1212,6 +1316,8 @@ class TomlParser {
     std::uint32_t column_ = 1;
     TomlValue* current_ = nullptr;
     TomlFailure failure_;
+    std::span<KeySlot> key_slots_;
+    std::size_t key_count_ = 0;
 };
 
 std::expected<TomlDocument, TomlFailure> TomlDocument::parse(std::string_view text,
