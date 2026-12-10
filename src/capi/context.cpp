@@ -41,6 +41,8 @@ rkau_result to_result(Error error) noexcept {
         return RKAU_ERROR_VERSION_MISMATCH;
     case Error::out_of_memory:
         return RKAU_ERROR_OUT_OF_MEMORY;
+    case Error::file_write:
+        return RKAU_ERROR_FILE_WRITE;
     }
     std::unreachable();
 }
