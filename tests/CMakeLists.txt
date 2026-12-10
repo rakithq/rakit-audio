@@ -94,6 +94,13 @@ rakit_add_test(rakit_audio_capi_tests
         capi/version_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_test_new_counter)
 
+# The desktop helpers, with real files.
+rakit_add_test(rakit_audio_desktop_tests
+    SOURCES desktop/wav_writer_tests.cpp
+    LIBRARIES rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav)
+target_compile_definitions(rakit_audio_desktop_tests PRIVATE
+    RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+
 # A C program that uses the C API. It checks that the header is valid C11 and
 # that a C host can link the library.
 add_executable(rakit_audio_c_host capi/c_host.c)

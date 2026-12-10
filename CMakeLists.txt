@@ -29,6 +29,14 @@ add_library(rakit::audio ALIAS rakit_audio)
 target_include_directories(rakit_audio PRIVATE src)
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 
+# Desktop helpers: the WAV writer for offline renders. The only module that
+# calls the operating system, so it is a library of its own.
+add_library(rakit_audio_desktop
+    src/desktop/wav_writer.cpp)
+add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
+rakit_configure_library(rakit_audio_desktop PREFIX RKAU_DESKTOP VERSION ${PROJECT_VERSION})
+target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
+
 if(RAKIT_AUDIO_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
