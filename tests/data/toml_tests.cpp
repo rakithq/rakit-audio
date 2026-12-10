@@ -300,6 +300,17 @@ TEST_CASE("toml accepts comments, blank lines and CRLF line ends everywhere") {
     CHECK(at(document->root(), "a.x").integer == 1);
 }
 
+TEST_CASE("toml accepts tabs in strings and comments, and '-' and '_' in bare keys") {
+    CHECK(string_of("key = \"a\tb\"") == "a\tb");
+    CHECK(string_of("key = 'a\tb'") == "a\tb");
+    CHECK(string_of("key = '''a\tb'''") == "a\tb");
+    CHECK(string_of("# a\tcomment\nkey = \"\"\"a\tb\"\"\"") == "a\tb");
+    CountingAllocator allocator;
+    const auto document = parse(allocator, "foot-step_2 = 1\n");
+    REQUIRE(document);
+    CHECK(at(document->root(), "foot-step_2").integer == 1);
+}
+
 TEST_CASE("toml accepts an empty file") {
     CHECK(failure_text("") == "ok");
     CHECK(failure_text("\n\n# only a comment") == "ok");

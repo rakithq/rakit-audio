@@ -213,16 +213,19 @@ TEST_CASE("a second instance stop starts a new fade from the volume at that time
     rkau_instance instance = 0;
     REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
     update(context.get());
-    // A long fade, then after 1200 frames a short one: the sound is silent
-    // 1200 frames after the second stop, not 48000 frames after the first.
-    REQUIRE(rkau_instance_stop(context.get(), instance, 1.0F) == RKAU_OK);
+    // A fade of 2400 frames, and after 1200 frames (half way, at volume
+    // 0.5) a fade of 1200 frames: the second fade starts at 0.5, not at 1,
+    // and the sound is silent after it.
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.05F) == RKAU_OK);
     update(context.get());
     const WavAudio first = render(context.get(), 1200);
     REQUIRE(rkau_instance_stop(context.get(), instance, 0.025F) == RKAU_OK);
     update(context.get());
     const WavAudio second = render(context.get(), 1200);
     CHECK(peak(first) > 0.4F);
-    CHECK(peak(second) < 0.5F);
+    // The tone has amplitude 0.5: at volume 0.5 or less, its peak is 0.25.
+    CHECK(peak(second) < 0.251F);
+    CHECK(peak(second) > 0.2F);
     CHECK(peak(render(context.get(), 1200)) == 0.0F);
 }
 
@@ -331,6 +334,26 @@ TEST_CASE("event play of a 24 kHz file resamples it to the output rate as the go
     update(context.get());
     CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_resample_stereo",
                              render(context.get(), 12800)));
+}
+
+TEST_CASE("event play of a 24 kHz stereo file interpolates both channels") {
+    TestHost host;
+    host.files.add("events.toml", "[events.pair]\nsounds = ['pair.wav']\n");
+    rakit::test::WavSpec spec;
+    spec.encoding = rakit::test::WavEncoding::float32;
+    spec.channel_count = 2;
+    spec.sample_rate = 24000;
+    host.files.add("pair.wav", rakit::test::make_wav(spec, {0.5, -0.5, 0.25, -0.75}));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "pair"), nullptr) == RKAU_OK);
+    update(context.get());
+    // Each second output frame is half way to the next file frame; after the
+    // last one, the sound goes to 0.
+    const WavAudio audio = render(context.get(), 5);
+    CHECK(audio.samples == std::vector<float>({0.5F, -0.5F, 0.375F, -0.625F, 0.25F, -0.75F, 0.125F,
+                                               -0.375F, 0.0F, 0.0F}));
 }
 
 TEST_CASE("event play of a stereo file in a 5.1 output uses only the front pair") {
@@ -593,6 +616,34 @@ TEST_CASE("event file load gives out of memory at each failed allocation and cha
         CHECK(host.allocator.errors() == 0);
         if (result == RKAU_OK) {
             CHECK(allowed > 0);
+            break;
+        }
+    }
+}
+
+TEST_CASE("event file load removes the sounds that it added when it runs out of memory") {
+    // Two events with two sound files: a failure after the first sound
+    // must remove that sound too.
+    for (std::size_t allowed = 0;; ++allowed) {
+        TestHost host;
+        add_tone_event(host);
+        host.files.add("sfx/events.toml",
+                       "[events.a]\nsounds = ['tone.wav']\n[events.b]\nsounds = ['other.wav']\n");
+        host.files.add("sfx/other.wav", fixture("input_tone_16bit_mono.wav"));
+        rkau_result result = RKAU_OK;
+        {
+            const TestContext context(host);
+            REQUIRE(context.ok());
+            host.allocator.fail_after(allowed);
+            result = load(context.get(), "sfx/events.toml");
+            host.allocator.fail_after(1000000);
+            // Each sound has two blocks: the sound and its samples.
+            CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) ==
+                  (result == RKAU_OK ? 4U : 0U));
+        }
+        CHECK(host.allocator.live_allocations() == 0);
+        CHECK(host.allocator.errors() == 0);
+        if (result == RKAU_OK) {
             break;
         }
     }
