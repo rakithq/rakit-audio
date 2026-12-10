@@ -16,12 +16,16 @@ Rakit UI) and `RKXX_` is its macro prefix.
 
 1. One main public header per library. The library can add a header for an
    optional part (for example `rakit_<name>_debug.h`), with the same
-   `RKXX_API` macro. Each header compiles as C11 and as C++ with no warnings
+   `RKXX_API` macro. An optional part that is a library of its own (for
+   example the desktop helpers) has its own export macro,
+   `RKXX_<PART>_API`, because a shared build exports it from its own
+   library. Each header compiles as C11 and as C++ with no warnings
    at the project warning level, and the C11 host program includes it.
 2. The main header includes only `<stddef.h>` and `<stdint.h>`. A header
    for an optional part includes only the main header.
 3. All declarations are inside `extern "C"` for C++.
-4. Each exported function has the `RKXX_API` macro.
+4. Each exported function has the `RKXX_API` macro, or the macro of its
+   optional library (rule 1.1).
 5. Macros that a C++ host can expand use `RKXX_U32(x)` (or a similar helper)
    for casts, not C-style casts, so that `-Wold-style-cast` stays quiet.
 6. Each declaration has a Doxygen comment (`@brief`, `@param`, `@return`).
@@ -94,7 +98,18 @@ Rakit UI) and `RKXX_` is its macro prefix.
 2. The library gets all memory from the host allocator in the context
    description, with a memory tag for each allocation. It does not call
    `malloc`, `new` or OS functions in the core.
-3. One thread uses a context at a time. One thread can use many contexts.
+3. A context has two thread roles ([ADR 0005](adr/0005-two-thread-roles-and-lock-free-shared-state.md);
+   this replaces the family rule "one thread uses a context at a time"):
+   - The game thread calls all functions, except the two below, from one
+     thread at a time.
+   - The audio thread calls only `rkau_context_render`, from one other
+     thread at a time. It can run at the same time as calls on the game
+     thread.
+   - Any thread can call `rkau_stream_read_complete`.
+
+   One thread can use many contexts. The game thread and the audio thread
+   share only fixed-size, lock-free state, and the audio thread never waits
+   or allocates.
 
 ## 8. Versions
 

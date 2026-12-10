@@ -62,6 +62,15 @@ the library (for example `ui`).
      `std::stable_sort`, `std::stable_partition` or `std::inplace_merge`,
      because they can allocate.
 
+   Rakit Audio adds two headers to this list
+   ([ADR 0006](adr/0006-cmath-and-lock-free-atomic-in-the-core.md)):
+
+   - `<cmath>`, for the math functions only (not the special math
+     functions)
+   - `<atomic>`, for lock-free types only. A `static_assert` with
+     `is_always_lock_free` checks each `std::atomic` type that the core
+     uses. Do not use `wait` or `notify`, because they can block.
+
    Do not use other headers in the core, for example `<vector>`, `<string>`,
    `<memory>`, `<functional>`, `<format>`, `<print>` or `<iostream>`.
 3. The core gets all memory from the host allocator (c-api-rules.md, rule

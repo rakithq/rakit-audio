@@ -82,6 +82,18 @@ _Avoid_: Load type, storage mode
 The game or engine that uses Rakit Audio and gives memory, files and the audio device.
 _Avoid_: Client, application, user
 
+**Game thread**:
+The thread of the host that calls all functions of a context except the render call and the stream read completion, one call at a time.
+_Avoid_: Main thread, update thread
+
+**Audio thread**:
+The thread of the host that calls the render call of a context, for example the callback thread of the audio device.
+_Avoid_: Mixer thread, render thread
+
+**Frame**:
+One sample for each output channel, at one point in time. A render call fills a number of frames.
+_Avoid_: Sample (for all channels together)
+
 **Backend adapter**:
 A small separate library that connects the mixer output to one audio device API, for example SDL3.
 _Avoid_: Driver, device backend
