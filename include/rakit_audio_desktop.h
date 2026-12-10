@@ -36,7 +36,9 @@ extern "C" {
  * with the channel mask of the channel order of rkau_context_desc. The file
  * has its full sizes only after rkau_desktop_wav_writer_close succeeds; a
  * file of a render that failed has the sizes for no data. The writer gets
- * its memory from the C heap. One thread uses a writer at a time.
+ * its memory from the C heap. One thread uses a writer at a time. Two
+ * writers on the same path write over each other's data: use one writer for
+ * each file.
  */
 typedef struct rkau_desktop_wav_writer rkau_desktop_wav_writer;
 
