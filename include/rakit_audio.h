@@ -246,8 +246,8 @@ typedef struct rkau_diagnostic {
  * @brief The host callback for warnings and errors in files. The library
  * calls it only on the game thread, during rkau_event_file_load.
  *
- * The callback can call the functions of the context that do not load or
- * destroy: rkau_event_file_load and rkau_context_destroy give
+ * The callback can call the game thread functions of the context, except
+ * rkau_event_file_load and rkau_context_destroy: these give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
