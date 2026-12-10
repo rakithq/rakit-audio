@@ -1,5 +1,6 @@
 #include "core/context.hpp"
 
+#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
@@ -7,6 +8,7 @@
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
+#include "core/play_values.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -122,8 +124,9 @@ void Context::destroy(Context* context) noexcept {
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mixer_(pools.voices, commands_, settings.sample_rate, settings.channel_count),
-      instances_(pools.instances, pools.voices, pools.free_voices, commands_), events_(allocator) {}
+      mixer_(pools.voices, commands_, settings.channel_count),
+      instances_(pools.instances, pools.voices, pools.free_voices, commands_), events_(allocator),
+      random_(settings.random_seed) {}
 
 Context::~Context() {
     PoolMaker::release(allocator_, pools_);
@@ -149,8 +152,18 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     if (!found) {
         return std::unexpected(found.error());
     }
-    const std::span<const Sound* const> variants = events_.variants(**found);
-    return instances_.play(variants.empty() ? nullptr : &variants[0]->decoded);
+    Event& found_event = **found;
+    const std::span<const Sound* const> variants = events_.variants(found_event);
+    VoiceStart start;
+    if (!variants.empty()) {
+        const PlayValues values = draw_play_values(found_event, random_);
+        const codec::DecodedSound& sound = variants[values.variant]->decoded;
+        start.sound = &sound;
+        start.step =
+            position_step(sound.sample_rate(), settings_.sample_rate, values.pitch_semitones);
+        start.gain = gain_of_db(values.volume_db);
+    }
+    return instances_.play(start);
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,

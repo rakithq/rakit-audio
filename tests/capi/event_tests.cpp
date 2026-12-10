@@ -350,11 +350,13 @@ TEST_CASE("event play of a 24 kHz stereo file interpolates both channels") {
     REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
     REQUIRE(rkau_event_play(context.get(), find(context.get(), "pair"), nullptr) == RKAU_OK);
     update(context.get());
-    // Each second output frame is half way to the next file frame; after the
-    // last one, the sound goes to 0.
+    // Each second output frame is half way to the next file frame, on the
+    // 4-point Hermite curve through the frames, with 0 before the first and
+    // after the last one. Worked by hand: at x = 0.5 the curve through
+    // 0, 0.5, 0.25, 0 gives 0.421875.
     const WavAudio audio = render(context.get(), 5);
-    CHECK(audio.samples == std::vector<float>({0.5F, -0.5F, 0.375F, -0.625F, 0.25F, -0.75F, 0.125F,
-                                               -0.375F, 0.0F, 0.0F}));
+    CHECK(audio.samples == std::vector<float>({0.5F, -0.5F, 0.421875F, -0.703125F, 0.25F, -0.75F,
+                                               0.109375F, -0.390625F, 0.0F, 0.0F}));
 }
 
 TEST_CASE("event play of a stereo file in a 5.1 output uses only the front pair") {

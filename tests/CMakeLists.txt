@@ -92,6 +92,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/context_tests.cpp
         capi/event_tests.cpp
         capi/render_tests.cpp
+        capi/variant_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter)
 target_compile_definitions(rakit_audio_capi_tests PRIVATE

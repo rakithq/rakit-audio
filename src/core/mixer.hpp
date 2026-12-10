@@ -17,29 +17,36 @@ struct Voice {
     std::uint64_t position = 0;
     std::uint64_t step = 0;
     float gain = 1.0F;
-    // A fade out: the gain at its start, its length and the frames left.
-    float fade_start = 1.0F;
-    std::uint32_t fade_frames = 0;
-    std::uint32_t fade_left = 0;
+    // The volume of the fades, from 0 to 1, and a straight ramp of it: the
+    // value at the start and at the end, the length and the frames left.
+    float envelope = 1.0F;
+    float ramp_start = 1.0F;
+    float ramp_end = 1.0F;
+    std::uint32_t ramp_frames = 0;
+    std::uint32_t ramp_left = 0;
+    // The voice stops at the end of its ramp.
+    bool stopping = false;
+    bool loop = false;
+    std::uint32_t start_number = 0;
     bool active = false;
 };
 
-// One voice and its "finished" flag, which the audio thread sets when the
-// voice stops and the game thread reads.
+// One voice and its "finished" value, which the audio thread sets to the
+// start number of the voice when the voice stops, and the game thread reads.
+// A number in place of a flag lets the game thread give a voice that plays
+// to a new instance: a stop of the old sound cannot end the new instance.
 struct VoiceSlot {
     Voice voice;
-    std::atomic<bool> finished{false};
+    std::atomic<std::uint32_t> finished{0};
 };
 
-static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 
 // The mixer: plays voices into the output on the audio thread.
 class Mixer {
   public:
-    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t sample_rate,
-          std::uint32_t channel_count) noexcept
-        : voices_(voices), commands_(&commands), sample_rate_(sample_rate),
-          channel_count_(channel_count) {}
+    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t channel_count) noexcept
+        : voices_(voices), commands_(&commands), channel_count_(channel_count) {}
 
     // Applies the commands that came, then adds all voices to `block`, which
     // has `frame_count` frames of silence.
@@ -52,7 +59,6 @@ class Mixer {
 
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
-    std::uint32_t sample_rate_;
     std::uint32_t channel_count_;
 };
 

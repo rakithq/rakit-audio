@@ -342,6 +342,12 @@ typedef struct rkau_context_desc {
      * Changes that do not fit wait for the next rkau_context_update.
      */
     uint32_t max_commands;
+    /**
+     * @brief The seed of the random values of the context: variant picks,
+     * volumes and pitches. The same seed and the same calls give the same
+     * sound. 0 gives a fixed default seed.
+     */
+    uint64_t random_seed;
 } rkau_context_desc;
 
 /**

@@ -7,6 +7,7 @@
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
+#include "core/random.hpp"
 #include "rakit_audio.h"
 
 #include <cstdint>
@@ -24,6 +25,7 @@ struct ContextSettings {
     std::uint32_t max_voices = 0;
     std::uint32_t max_instances = 0;
     std::uint32_t max_commands = 0;
+    std::uint64_t random_seed = 0;
     rkau_file_interface files{};
     rkau_diagnostic_callback diagnostics{};
 };
@@ -82,6 +84,7 @@ class Context {
     Mixer mixer_;
     InstancePool instances_;
     EventStore events_;
+    Random random_;
     // The path of the file that the diagnostics are about, during a load.
     std::string_view diagnostics_file_;
     bool loading_ = false;

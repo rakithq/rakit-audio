@@ -95,6 +95,7 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_voices = pool_size(settings->max_voices, RKAU_DEFAULT_MAX_VOICES),
             .max_instances = pool_size(settings->max_instances, RKAU_DEFAULT_MAX_INSTANCES),
             .max_commands = pool_size(settings->max_commands, RKAU_DEFAULT_MAX_COMMANDS),
+            .random_seed = settings->random_seed,
             .files = settings->files,
             .diagnostics = settings->diagnostics,
         });

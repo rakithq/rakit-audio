@@ -11,6 +11,17 @@
 
 namespace rakit::audio {
 
+// How the voice of a new instance plays its sound.
+struct VoiceStart {
+    const codec::DecodedSound* sound = nullptr;
+    // The step of the play position for each output frame, as a 32.32
+    // fixed-point number of frames of the sound.
+    std::uint64_t step = 0;
+    float gain = 1.0F;
+    std::uint32_t fade_in_frames = 0;
+    bool loop = false;
+};
+
 // One event instance. Only the game thread reads or writes it.
 struct Instance {
     // Counts the uses of this slot, so that a handle of an earlier use is
@@ -26,7 +37,9 @@ struct Instance {
     std::uint32_t next_pending = 0;
     // The voice of the instance, or no_index for an event with no sound.
     std::uint32_t voice = 0;
-    const codec::DecodedSound* sound = nullptr;
+    // The number of the start command of the voice.
+    std::uint32_t start_number = 0;
+    VoiceStart start;
     // The next free slot, while this one is free.
     std::uint32_t next_free = 0;
 };
@@ -43,11 +56,10 @@ class InstancePool {
     InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
                  std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept;
 
-    // Starts a new instance of a sound at the next update, and gives its
-    // handle. `sound` can be null: the instance then ends at the next update.
-    // Gives Error::pool_full when no instance or no voice is free.
-    [[nodiscard]] std::expected<std::uint64_t, Error>
-    play(const codec::DecodedSound* sound) noexcept;
+    // Starts a new instance at the next update, and gives its handle. The
+    // sound of `start` can be null: the instance then ends at the next
+    // update. Gives Error::pool_full when no instance or no voice is free.
+    [[nodiscard]] std::expected<std::uint64_t, Error> play(const VoiceStart& start) noexcept;
 
     // Stops an instance at the next update, with a fade of `fade_frames`
     // frames. Gives Error::invalid_argument for a handle that was never
@@ -76,6 +88,9 @@ class InstancePool {
     std::uint32_t first_free_ = no_index;
     std::uint32_t first_pending_ = no_index;
     std::uint32_t last_pending_ = no_index;
+    // The number of the last start command. 0 is never a start number, so
+    // that the "finished" value of a voice that never played matches none.
+    std::uint32_t start_count_ = 0;
 };
 
 } // namespace rakit::audio
