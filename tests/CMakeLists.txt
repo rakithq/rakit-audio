@@ -108,7 +108,9 @@ target_compile_definitions(rakit_audio_thread_tests PRIVATE
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_audio_desktop_tests
-    SOURCES desktop/wav_writer_tests.cpp
+    SOURCES
+        desktop/files_tests.cpp
+        desktop/wav_writer_tests.cpp
     LIBRARIES rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav)
 target_compile_definitions(rakit_audio_desktop_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")

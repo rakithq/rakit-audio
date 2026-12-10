@@ -74,6 +74,14 @@ int main(void) {
         fprintf(stderr, "rkau_desktop_wav_writer_close does not accept null\n");
         return 1;
     }
+    rkau_desktop_files* files = NULL;
+    rkau_file_interface file_interface;
+    if (rkau_desktop_files_create("assets", 6, &files) != RKAU_OK ||
+        rkau_desktop_files_get_interface(files, &file_interface) != RKAU_OK ||
+        file_interface.load == NULL || rkau_desktop_files_destroy(files) != RKAU_OK) {
+        fprintf(stderr, "the desktop file interface does not work from C\n");
+        return 1;
+    }
     if (live_blocks != 0) {
         fprintf(stderr, "%d blocks are not released\n", live_blocks);
         return 1;
