@@ -1,6 +1,7 @@
-// A new, empty folder for the files of one desktop test.
+// A new, empty folder for the files of one test.
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -13,10 +14,16 @@ namespace rakit::test {
 // A new, empty folder for the files of one test, removed at the end.
 class TemporaryFolder {
   public:
+    // The name gets a number from the clock, so that two test runs at the same
+    // time, or a folder that an earlier run left, cannot collide. The
+    // functions use error codes: with exceptions off, a throw stops the
+    // whole test program.
     explicit TemporaryFolder(std::string_view name)
-        : path_(std::filesystem::temp_directory_path() / ("rakit_audio_" + std::string(name))) {
-        std::filesystem::remove_all(path_);
-        std::filesystem::create_directories(path_);
+        : path_(std::filesystem::temp_directory_path() /
+                ("rakit_audio_" + std::string(name) + "_" +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+        std::error_code ignored;
+        std::filesystem::create_directories(path_, ignored);
     }
     ~TemporaryFolder() {
         std::error_code ignored;
