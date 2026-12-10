@@ -101,9 +101,9 @@ rakit_add_test(rakit_audio_desktop_tests
 target_compile_definitions(rakit_audio_desktop_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 
-# A C program that uses the C API. It checks that the header is valid C11 and
-# that a C host can link the library.
+# A C program that uses the C API. It checks that the headers are valid C11
+# and that a C host can link the libraries.
 add_executable(rakit_audio_c_host capi/c_host.c)
-target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio)
+target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_desktop)
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)

@@ -1,5 +1,6 @@
 /* A minimal host written in C. */
 #include "rakit_audio.h"
+#include "rakit_audio_desktop.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -69,6 +70,10 @@ int main(void) {
         }
     }
     rkau_context_destroy(context);
+    if (rkau_desktop_wav_writer_close(NULL) != RKAU_OK) {
+        fprintf(stderr, "rkau_desktop_wav_writer_close does not accept null\n");
+        return 1;
+    }
     if (live_blocks != 0) {
         fprintf(stderr, "%d blocks are not released\n", live_blocks);
         return 1;
