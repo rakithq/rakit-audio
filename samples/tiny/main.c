@@ -117,7 +117,11 @@ static void draw(SDL_Renderer* renderer, const Sample* sample) {
     SDL_RenderClear(renderer);
     for (int key = 0; key < KEY_COUNT; ++key) {
         const int lit = sample->pressed_at[key] != 0 && now - sample->pressed_at[key] < FLASH_NS;
-        const SDL_FRect box = {20.0f + (float)key * 150.0f, 60.0f, 130.0f, 80.0f};
+        SDL_FRect box;
+        box.x = 20.0f + (float)key * 150.0f;
+        box.y = 60.0f;
+        box.w = 130.0f;
+        box.h = 80.0f;
         if (lit) {
             SDL_SetRenderDrawColor(renderer, 240, 180, 60, 255);
         } else {

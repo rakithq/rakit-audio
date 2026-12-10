@@ -128,6 +128,13 @@ if(TARGET rakit_audio_sdl3)
     add_executable(rakit_audio_sdl3_tests sdl3/device_tests.c)
     target_link_libraries(rakit_audio_sdl3_tests PRIVATE rakit::audio_sdl3 SDL3::SDL3)
     set_target_properties(rakit_audio_sdl3_tests PROPERTIES LINKER_LANGUAGE CXX)
+    # On Windows, the program finds a shared SDL3 next to itself.
+    if(WIN32 AND TARGET SDL3::SDL3-shared)
+        add_custom_command(TARGET rakit_audio_sdl3_tests POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
+                "$<TARGET_FILE_DIR:rakit_audio_sdl3_tests>"
+            VERBATIM)
+    endif()
     add_test(NAME rakit_audio_sdl3_tests COMMAND rakit_audio_sdl3_tests)
     set_tests_properties(rakit_audio_sdl3_tests PROPERTIES TIMEOUT 120)
 endif()

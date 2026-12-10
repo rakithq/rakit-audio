@@ -17,6 +17,13 @@ add_custom_command(TARGET tiny POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/tiny/sounds/chord_minor.wav"
         "$<TARGET_FILE_DIR:tiny>/sounds"
     VERBATIM)
+# On Windows, the program finds a shared SDL3 next to itself.
+if(WIN32 AND TARGET SDL3::SDL3-shared)
+    add_custom_command(TARGET tiny POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
+            "$<TARGET_FILE_DIR:tiny>"
+        VERBATIM)
+endif()
 
 # The --auto script with the dummy drivers of SDL3: it needs no audio device
 # and no display. It fails on an error in a file or a failed call, and the
