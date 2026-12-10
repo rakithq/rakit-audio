@@ -64,6 +64,16 @@ TEST_CASE("context create rejects another minor or major version before 1.0") {
     CHECK(host.allocator.live_allocations() == 0);
 }
 
+// A struct that ends before its version field has no version to check.
+TEST_CASE("context create gives the size error for a struct with no version field") {
+    TestHost host;
+    rkau_context_desc desc = host.context_desc();
+    desc.struct_size = sizeof(desc.struct_size);
+    desc.version = RKAU_MAKE_VERSION(RKAU_VERSION_MAJOR, RKAU_VERSION_MINOR + 1, 0);
+    rkau_context* context = nullptr;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_STRUCT_SIZE);
+}
+
 TEST_CASE("context create accepts another patch version") {
     TestHost host;
     rkau_context_desc desc = host.context_desc();
