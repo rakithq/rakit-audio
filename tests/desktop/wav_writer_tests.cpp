@@ -237,10 +237,18 @@ TEST_CASE("wav writer refuses frames that would make the file larger than 4 GiB"
     // The writer checks the size before it reads a frame, so one frame of
     // memory is enough.
     const std::vector<float> frame(8, 0.0F);
+    CHECK(rkau_desktop_wav_writer_write(writer, frame.data(), 1) == RKAU_OK);
     CHECK(rkau_desktop_wav_writer_write(writer, frame.data(), 0xFFFFFFFFU) ==
           RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_write(writer, frame.data(), 1) == RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
+    // After the failure, the writer wrote nothing more: the header still has
+    // the sizes for no frames.
+    const std::string bytes = read_bytes(folder.path() + "/out.wav");
+    REQUIRE(bytes.size() == 80 + (8 * 4));
+    CHECK(u32_at(bytes, 4) == 72);
+    CHECK(u32_at(bytes, 68) == 0);
+    CHECK(u32_at(bytes, 76) == 0);
 }
 
 TEST_CASE("wav writer close accepts a null writer") {
