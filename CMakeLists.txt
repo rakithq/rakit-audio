@@ -63,16 +63,33 @@ target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
 # device of SDL3. A library of its own, so that the core does not depend on
 # SDL3.
 if(RAKIT_AUDIO_BUILD_SDL3 OR RAKIT_AUDIO_BUILD_SAMPLES)
-    find_package(SDL3 3.2 CONFIG COMPONENTS SDL3)
-    if(NOT SDL3_FOUND)
+    # A parent project can give its own SDL3 target, for example from
+    # FetchContent.
+    if(NOT TARGET SDL3::SDL3)
+        find_package(SDL3 3.2 CONFIG COMPONENTS SDL3)
+    endif()
+    if(NOT TARGET SDL3::SDL3)
         message(FATAL_ERROR "RAKIT_AUDIO_BUILD_SDL3 or RAKIT_AUDIO_BUILD_SAMPLES is ON, but SDL3 "
             "3.2 or later was not found. Set SDL3_DIR or SDL3_ROOT, or turn the options off.")
     endif()
     add_library(rakit_audio_sdl3
-        src/sdl3/device.c)
+        src/sdl3/device.c
+        src/sdl3/format.c)
     add_library(rakit::audio_sdl3 ALIAS rakit_audio_sdl3)
+    target_include_directories(rakit_audio_sdl3 PRIVATE src)
     rakit_configure_library(rakit_audio_sdl3 PREFIX RKAU_SDL3 VERSION ${PROJECT_VERSION})
     target_link_libraries(rakit_audio_sdl3 PUBLIC rakit_audio PRIVATE SDL3::SDL3)
+
+    # On Windows, a program finds a shared SDL3 next to itself: copy it there.
+    #   rakit_audio_copy_sdl3_library(<target>)
+    function(rakit_audio_copy_sdl3_library target)
+        if(WIN32 AND TARGET SDL3::SDL3-shared)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "$<TARGET_FILE:SDL3::SDL3-shared>" "$<TARGET_FILE_DIR:${target}>"
+                VERBATIM)
+        endif()
+    endfunction()
 endif()
 
 if(RAKIT_AUDIO_BUILD_TESTS)

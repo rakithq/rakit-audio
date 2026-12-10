@@ -208,8 +208,6 @@ TEST_CASE("desktop files get interface rejects null arguments and clears the out
     CHECK(callbacks.user_data == nullptr);
     CHECK(callbacks.load == nullptr);
     CHECK(callbacks.release == nullptr);
-    const DesktopFiles files;
-    REQUIRE(files.ok());
     rkau_desktop_files* handle = nullptr;
     REQUIRE(rkau_desktop_files_create(nullptr, 0, &handle) == RKAU_OK);
     CHECK(rkau_desktop_files_get_interface(handle, nullptr) == RKAU_ERROR_INVALID_ARGUMENT);

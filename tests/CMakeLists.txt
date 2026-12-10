@@ -119,22 +119,20 @@ target_compile_definitions(rakit_audio_desktop_tests PRIVATE
 # and that a C host can link the libraries.
 add_executable(rakit_audio_c_host capi/c_host.c)
 target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_desktop)
+target_include_directories(rakit_audio_c_host PRIVATE support)
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 
 # The SDL3 backend adapter, with the dummy audio driver of SDL3, so that no
 # audio device is needed. A C program, as the adapter is a host of the C API.
 if(TARGET rakit_audio_sdl3)
-    add_executable(rakit_audio_sdl3_tests sdl3/device_tests.c)
+    # The test compiles the format choice of the adapter too, to test it with
+    # device formats that the dummy driver does not have.
+    add_executable(rakit_audio_sdl3_tests sdl3/device_tests.c ${PROJECT_SOURCE_DIR}/src/sdl3/format.c)
+    target_include_directories(rakit_audio_sdl3_tests PRIVATE support ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(rakit_audio_sdl3_tests PRIVATE rakit::audio_sdl3 SDL3::SDL3)
     set_target_properties(rakit_audio_sdl3_tests PROPERTIES LINKER_LANGUAGE CXX)
-    # On Windows, the program finds a shared SDL3 next to itself.
-    if(WIN32 AND TARGET SDL3::SDL3-shared)
-        add_custom_command(TARGET rakit_audio_sdl3_tests POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
-                "$<TARGET_FILE_DIR:rakit_audio_sdl3_tests>"
-            VERBATIM)
-    endif()
+    rakit_audio_copy_sdl3_library(rakit_audio_sdl3_tests)
     add_test(NAME rakit_audio_sdl3_tests COMMAND rakit_audio_sdl3_tests)
     set_tests_properties(rakit_audio_sdl3_tests PROPERTIES TIMEOUT 120)
 endif()

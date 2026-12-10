@@ -5,6 +5,7 @@
 #include "rakit_audio_sdl3.h"
 
 #include "rakit_audio.h"
+#include "sdl3/format.h"
 
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_init.h>
@@ -69,22 +70,7 @@ rkau_result rkau_sdl3_get_default_format(uint32_t* out_sample_rate, uint32_t* ou
     if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL)) {
         return RKAU_SDL3_ERROR_DEVICE;
     }
-    if (spec.freq < (int)RKAU_MIN_SAMPLE_RATE) {
-        *out_sample_rate = RKAU_MIN_SAMPLE_RATE;
-    } else if (spec.freq > (int)RKAU_MAX_SAMPLE_RATE) {
-        *out_sample_rate = RKAU_MAX_SAMPLE_RATE;
-    } else {
-        *out_sample_rate = (uint32_t)spec.freq;
-    }
-    /* A context has no layout between stereo and 5.1, so a device with 3 to
-     * 5 channels gets stereo: SDL3 puts it on the front pair. */
-    if (spec.channels < 6) {
-        *out_channel_count = 2u;
-    } else if (spec.channels < 8) {
-        *out_channel_count = 6u;
-    } else {
-        *out_channel_count = 8u;
-    }
+    rakit_audio_sdl3_context_format(spec.freq, spec.channels, out_sample_rate, out_channel_count);
     return RKAU_OK;
 }
 

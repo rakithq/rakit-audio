@@ -4,8 +4,10 @@
  * so the tests need no audio device. A C program, as the adapter is a host
  * of the C API.
  */
+#include "c_heap_allocator.h"
 #include "rakit_audio.h"
 #include "rakit_audio_sdl3.h"
+#include "sdl3/format.h"
 
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_hints.h>
@@ -28,31 +30,7 @@ static int failures = 0;
         }                                                                                          \
     } while (0)
 
-/* ---- Host side: a heap allocator and files from memory ---- */
-
-static void* host_allocate(void* user_data, size_t size, size_t alignment, rkau_memory_tag tag) {
-    (void)user_data;
-    (void)tag;
-    unsigned char* base = malloc(size + alignment + sizeof(void*));
-    if (base == NULL) {
-        return NULL;
-    }
-    uintptr_t start = (uintptr_t)(base + sizeof(void*));
-    start = (start + alignment - 1u) & ~(uintptr_t)(alignment - 1u);
-    memcpy((unsigned char*)start - sizeof(void*), &base, sizeof(void*));
-    return (void*)start;
-}
-
-static void host_deallocate(void* user_data, void* memory, size_t size, size_t alignment,
-                            rkau_memory_tag tag) {
-    (void)user_data;
-    (void)size;
-    (void)alignment;
-    (void)tag;
-    void* base = NULL;
-    memcpy(&base, (unsigned char*)memory - sizeof(void*), sizeof(void*));
-    free(base);
-}
+/* ---- Host side: files from memory ---- */
 
 static const char events_toml[] = "[events.tone]\nsounds = ['tone.wav']\n";
 
@@ -125,8 +103,8 @@ static rkau_context* make_context(uint32_t sample_rate, uint32_t channel_count) 
     desc.version = RKAU_VERSION;
     desc.sample_rate = sample_rate;
     desc.channel_count = channel_count;
-    desc.allocator.allocate = host_allocate;
-    desc.allocator.deallocate = host_deallocate;
+    desc.allocator.allocate = c_heap_allocate;
+    desc.allocator.deallocate = c_heap_deallocate;
     desc.files.load = load_file;
     desc.files.release = release_file;
     rkau_context* context = NULL;
@@ -168,6 +146,35 @@ static int ends_within(rkau_context* context, rkau_instance instance, uint32_t m
 }
 
 /* ---- Tests ---- */
+
+/* The context format for each device format: the rate is limited to the
+ * range of a context, and the channels go down to the next layout that a
+ * context has. */
+static void test_context_format_for_a_device_format(void) {
+    const struct {
+        int rate;
+        int channels;
+        uint32_t expected_rate;
+        uint32_t expected_channels;
+    } cases[] = {
+        {48000, 2, 48000, 2},   {44100, 1, 44100, 2},   {22050, 0, 22050, 2},
+        {48000, 3, 48000, 2},   {48000, 5, 48000, 2},   {48000, 6, 48000, 6},
+        {48000, 7, 48000, 6},   {48000, 8, 48000, 8},   {48000, 16, 48000, 8},
+        {8000, 2, 8000, 2},     {7999, 2, 8000, 2},     {0, 2, 8000, 2},
+        {-1, 2, 8000, 2},       {192000, 2, 192000, 2}, {192001, 2, 192000, 2},
+        {384000, 8, 192000, 8},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint32_t rate = 1;
+        uint32_t channels = 1;
+        rakit_audio_sdl3_context_format(cases[i].rate, cases[i].channels, &rate, &channels);
+        if (rate != cases[i].expected_rate || channels != cases[i].expected_channels) {
+            fprintf(stderr, "device %d Hz, %d channels: got %u Hz, %u channels\n", cases[i].rate,
+                    cases[i].channels, (unsigned)rate, (unsigned)channels);
+            ++failures;
+        }
+    }
+}
 
 static void test_functions_need_the_audio_subsystem(void) {
     uint32_t rate = 1;
@@ -293,6 +300,7 @@ static void test_close_after_sdl_quit_frees_the_device(void) {
 
 int main(void) {
     make_tone_wav();
+    test_context_format_for_a_device_format();
     test_functions_need_the_audio_subsystem();
 
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);

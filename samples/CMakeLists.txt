@@ -17,17 +17,11 @@ add_custom_command(TARGET tiny POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/tiny/sounds/chord_minor.wav"
         "$<TARGET_FILE_DIR:tiny>/sounds"
     VERBATIM)
-# On Windows, the program finds a shared SDL3 next to itself.
-if(WIN32 AND TARGET SDL3::SDL3-shared)
-    add_custom_command(TARGET tiny POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
-            "$<TARGET_FILE_DIR:tiny>"
-        VERBATIM)
-endif()
+rakit_audio_copy_sdl3_library(tiny)
 
 # The --auto script with the dummy drivers of SDL3: it needs no audio device
-# and no display. It fails on an error in a file, a file that it cannot read
-# or a failed call.
+# and no display. It fails on an error in a file, a file that it cannot read,
+# a warning about a sound file or a failed call.
 if(RAKIT_AUDIO_BUILD_TESTS)
     add_test(NAME tiny_auto COMMAND tiny --auto)
     set_tests_properties(tiny_auto PROPERTIES
