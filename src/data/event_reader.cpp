@@ -5,6 +5,7 @@
 #include "core/error.hpp"
 #include "data/toml.hpp"
 
+#include <array>
 #include <expected>
 #include <string_view>
 
@@ -83,6 +84,36 @@ void read_bus(const TomlValue& bus, Reporter& reporter) noexcept {
     }
 }
 
+void read_load(const TomlValue& load, EventDefinition& event, Reporter& reporter) noexcept {
+    struct Mode {
+        std::string_view name;
+        LoadMode mode;
+    };
+    constexpr std::array<Mode, 3> modes = {
+        Mode{.name = "compressed", .mode = LoadMode::compressed},
+        Mode{.name = "decoded", .mode = LoadMode::decoded},
+        Mode{.name = "stream", .mode = LoadMode::stream},
+    };
+    if (load.type == TomlType::string) {
+        for (const Mode& mode : modes) {
+            if (load.string == mode.name) {
+                event.load = mode.mode;
+                return;
+            }
+        }
+    }
+    reporter.error(load.position, MessageBuilder().append(
+                                      R"('load' must be "compressed", "decoded" or "stream")"));
+}
+
+void read_loop(const TomlValue& loop, EventDefinition& event, Reporter& reporter) noexcept {
+    if (loop.type != TomlType::boolean) {
+        reporter.error(loop.position, MessageBuilder().append("'loop' must be true or false"));
+        return;
+    }
+    event.loop = loop.boolean;
+}
+
 // Reads one [events.NAME] table.
 EventDefinition read_event(const TomlValue& table, Reporter& reporter) noexcept {
     EventDefinition event{
@@ -90,6 +121,8 @@ EventDefinition read_event(const TomlValue& table, Reporter& reporter) noexcept 
         .position = table.key_position,
         .sound = {},
         .sound_position = {},
+        .load = LoadMode::compressed,
+        .loop = false,
     };
     if (table.key.empty()) {
         reporter.error(table.key_position,
@@ -102,6 +135,10 @@ EventDefinition read_event(const TomlValue& table, Reporter& reporter) noexcept 
             read_sounds(*key, event, reporter);
         } else if (key->key == "bus") {
             read_bus(*key, reporter);
+        } else if (key->key == "load") {
+            read_load(*key, event, reporter);
+        } else if (key->key == "loop") {
+            read_loop(*key, event, reporter);
         } else {
             reporter.unknown_key(*key);
         }

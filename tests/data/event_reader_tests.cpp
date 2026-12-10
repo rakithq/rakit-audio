@@ -36,7 +36,22 @@ struct ReadResult {
     std::string events;
     std::string diagnostics;
     std::string status;
+    // The play settings of the events as "NAME load=MODE loop=true|false"
+    // lines.
+    std::string settings;
 };
+
+std::string_view mode_name(rakit::audio::data::LoadMode mode) {
+    switch (mode) {
+    case rakit::audio::data::LoadMode::compressed:
+        return "compressed";
+    case rakit::audio::data::LoadMode::decoded:
+        return "decoded";
+    case rakit::audio::data::LoadMode::stream:
+        return "stream";
+    }
+    return "?";
+}
 
 void record(void* user_data, const Diagnostic& diagnostic) noexcept {
     auto* text = static_cast<std::string*>(user_data);
@@ -57,7 +72,7 @@ ReadResult read(std::string_view text) {
     const HostAllocator host(callbacks);
     const auto document = TomlDocument::parse(text, host, test_tag);
     if (!document) {
-        return {.events = {}, .diagnostics = {}, .status = "toml error"};
+        return {.events = {}, .diagnostics = {}, .status = "toml error", .settings = {}};
     }
     ReadResult result;
     const DiagnosticSink sink(&record, &result.diagnostics);
@@ -67,6 +82,8 @@ ReadResult read(std::string_view text) {
         result.events += std::string(event.name) + "@" + position_text(event.position) + " " +
                          std::string(event.sound) + "@" + position_text(event.sound_position) +
                          "\n";
+        result.settings += std::string(event.name) + " load=" + std::string(mode_name(event.load)) +
+                           " loop=" + (event.loop ? "true" : "false") + "\n";
     }
     result.status = read_result ? "ok" : "invalid";
     return result;
@@ -196,4 +213,37 @@ TEST_CASE("event reader gives out of memory when the list of events cannot grow"
     const std::expected<void, Error> result = read_event_file(document->root(), sink, events);
     REQUIRE(!result);
     CHECK(result.error() == Error::out_of_memory);
+}
+
+TEST_CASE("event reader gives compressed and no loop when an event does not set them") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\n");
+    CHECK(result.status == "ok");
+    CHECK(result.settings == "a load=compressed loop=false\n");
+}
+
+TEST_CASE("event reader reads the load mode and the loop of each event") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\nload = 'decoded'\n"
+                                   "[events.b]\nsounds = ['b.ogg']\nload = 'stream'\nloop = true\n"
+                                   "[events.c]\nsounds = ['c.ogg']\nload = 'compressed'\n"
+                                   "loop = false\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.settings == "a load=decoded loop=false\n"
+                             "b load=stream loop=true\n"
+                             "c load=compressed loop=false\n");
+}
+
+TEST_CASE("event reader gives an error for an unknown load mode or a load that is not text") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\nload = 'Stream'\n"
+                                   "[events.b]\nsounds = ['b.ogg']\nload = 1\n");
+    CHECK(result.status == "invalid");
+    CHECK(result.diagnostics ==
+          "error 3:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n"
+          "error 6:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n");
+}
+
+TEST_CASE("event reader gives an error for a loop that is not true or false") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\nloop = 'yes'\n");
+    CHECK(result.status == "invalid");
+    CHECK(result.diagnostics == "error 3:8 'loop' must be true or false\n");
 }

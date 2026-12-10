@@ -7,10 +7,21 @@
 #include "core/error.hpp"
 #include "data/toml.hpp"
 
+#include <cstdint>
 #include <expected>
 #include <string_view>
 
 namespace rakit::audio::data {
+
+// How the sounds of an event keep their samples (GLOSSARY.md, load mode).
+enum class LoadMode : std::uint8_t {
+    // The file stays in memory and decodes while it plays.
+    compressed,
+    // The file decodes at load.
+    decoded,
+    // The file comes in blocks from the host while it plays.
+    stream,
+};
 
 // One event of an event file. The text points into the TOML document.
 struct EventDefinition {
@@ -20,6 +31,9 @@ struct EventDefinition {
     // The path of the sound as the file gives it.
     std::string_view sound;
     SourcePosition sound_position;
+    LoadMode load = LoadMode::compressed;
+    // The sound starts again at its end, until a stop.
+    bool loop = false;
 };
 
 // Reads the [events.NAME] tables of an event file into `out`, in file order.
