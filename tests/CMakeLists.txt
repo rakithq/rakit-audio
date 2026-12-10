@@ -127,3 +127,7 @@ rakit_add_test(rakit_audio_module_tests
         data/event_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host)
+# Sanitizers and debug builds make stack frames much larger, so a test of
+# stack use needs to know.
+target_compile_definitions(rakit_audio_module_tests PRIVATE
+    RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)

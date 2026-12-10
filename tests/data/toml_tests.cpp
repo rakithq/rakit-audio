@@ -14,6 +14,11 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 using rakit::audio::Error;
 using rakit::audio::HostAllocator;
@@ -463,6 +468,60 @@ TEST_CASE("toml limits the nesting depth and the parts of a key") {
     CHECK(failure_text(long_key + " = 1") == "ok");
     CHECK(failure_text(long_key + ".k = 1") == "1:129 a key can have at most 64 parts");
 }
+
+#ifndef _WIN32
+namespace {
+
+struct DeepParse {
+    std::string text;
+    bool parsed = false;
+};
+
+void* parse_deep(void* argument) {
+    auto* deep = static_cast<DeepParse*>(argument);
+    CountingAllocator allocator;
+    deep->parsed = parse(allocator, deep->text).has_value();
+    return nullptr;
+}
+
+// Parses `text` on a thread with a stack of `stack_bytes`.
+bool parses_on_small_stack(std::string text, std::size_t stack_bytes) {
+    DeepParse deep{.text = std::move(text), .parsed = false};
+    // NOLINTNEXTLINE(misc-include-cleaner): pthread.h gives the type through a system header.
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, stack_bytes);
+    // NOLINTNEXTLINE(misc-include-cleaner): pthread.h gives the type through a system header.
+    pthread_t thread{};
+    if (pthread_create(&thread, &attributes, &parse_deep, &deep) != 0) {
+        pthread_attr_destroy(&attributes);
+        return false;
+    }
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&attributes);
+    return deep.parsed;
+}
+
+} // namespace
+
+// Loader threads of games often have small stacks. 64 levels of inline
+// tables once needed about 5 KiB of stack each.
+TEST_CASE("toml parses the deepest nesting on a thread with a small stack") {
+    // Sanitizers make each stack frame much larger.
+    constexpr std::size_t stack_bytes = RAKIT_TEST_SANITIZED ? 1024 * 1024 : 128 * 1024;
+    std::string tables = "x = ";
+    for (int level = 0; level < 64; ++level) {
+        tables += "{k = ";
+    }
+    tables += '1';
+    tables.append(64, '}');
+    CHECK(parses_on_small_stack(tables, stack_bytes));
+    std::string arrays = "x = ";
+    arrays.append(64, '[');
+    arrays.append(64, ']');
+    CHECK(parses_on_small_stack(arrays, stack_bytes));
+}
+#endif
 
 TEST_CASE("toml releases all memory with the document") {
     CountingAllocator allocator;

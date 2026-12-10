@@ -1,5 +1,6 @@
 #include "data/toml.hpp"
 
+#include "core/compiler.hpp"
 #include "core/decimal.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
@@ -87,6 +88,8 @@ struct KeyPart {
 // The parts of a key, such as a, b and c of a.b.c.
 class Key {
   public:
+    void clear() noexcept { count_ = 0; }
+
     // Gives false when the key has max_key_parts already.
     bool add(const KeyPart& part) noexcept {
         if (count_ == parts_.size()) {
@@ -218,13 +221,21 @@ class TomlParser {
         }
     }
 
-    std::unexpected<Error> fail(SourcePosition where, const MessageBuilder& message) noexcept {
+    RAKIT_AUDIO_NOINLINE std::unexpected<Error> fail(SourcePosition where,
+                                                     const MessageBuilder& message) noexcept {
         failure_ = TomlFailure{.error = Error::invalid_file, .position = where, .message = message};
         return std::unexpected(Error::invalid_file);
     }
 
     std::unexpected<Error> fail_here(std::string_view message) noexcept {
-        return fail(position(), MessageBuilder().append(message));
+        return fail_at(position(), message);
+    }
+
+    // The message builder is made here, not in the frame of the caller,
+    // because some callers are on the stack once for each nesting level.
+    RAKIT_AUDIO_NOINLINE std::unexpected<Error> fail_at(SourcePosition where,
+                                                        std::string_view message) noexcept {
+        return fail(where, MessageBuilder().append(message));
     }
 
     // ------------------------------------------------------------------
@@ -280,7 +291,8 @@ class TomlParser {
     }
 
     // Adds `child`, which has its key, at the end of `table`.
-    std::expected<void, Error> add_to_table(TomlValue& table, TomlValue& child) noexcept {
+    RAKIT_AUDIO_NOINLINE std::expected<void, Error> add_to_table(TomlValue& table,
+                                                                 TomlValue& child) noexcept {
         // At most half of the slots are in use, so that a search ends soon.
         if ((key_count_ + 1) * 2 > key_slots_.size()) {
             constexpr std::size_t first_slot_count = 64;
@@ -479,9 +491,35 @@ class TomlParser {
     // `key = value` into `table`.
     // NOLINTNEXTLINE(misc-no-recursion): parse_value() limits the depth to max_depth.
     std::expected<void, Error> parse_key_value(TomlValue& table, int depth) noexcept {
-        Key key;
+        const std::expected<KeyTarget, Error> target = parse_key_and_equals(table);
+        if (!target) {
+            return std::unexpected(target.error());
+        }
+        const std::expected<TomlValue*, Error> value = parse_value(depth);
+        if (!value) {
+            return std::unexpected(value.error());
+        }
+        (*value)->key = target->last.name;
+        (*value)->key_position = target->last.position;
+        return add_to_table(*target->table, **value);
+    }
+
+    // The table that gets the value of a key-value pair, and the last part
+    // of its key.
+    struct KeyTarget {
+        TomlValue* table;
+        KeyPart last;
+    };
+
+    // Reads `key =` and finds the table that gets the value. It is not
+    // inline, and the key is a member, so that the work memory of this part
+    // is not on the stack once for each level of nested inline tables.
+    RAKIT_AUDIO_NOINLINE std::expected<KeyTarget, Error>
+    parse_key_and_equals(TomlValue& table) noexcept {
+        Key& key = key_;
+        key.clear();
         if (const std::expected<void, Error> parsed = parse_key(key); !parsed) {
-            return parsed;
+            return std::unexpected(parsed.error());
         }
         if (peek() != '=') {
             return fail_here("expected '=' after the key");
@@ -492,13 +530,7 @@ class TomlParser {
         if (!target) {
             return std::unexpected(target.error());
         }
-        const std::expected<TomlValue*, Error> value = parse_value(depth);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-        (*value)->key = key.last().name;
-        (*value)->key_position = key.last().position;
-        return add_to_table(**target, **value);
+        return KeyTarget{.table = *target, .last = key.last()};
     }
 
     // A new table with the name of `part` in `parent`.
@@ -516,8 +548,8 @@ class TomlParser {
         return table;
     }
 
-    std::unexpected<Error> fail_with_name(const KeyPart& part, std::string_view before,
-                                          std::string_view after) noexcept {
+    RAKIT_AUDIO_NOINLINE std::unexpected<Error>
+    fail_with_name(const KeyPart& part, std::string_view before, std::string_view after) noexcept {
         return fail(part.position, MessageBuilder().append(before).append(part.name).append(after));
     }
 
@@ -557,7 +589,8 @@ class TomlParser {
         if (array) {
             advance();
         }
-        Key key;
+        Key& key = key_;
+        key.clear();
         if (const std::expected<void, Error> parsed = parse_key(key); !parsed) {
             return parsed;
         }
@@ -697,7 +730,7 @@ class TomlParser {
                 return std::unexpected(skipped.error());
             }
             if (at_end()) {
-                return fail(start, MessageBuilder().append("the array has no closing ']'"));
+                return fail_at(start, "the array has no closing ']'");
             }
             if (peek() == ']') {
                 advance();
@@ -717,7 +750,7 @@ class TomlParser {
                 advance();
                 return array;
             } else if (at_end()) {
-                return fail(start, MessageBuilder().append("the array has no closing ']'"));
+                return fail_at(start, "the array has no closing ']'");
             } else {
                 return fail_here("expected ',' or ']' in the array");
             }
@@ -738,7 +771,7 @@ class TomlParser {
                 return std::unexpected(skipped.error());
             }
             if (at_end()) {
-                return fail(start, MessageBuilder().append("the inline table has no closing '}'"));
+                return fail_at(start, "the inline table has no closing '}'");
             }
             if (peek() == '}') {
                 advance();
@@ -756,7 +789,7 @@ class TomlParser {
                 advance();
                 return table;
             } else if (at_end()) {
-                return fail(start, MessageBuilder().append("the inline table has no closing '}'"));
+                return fail_at(start, "the inline table has no closing '}'");
             } else {
                 return fail_here("expected ',' or '}' in the inline table");
             }
@@ -1318,6 +1351,7 @@ class TomlParser {
     TomlFailure failure_;
     std::span<KeySlot> key_slots_;
     std::size_t key_count_ = 0;
+    Key key_;
 };
 
 std::expected<TomlDocument, TomlFailure> TomlDocument::parse(std::string_view text,
