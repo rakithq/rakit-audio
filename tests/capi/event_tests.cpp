@@ -531,6 +531,51 @@ TEST_CASE("event file load warns about an unknown key and loads the event") {
     CHECK(find(context.get(), "tone") != 0);
 }
 
+namespace {
+
+// A host whose diagnostics callback loads another event file: a call that
+// the library refuses during a load.
+struct NestedLoad {
+    rkau_context* context = nullptr;
+    std::string path;
+    rkau_result result = RKAU_OK;
+    int calls = 0;
+
+    static void report(void* user_data, const rkau_diagnostic* /*diagnostic*/) noexcept {
+        auto* self = static_cast<NestedLoad*>(user_data);
+        if (self->calls++ == 0) {
+            self->result = load(self->context, self->path);
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("event file load refuses a load from inside the diagnostics callback") {
+    for (const std::string nested : {"sfx/other.toml", "sfx/events.toml"}) {
+        TestHost host;
+        add_tone_event(host);
+        host.files.add("sfx/events.toml", "[events.m1]\nsounds = ['gone.wav']\n"
+                                          "[events.m2]\nsounds = ['tone.wav']\n");
+        host.files.add("sfx/other.toml", "[events.o1]\nsounds = ['tone.wav']\n");
+        NestedLoad nested_load{.context = nullptr, .path = nested, .result = RKAU_OK, .calls = 0};
+        rkau_context_desc desc = host.context_desc();
+        desc.diagnostics = {.user_data = &nested_load, .report = &NestedLoad::report};
+        REQUIRE(rkau_context_create(&desc, &nested_load.context) == RKAU_OK);
+        CHECK(load(nested_load.context, "sfx/events.toml") == RKAU_OK);
+        CHECK(nested_load.result == RKAU_ERROR_INVALID_ARGUMENT);
+        CHECK(find(nested_load.context, "m1") != 0);
+        CHECK(find(nested_load.context, "m2") != 0);
+        CHECK(find(nested_load.context, "o1") == 0);
+        // The other file loads after the outer load, and the outer file
+        // stays loaded once.
+        CHECK(load(nested_load.context, "sfx/other.toml") == RKAU_OK);
+        CHECK(load(nested_load.context, "sfx/events.toml") == RKAU_ERROR_INVALID_ARGUMENT);
+        rkau_context_destroy(nested_load.context);
+        CHECK(host.allocator.live_allocations() == 0);
+    }
+}
+
 TEST_CASE("event file load gives FILE_READ for a missing event file") {
     TestHost host;
     const TestContext context(host);

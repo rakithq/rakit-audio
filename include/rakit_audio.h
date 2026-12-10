@@ -427,8 +427,9 @@ typedef uint64_t rkau_instance;
  * no terminating zero), as the file interface takes it.
  * @param path_length The length of `path` in bytes.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the context has
- * no file interface or the path is loaded already), RKAU_ERROR_FILE_READ,
- * RKAU_ERROR_INVALID_FILE or RKAU_ERROR_OUT_OF_MEMORY.
+ * no file interface, the path is loaded already, or the diagnostics callback
+ * of a load calls it), RKAU_ERROR_FILE_READ, RKAU_ERROR_INVALID_FILE or
+ * RKAU_ERROR_OUT_OF_MEMORY.
  */
 RKAU_API rkau_result rkau_event_file_load(rkau_context* context, const char* path,
                                           size_t path_length);

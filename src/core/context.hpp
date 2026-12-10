@@ -81,6 +81,7 @@ class Context {
     EventBank events_;
     // The path of the file that the diagnostics are about, during a load.
     std::string_view diagnostics_file_;
+    bool loading_ = false;
 };
 
 } // namespace rakit::audio

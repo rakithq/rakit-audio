@@ -130,10 +130,17 @@ Context::~Context() {
 }
 
 std::expected<void, Error> Context::load_event_file(std::string_view path) noexcept {
+    // A load from inside the diagnostics callback of a load would change the
+    // lists that the outer load reserved room in.
+    if (loading_) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    loading_ = true;
     diagnostics_file_ = path;
     const std::expected<void, Error> loaded =
         events_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
     diagnostics_file_ = {};
+    loading_ = false;
     return loaded;
 }
 
