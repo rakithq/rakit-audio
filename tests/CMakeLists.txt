@@ -72,9 +72,10 @@ rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
 
 # Headless test host: the host side of the C API (counting allocator, files
 # from memory, diagnostics recorder).
+find_package(Threads REQUIRED)
 add_library(rakit_audio_test_host STATIC support/test_host.cpp)
 target_include_directories(rakit_audio_test_host PUBLIC support)
-target_link_libraries(rakit_audio_test_host PUBLIC rakit::audio)
+target_link_libraries(rakit_audio_test_host PUBLIC rakit::audio Threads::Threads)
 
 # The golden WAV compare: test support of this library only, with its own
 # tests.
@@ -91,20 +92,25 @@ rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/context_tests.cpp
         capi/event_tests.cpp
+        capi/load_mode_tests.cpp
         capi/render_tests.cpp
+        capi/stream_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter)
 target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+# There is no debug interface yet: the stream tests read the underrun count
+# of the core through src/capi/capi.hpp.
+target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
 # The stress test of the two thread roles. CI runs it with ThreadSanitizer
 # too (the ci-tsan preset builds and runs only this test).
-find_package(Threads REQUIRED)
 rakit_add_test(rakit_audio_thread_tests
     SOURCES capi/thread_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav Threads::Threads)
 target_compile_definitions(rakit_audio_thread_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+target_include_directories(rakit_audio_thread_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_audio_desktop_tests

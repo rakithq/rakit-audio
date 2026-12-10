@@ -1,0 +1,91 @@
+// The ring of blocks of one stream: memory that the host fills with
+// asynchronous reads and the audio thread decodes from
+// (docs/adr/0005-two-thread-roles-and-lock-free-shared-state.md).
+#pragma once
+
+#include "codec/vorbis.hpp"
+#include "codec/wav.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace rakit::audio {
+
+// The values of StreamBlock::state. A done block has its size in the low 32
+// bits.
+namespace block_state {
+constexpr unsigned phase_shift = 62;
+constexpr std::uint64_t empty = 0;
+constexpr std::uint64_t requested = std::uint64_t{1} << phase_shift;
+constexpr std::uint64_t done = std::uint64_t{2} << phase_shift;
+constexpr std::uint64_t failed = std::uint64_t{3} << phase_shift;
+constexpr std::uint64_t phase_mask = std::uint64_t{3} << phase_shift;
+constexpr std::uint64_t size_mask = 0xFFFFFFFFU;
+} // namespace block_state
+
+// One block of a ring. The rkau_stream_request of the C API points to its
+// state.
+struct StreamBlock {
+    // Empty: the game thread can request it. Requested: the host reads into
+    // it. Done or failed: the host completed the read
+    // (complete_stream_read()), and the audio thread can use it. The audio
+    // thread makes it empty again after use.
+    std::atomic<std::uint64_t> state{block_state::empty};
+    // The game thread writes these before the request. The audio thread
+    // reads them after it sees the block done: the read and its completion
+    // order the two.
+    std::uint64_t file_offset = 0;
+    std::uint32_t requested = 0;
+    // The block ends a pass through the file: the next block starts the
+    // file again at the loop start, or there is no next block.
+    bool pass_end = false;
+};
+
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+// Completes the request of a block (rkau_stream_read_complete). Any thread
+// can call it. It only sets the state, with one atomic operation. Gives
+// false when the block has no request that waits.
+[[nodiscard]] inline bool complete_stream_read(std::atomic<std::uint64_t>& state, bool succeeded,
+                                               std::size_t size) noexcept {
+    std::uint64_t expected = block_state::requested;
+    const std::uint64_t result =
+        succeeded
+            ? block_state::done | (size > block_state::size_mask ? block_state::size_mask : size)
+            : block_state::failed;
+    return state.compare_exchange_strong(expected, result, std::memory_order_acq_rel,
+                                         std::memory_order_relaxed);
+}
+
+enum class StreamFormat : std::uint8_t {
+    wav,
+    vorbis,
+};
+
+// One stream: its ring and the state of its reads. The memory is fixed at
+// context create.
+struct StreamSlot {
+    // block_count blocks of block_size bytes, then one more block_size
+    // bytes: the mirror, where the audio thread copies block 0 when a packet
+    // goes past the last block.
+    std::span<std::byte> ring;
+    std::span<StreamBlock> blocks;
+    std::uint32_t block_size = 0;
+
+    // The game thread sets these before the start command of the voice, and
+    // does not change them while the voice plays.
+    StreamFormat format = StreamFormat::wav;
+    codec::WavFormat wav;
+    // The file offset after the last whole frame of WAV samples.
+    std::uint64_t data_end = 0;
+    codec::VorbisDecoder decoder;
+    // Where the voice starts to read: the block and the offset in it.
+    std::uint32_t start_block = 0;
+    std::uint32_t start_offset = 0;
+    std::uint32_t channel_count = 0;
+    std::uint32_t sample_rate = 0;
+};
+
+} // namespace rakit::audio

@@ -125,19 +125,24 @@ enum {
     /** @brief The context object. */
     RKAU_MEMORY_TAG_CONTEXT = 0,
     /**
-     * @brief The fixed-size pools of the context: voices, event instances
-     * and commands. Their sizes come from rkau_context_desc.
+     * @brief The fixed-size pools of the context: voices, event instances,
+     * commands and decoders. Their sizes come from rkau_context_desc.
      */
     RKAU_MEMORY_TAG_POOL = 1,
     /** @brief The events of loaded event files, with their names and paths. */
     RKAU_MEMORY_TAG_EVENT = 2,
-    /** @brief The decoded samples of sound files. */
+    /** @brief The decoded samples of sound files, and their sound data. */
     RKAU_MEMORY_TAG_SOUND = 3,
     /**
      * @brief Work memory of one call, for example of a file load. The library
      * releases it before the call returns.
      */
-    RKAU_MEMORY_TAG_TEMPORARY = 4
+    RKAU_MEMORY_TAG_TEMPORARY = 4,
+    /**
+     * @brief The blocks of the streams, which the host fills with stream
+     * reads. Their size comes from rkau_context_desc.
+     */
+    RKAU_MEMORY_TAG_STREAM = 5
 };
 
 /**
@@ -193,6 +198,77 @@ typedef struct rkau_file_interface {
      */
     void (*release)(void* user_data, const void* data, size_t size);
 } rkau_file_interface;
+
+/* ------------------------------------------------------------------------
+ * Streams
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief One read of a stream that the host must complete with
+ * rkau_stream_read_complete. The library owns it.
+ */
+typedef struct rkau_stream_request rkau_stream_request;
+
+/**
+ * @brief The host stream interface: the library reads the sound files of
+ * events with the load mode "stream" through it, a block at a time, while
+ * they play.
+ *
+ * The library calls these functions only on the game thread, during
+ * rkau_event_file_load, rkau_context_update and rkau_context_destroy. The
+ * host does each read on
+ * any thread it chooses, and then calls rkau_stream_read_complete, also
+ * from any thread. It can also complete a read inside `read`.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_stream_interface {
+    /** @brief A value that the library gives back to each callback. */
+    void* user_data;
+    /**
+     * @brief Opens the file at `path` (UTF-8, `path_length` bytes, with no
+     * terminating zero) for reads, and gives a value of the host for the open
+     * file and the size of the file in bytes.
+     *
+     * Returns RKAU_OK, or another result when the host cannot open the file.
+     */
+    rkau_result (*open)(void* user_data, const char* path, size_t path_length, void** out_stream,
+                        uint64_t* out_size);
+    /**
+     * @brief Starts a read of `size` bytes at `offset` of an open file into
+     * `buffer`. The buffer stays valid until the host completes the read.
+     *
+     * Returns RKAU_OK when the host takes the read: it must then call
+     * rkau_stream_read_complete with `request` once, also when the read
+     * fails. Another result tells the library that the host does not take
+     * the read now, with no completion; the library asks again at a later
+     * rkau_context_update.
+     */
+    rkau_result (*read)(void* user_data, void* stream, uint64_t offset, void* buffer, size_t size,
+                        rkau_stream_request* request);
+    /**
+     * @brief Closes a file from `open`. The library calls it only when all
+     * reads of the file are complete.
+     */
+    void (*close)(void* user_data, void* stream);
+} rkau_stream_interface;
+
+/**
+ * @brief Tells the library that a stream read is complete. Any thread can
+ * call it, also at the same time as other functions of the context. It
+ * only sets one atomic value.
+ *
+ * @param request The request from the read.
+ * @param result RKAU_OK when the host read all bytes of the request, or
+ * another result when the read failed. A failed read stops the sound of the
+ * stream.
+ * @param size The bytes that the host read. A size that is not the size of
+ * the request is a failed read too.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT for a null request or a
+ * request that is complete already.
+ */
+RKAU_API rkau_result rkau_stream_read_complete(rkau_stream_request* request, rkau_result result,
+                                               size_t size);
 
 /* ------------------------------------------------------------------------
  * Diagnostics
@@ -268,9 +344,10 @@ typedef struct rkau_diagnostic_callback {
  *
  * There is no global state, so a host can make more than one context. A
  * context has two thread roles. The game thread calls all functions except
- * rkau_context_render, one call at a time. The audio thread calls only
- * rkau_context_render, one call at a time, and it can do so while the game
- * thread calls other functions.
+ * rkau_context_render and rkau_stream_read_complete, one call at a time.
+ * The audio thread calls only rkau_context_render, one call at a time, and
+ * it can do so while the game thread calls other functions. Any thread can
+ * call rkau_stream_read_complete.
  */
 typedef struct rkau_context rkau_context;
 
@@ -287,6 +364,28 @@ typedef struct rkau_context rkau_context;
 #define RKAU_DEFAULT_MAX_INSTANCES 256u
 /** @brief The queue room when rkau_context_desc.max_commands is 0. */
 #define RKAU_DEFAULT_MAX_COMMANDS 1024u
+/** @brief The number of streams when rkau_context_desc.max_streams is 0. */
+#define RKAU_DEFAULT_MAX_STREAMS 16u
+/** @brief The block size when rkau_context_desc.stream_block_size is 0. */
+#define RKAU_DEFAULT_STREAM_BLOCK_SIZE 32768u
+/** @brief The smallest rkau_context_desc.stream_block_size. */
+#define RKAU_MIN_STREAM_BLOCK_SIZE 4096u
+/** @brief The largest rkau_context_desc.stream_block_size. */
+#define RKAU_MAX_STREAM_BLOCK_SIZE 16777216u
+/** @brief The blocks when rkau_context_desc.stream_blocks_ahead is 0. */
+#define RKAU_DEFAULT_STREAM_BLOCKS_AHEAD 4u
+/** @brief The smallest rkau_context_desc.stream_blocks_ahead. */
+#define RKAU_MIN_STREAM_BLOCKS_AHEAD 2u
+/** @brief The largest rkau_context_desc.stream_blocks_ahead. */
+#define RKAU_MAX_STREAM_BLOCKS_AHEAD 64u
+/** @brief The number of decoders when rkau_context_desc.max_decoders is 0. */
+#define RKAU_DEFAULT_MAX_DECODERS 32u
+/** @brief The memory when rkau_context_desc.decoder_memory_size is 0. */
+#define RKAU_DEFAULT_DECODER_MEMORY_SIZE 262144u
+/** @brief The smallest rkau_context_desc.decoder_memory_size. */
+#define RKAU_MIN_DECODER_MEMORY_SIZE 4096u
+/** @brief The largest rkau_context_desc.decoder_memory_size. */
+#define RKAU_MAX_DECODER_MEMORY_SIZE 67108864u
 
 /**
  * @brief The settings for a new context.
@@ -342,6 +441,46 @@ typedef struct rkau_context_desc {
      * Changes that do not fit wait for the next rkau_context_update.
      */
     uint32_t max_commands;
+    /**
+     * @brief The stream interface for sound files with the load mode
+     * "stream". All zero: such files load with the mode "compressed", with
+     * a warning.
+     */
+    rkau_stream_interface streams;
+    /**
+     * @brief The most streams that play at one time, from 1 to
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_STREAMS. Each stream has
+     * stream_blocks_ahead + 1 blocks of stream_block_size bytes, with the tag
+     * RKAU_MEMORY_TAG_STREAM.
+     */
+    uint32_t max_streams;
+    /**
+     * @brief The bytes of one stream read, from RKAU_MIN_STREAM_BLOCK_SIZE to
+     * RKAU_MAX_STREAM_BLOCK_SIZE. 0 gives RKAU_DEFAULT_STREAM_BLOCK_SIZE. A
+     * packet of an Ogg Vorbis stream must be smaller than one block.
+     */
+    uint32_t stream_block_size;
+    /**
+     * @brief The reads that each stream has in front of its play position,
+     * from RKAU_MIN_STREAM_BLOCKS_AHEAD to RKAU_MAX_STREAM_BLOCKS_AHEAD. 0
+     * gives RKAU_DEFAULT_STREAM_BLOCKS_AHEAD. When a read is not complete in
+     * time, the stream plays silence until it is.
+     */
+    uint32_t stream_blocks_ahead;
+    /**
+     * @brief The most Ogg Vorbis decoders that work at one time, from 1 to
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_DECODERS. Each playing
+     * sound with the load mode "compressed" and each stream uses one.
+     */
+    uint32_t max_decoders;
+    /**
+     * @brief The work memory of one decoder in bytes, from
+     * RKAU_MIN_DECODER_MEMORY_SIZE to RKAU_MAX_DECODER_MEMORY_SIZE. 0 gives
+     * RKAU_DEFAULT_DECODER_MEMORY_SIZE, which is enough for files from the
+     * libvorbis encoder (they need 170 to 220 KiB). A file that needs more
+     * does not play, with a warning.
+     */
+    uint32_t decoder_memory_size;
 } rkau_context_desc;
 
 /**
@@ -360,12 +499,14 @@ RKAU_API rkau_result rkau_context_create(const rkau_context_desc* desc, rkau_con
  * allocator.
  *
  * Call it on the game thread, after the audio thread stopped its calls of
- * rkau_context_render for this context.
+ * rkau_context_render for this context, and after the host completed all
+ * stream reads that it took. It closes the open streams.
  *
  * @param context The context, or null. A null context does nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when the diagnostics
- * callback of a load of this context calls it: the load still uses the
- * context, so the function does nothing.
+ * callback of a load of this context calls it (the load still uses the
+ * context) or a stream read is not complete (the host can still write into
+ * the memory of the context): then the function does nothing.
  */
 RKAU_API rkau_result rkau_context_destroy(rkau_context* context);
 
@@ -393,7 +534,9 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * frame of the game, on the game thread.
  *
  * It sends the plays and stops since the last update to the audio thread,
- * and ends the event instances whose sound stopped. It allocates no memory.
+ * and ends the event instances whose sound stopped. It opens the decoders
+ * and the streams of new plays, starts the reads of the streams, and
+ * closes the streams that ended. It allocates no memory.
  *
  * @param context The context.
  * @param delta_seconds The game time since the last update, 0 or more. The
@@ -423,12 +566,24 @@ typedef uint64_t rkau_instance;
  * through the file interface of the context.
  *
  * Each event is a table [events.NAME] with `sounds`, a list of paths
- * relative to the folder of the event file, and an optional `bus`. A sound
- * file is a WAV file with 16-bit or 24-bit PCM or 32-bit float samples, 1
- * or 2 channels, and 1000 to 384000 frames per second. The diagnostics
- * callback gets each warning and error. A missing or broken sound file, or
- * an event with no sound path, is a warning: the event loads and plays no
- * sound. On failure, the context does not change.
+ * relative to the folder of the event file, and the optional keys `bus`,
+ * `load` and `loop`. `load` is the load mode of the sounds of the event:
+ * "compressed" (the default: the file stays in memory and decodes while it
+ * plays), "decoded" (the file decodes at load) or "stream" (the file comes
+ * in blocks through the stream interface while it plays). `loop = true`
+ * plays the sound again from its start, with no gap, until a stop.
+ *
+ * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
+ * samples, or an Ogg Vorbis file, with 1 or 2 channels and 1000 to 384000
+ * frames per second. A WAV file with the mode "compressed" decodes at load.
+ * One file with two load modes loads twice. The diagnostics callback gets
+ * each warning and error. A missing or broken sound file, a Vorbis file
+ * that needs more than decoder_memory_size, or an event with no sound path,
+ * is a warning: the event loads and plays no sound. For a stream, the load
+ * only checks that the host can open the file: a broken stream plays no
+ * sound. The mode "stream" with no stream interface is a warning, and the
+ * file loads with the mode "compressed". On failure, the context does not
+ * change.
  *
  * @param context The context.
  * @param path The path of the event file (UTF-8, `path_length` bytes, with
@@ -457,14 +612,16 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
 
 /**
  * @brief Plays a new instance of a sound event. The sound starts at the
- * next rkau_context_update.
+ * next rkau_context_update. A stream starts at the first update after its
+ * first blocks are read.
  *
  * @param context The context.
  * @param event An id from rkau_event_find.
  * @param out_instance Gets the handle of the new instance, or 0 on failure.
  * Can be null when the host does not need the handle (fire and forget).
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_POOL_FULL
- * (no free instance or voice).
+ * (no free instance or voice, or no free decoder or stream for a sound that
+ * needs one).
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);

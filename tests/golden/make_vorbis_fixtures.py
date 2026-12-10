@@ -132,3 +132,20 @@ write_float_wav(FOLDER / "event_vorbis_loop_point.wav", 2, RATE, around)
 # Three channels, which the library does not play: 0.05 seconds of silence.
 RATE = 22050
 encode("vorbis_three_channels", 3, RATE, [0.0] * (3 * 1102), 0)
+
+# A longer file for streams with small blocks, so that packets cross the
+# blocks of a ring: a sweep with quiet noise in mono, 22,050 Hz, 2 seconds
+# (the noise makes the file larger). Tests compare its stream with its
+# compressed play, so it has no decoded WAV file.
+RATE = 22050
+FRAMES = 44100
+sweep = []
+phase = 0.0
+noise = 1
+for i in range(FRAMES):
+    phase += 2.0 * math.pi * (200.0 + 1800.0 * i / FRAMES) / RATE
+    # A linear congruential generator, so that the noise is the same in
+    # each run.
+    noise = (noise * 1103515245 + 12345) % 2147483648
+    sweep.append(0.4 * math.sin(phase) + 0.05 * (noise / 1073741824.0 - 1.0))
+encode("vorbis_sweep_mono", 1, RATE, sweep, 6)

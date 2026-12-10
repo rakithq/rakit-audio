@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -198,6 +199,225 @@ void MemoryFiles::release(void* user_data, const void* data, std::size_t size) n
     ++self->errors_;
 }
 
+MemoryStreams::~MemoryStreams() {
+    {
+        const std::scoped_lock lock(mutex_);
+        stopping_ = true;
+    }
+    wake_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+void MemoryStreams::add(std::string path, std::string bytes) {
+    const std::scoped_lock lock(mutex_);
+    files_[std::move(path)] = std::move(bytes);
+}
+
+void MemoryStreams::set_mode(Mode mode) {
+    {
+        const std::scoped_lock lock(mutex_);
+        mode_ = mode;
+    }
+    if (mode == Mode::threaded && !worker_.joinable()) {
+        worker_ = std::thread(&MemoryStreams::work, this);
+    }
+    wake_.notify_all();
+}
+
+void MemoryStreams::hold(bool held) {
+    {
+        const std::scoped_lock lock(mutex_);
+        held_ = held;
+    }
+    wake_.notify_all();
+}
+
+void MemoryStreams::fail_reads(bool failed) {
+    const std::scoped_lock lock(mutex_);
+    failed_ = failed;
+}
+
+void MemoryStreams::refuse_reads(bool refused) {
+    const std::scoped_lock lock(mutex_);
+    refused_ = refused;
+}
+
+rkau_stream_interface MemoryStreams::interface() noexcept {
+    return rkau_stream_interface{
+        .user_data = this,
+        .open = &MemoryStreams::open,
+        .read = &MemoryStreams::read,
+        .close = &MemoryStreams::close,
+    };
+}
+
+std::size_t MemoryStreams::complete_reads(std::size_t count) {
+    std::size_t completed = 0;
+    while (completed < count) {
+        Read next{};
+        bool failed = false;
+        {
+            const std::scoped_lock lock(mutex_);
+            if (pending_.empty()) {
+                break;
+            }
+            next = pending_.front();
+            pending_.pop_front();
+            ++in_progress_;
+            failed = failed_;
+        }
+        finish(next, failed);
+        ++completed;
+    }
+    return completed;
+}
+
+std::size_t MemoryStreams::pending_reads() const {
+    const std::scoped_lock lock(mutex_);
+    return pending_.size() + in_progress_;
+}
+
+std::size_t MemoryStreams::total_reads() const {
+    const std::scoped_lock lock(mutex_);
+    return total_reads_;
+}
+
+std::size_t MemoryStreams::open_streams() const {
+    const std::scoped_lock lock(mutex_);
+    return open_count_;
+}
+
+std::size_t MemoryStreams::opens() const {
+    const std::scoped_lock lock(mutex_);
+    return opens_;
+}
+
+std::size_t MemoryStreams::errors() const {
+    const std::scoped_lock lock(mutex_);
+    return errors_;
+}
+
+rkau_result MemoryStreams::open(void* user_data, const char* path, std::size_t path_length,
+                                void** out_stream, std::uint64_t* out_size) noexcept {
+    auto* self = static_cast<MemoryStreams*>(user_data);
+    const std::scoped_lock lock(self->mutex_);
+    ++self->opens_;
+    const auto file = self->files_.find(std::string_view(path, path_length));
+    if (file == self->files_.end()) {
+        return RKAU_ERROR_FILE_READ;
+    }
+    self->streams_.push_back(&file->second);
+    self->stream_reads_.push_back(0);
+    ++self->open_count_;
+    // The stream value is its number plus 1, so that it is never null.
+    *out_stream = reinterpret_cast<void*>(self->streams_.size());
+    *out_size = file->second.size();
+    return RKAU_OK;
+}
+
+rkau_result MemoryStreams::read(void* user_data, void* stream, std::uint64_t offset, void* buffer,
+                                std::size_t size, rkau_stream_request* request) noexcept {
+    auto* self = static_cast<MemoryStreams*>(user_data);
+    Read next{};
+    bool now = false;
+    bool failed = false;
+    {
+        const std::scoped_lock lock(self->mutex_);
+        const auto number = reinterpret_cast<std::uintptr_t>(stream);
+        if (number == 0 || number > self->streams_.size() ||
+            self->streams_[number - 1] == nullptr) {
+            ++self->errors_;
+            return RKAU_ERROR_INVALID_ARGUMENT;
+        }
+        if (self->refused_) {
+            return RKAU_ERROR_FILE_READ;
+        }
+        const std::string* file = self->streams_[number - 1];
+        if (offset > file->size() || size > file->size() - offset) {
+            ++self->errors_;
+        }
+        next = Read{
+            .file = file,
+            .offset = offset,
+            .buffer = buffer,
+            .size = size,
+            .request = request,
+            .stream = number - 1,
+        };
+        ++self->total_reads_;
+        ++self->stream_reads_[number - 1];
+        if (self->mode_ == Mode::synchronous) {
+            now = true;
+            failed = self->failed_;
+            ++self->in_progress_;
+        } else {
+            self->pending_.push_back(next);
+        }
+    }
+    if (now) {
+        self->finish(next, failed);
+    } else {
+        self->wake_.notify_all();
+    }
+    return RKAU_OK;
+}
+
+void MemoryStreams::close(void* user_data, void* stream) noexcept {
+    auto* self = static_cast<MemoryStreams*>(user_data);
+    const std::scoped_lock lock(self->mutex_);
+    const auto number = reinterpret_cast<std::uintptr_t>(stream);
+    if (number == 0 || number > self->streams_.size() || self->streams_[number - 1] == nullptr ||
+        self->stream_reads_[number - 1] != 0) {
+        ++self->errors_;
+        return;
+    }
+    self->streams_[number - 1] = nullptr;
+    --self->open_count_;
+}
+
+void MemoryStreams::finish(const Read& read, bool failed) {
+    std::size_t copied = 0;
+    if (!failed && read.offset <= read.file->size()) {
+        copied = std::min<std::size_t>(read.size, read.file->size() - read.offset);
+        std::memcpy(read.buffer, read.file->data() + read.offset, copied);
+    }
+    // The count goes down first: the library can close the stream as soon
+    // as it sees the read complete.
+    {
+        const std::scoped_lock lock(mutex_);
+        --in_progress_;
+        --stream_reads_[read.stream];
+    }
+    if (rkau_stream_read_complete(read.request, failed ? RKAU_ERROR_FILE_READ : RKAU_OK, copied) !=
+        RKAU_OK) {
+        const std::scoped_lock lock(mutex_);
+        ++errors_;
+    }
+}
+
+void MemoryStreams::work() {
+    for (;;) {
+        Read next{};
+        bool failed = false;
+        {
+            std::unique_lock lock(mutex_);
+            wake_.wait(lock, [this] {
+                return stopping_ || (!held_ && mode_ == Mode::threaded && !pending_.empty());
+            });
+            if (stopping_) {
+                return;
+            }
+            next = pending_.front();
+            pending_.pop_front();
+            ++in_progress_;
+            failed = failed_;
+        }
+        finish(next, failed);
+    }
+}
+
 rkau_diagnostic_callback DiagnosticsRecorder::interface() noexcept {
     return rkau_diagnostic_callback{.user_data = this, .report = &DiagnosticsRecorder::report};
 }
@@ -230,6 +450,7 @@ rkau_context_desc TestHost::context_desc() noexcept {
     desc.allocator = allocator.interface();
     desc.files = files.interface();
     desc.diagnostics = diagnostics.interface();
+    desc.streams = streams.interface();
     return desc;
 }
 

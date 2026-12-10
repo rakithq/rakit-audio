@@ -35,7 +35,7 @@ constexpr int stb_out_of_memory = 3;
 constexpr int stb_feature_not_supported = 4;
 constexpr int stb_too_many_channels = 5;
 
-constexpr std::size_t memory_alignment = 16;
+constexpr std::size_t memory_alignment = vorbis_memory_alignment;
 
 std::unexpected<VorbisFailure> invalid(std::string_view message) noexcept {
     return std::unexpected(VorbisFailure{.error = Error::invalid_file, .message = message});

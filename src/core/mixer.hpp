@@ -1,7 +1,7 @@
 #pragma once
 
-#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
+#include "core/voice_source.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -11,9 +11,10 @@ namespace rakit::audio {
 
 // The state of one voice. Only the audio thread reads or writes it.
 struct Voice {
-    const codec::DecodedSound* sound = nullptr;
-    // The play position in frames of the sound, as a 32.32 fixed-point
-    // number, and the step for each output frame.
+    VoiceSource source;
+    // The fraction of the play position in frames of the sound, as a 32.32
+    // fixed-point number, and the step for each output frame. The source
+    // keeps the whole frames.
     std::uint64_t position = 0;
     std::uint64_t step = 0;
     float gain = 1.0F;
@@ -22,6 +23,8 @@ struct Voice {
     std::uint32_t fade_frames = 0;
     std::uint32_t fade_left = 0;
     bool active = false;
+    // A stream block was late in the last block of the mix.
+    bool starved = false;
 };
 
 // One voice and its "finished" flag, which the audio thread sets when the
@@ -45,15 +48,25 @@ class Mixer {
     // has `frame_count` frames of silence.
     void render_block(float* block, std::uint32_t frame_count) noexcept;
 
+    // The times that a stream had no data in time, since the context was
+    // made. Any thread can read it. There is no debug interface yet, so only
+    // tests read it.
+    [[nodiscard]] std::uint32_t stream_underruns() const noexcept {
+        return underruns_.load(std::memory_order_relaxed);
+    }
+
   private:
     void apply(const Command& command) noexcept;
-    void mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept;
+    void mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept;
+    // Counts a late stream block once for each time that a voice starves.
+    void starve(Voice& voice) noexcept;
     static void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
     std::uint32_t sample_rate_;
     std::uint32_t channel_count_;
+    std::atomic<std::uint32_t> underruns_{0};
 };
 
 } // namespace rakit::audio

@@ -7,11 +7,15 @@
 
 #include "rakit_audio.h"
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace rakit::test {
@@ -116,6 +120,92 @@ class MemoryFiles {
     std::size_t errors_ = 0;
 };
 
+// A stream interface with files from memory. A read completes inside the
+// read call (synchronous), when the test calls complete_reads() (deferred),
+// or on a worker thread of its own (threaded), as the host chooses.
+class MemoryStreams {
+  public:
+    enum class Mode : std::uint8_t { synchronous, deferred, threaded };
+
+    MemoryStreams() = default;
+    MemoryStreams(const MemoryStreams&) = delete;
+    MemoryStreams& operator=(const MemoryStreams&) = delete;
+    MemoryStreams(MemoryStreams&&) = delete;
+    MemoryStreams& operator=(MemoryStreams&&) = delete;
+    // Stops the worker thread. The context must be destroyed first.
+    ~MemoryStreams();
+
+    // Adds or replaces the file at `path`.
+    void add(std::string path, std::string bytes);
+    // Sets the mode. The threaded mode starts the worker thread.
+    void set_mode(Mode mode);
+    // While true, the worker thread completes no read: a late disk.
+    void hold(bool held);
+    // When true, each later read completes with a failure.
+    void fail_reads(bool failed);
+    // When true, each read call returns an error and takes no read.
+    void refuse_reads(bool refused);
+
+    // The C API view of these streams.
+    rkau_stream_interface interface() noexcept;
+
+    // Deferred mode: completes up to `count` reads that wait, oldest first,
+    // and gives how many it completed.
+    std::size_t complete_reads(std::size_t count = SIZE_MAX);
+    // Reads that the host took and did not complete yet.
+    [[nodiscard]] std::size_t pending_reads() const;
+    // All reads that the host took.
+    [[nodiscard]] std::size_t total_reads() const;
+    // Streams that are open now, and all opens so far (also the failed
+    // ones).
+    [[nodiscard]] std::size_t open_streams() const;
+    [[nodiscard]] std::size_t opens() const;
+    // Calls that did not fit the contract: a close of a stream that is not
+    // open or that has a read that is not complete, a read past the end of
+    // the file, and a completion that the library did not take.
+    [[nodiscard]] std::size_t errors() const;
+
+  private:
+    struct Read {
+        const std::string* file;
+        std::uint64_t offset;
+        void* buffer;
+        std::size_t size;
+        rkau_stream_request* request;
+        // The open stream that the read is for.
+        std::size_t stream;
+    };
+
+    static rkau_result open(void* user_data, const char* path, std::size_t path_length,
+                            void** out_stream, std::uint64_t* out_size) noexcept;
+    static rkau_result read(void* user_data, void* stream, std::uint64_t offset, void* buffer,
+                            std::size_t size, rkau_stream_request* request) noexcept;
+    static void close(void* user_data, void* stream) noexcept;
+    // Copies the bytes and completes the read. Call it without the lock.
+    void finish(const Read& read, bool failed);
+    void work();
+
+    mutable std::mutex mutex_;
+    std::condition_variable wake_;
+    std::map<std::string, std::string, std::less<>> files_;
+    // The file of each open stream, by the number that the stream value
+    // holds; null when it is closed.
+    std::vector<const std::string*> streams_;
+    std::vector<std::size_t> stream_reads_;
+    std::deque<Read> pending_;
+    std::size_t in_progress_ = 0;
+    Mode mode_ = Mode::synchronous;
+    bool held_ = false;
+    bool failed_ = false;
+    bool refused_ = false;
+    bool stopping_ = false;
+    std::size_t total_reads_ = 0;
+    std::size_t open_count_ = 0;
+    std::size_t opens_ = 0;
+    std::size_t errors_ = 0;
+    std::thread worker_;
+};
+
 // Records each diagnostic as one line of text:
 // "<severity> <file>:<line>:<column> <message>".
 class DiagnosticsRecorder {
@@ -138,6 +228,7 @@ class TestHost {
     CountingAllocator allocator;
     MemoryFiles files;
     DiagnosticsRecorder diagnostics;
+    MemoryStreams streams;
 
     // A valid context description that uses the objects of this host.
     rkau_context_desc context_desc() noexcept;

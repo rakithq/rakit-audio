@@ -210,6 +210,10 @@ TEST_CASE("context create takes pool sizes up to the limit, and 0 gives the defa
     TestHost host;
     rkau_context_desc desc = host.context_desc();
     rkau_context* context = nullptr;
+    // The smallest decoder pool, which has the tag POOL too, so that the
+    // sizes of the other pools show.
+    desc.max_decoders = 1;
+    desc.decoder_memory_size = RKAU_MIN_DECODER_MEMORY_SIZE;
     desc.max_voices = 1;
     desc.max_instances = 1;
     desc.max_commands = 1;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "codec/wav.hpp"
+#include "core/voice_source.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -9,7 +9,7 @@
 namespace rakit::audio {
 
 enum class CommandType : std::uint8_t {
-    // Start `sound` on `voice`.
+    // Start `source` on `voice`.
     start,
     // Fade `voice` out over `fade_frames` frames, then stop it.
     stop,
@@ -19,7 +19,7 @@ enum class CommandType : std::uint8_t {
 struct Command {
     CommandType type = CommandType::start;
     std::uint32_t voice = 0;
-    const codec::DecodedSound* sound = nullptr;
+    SourceStart source;
     std::uint32_t fade_frames = 0;
 };
 

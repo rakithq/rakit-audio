@@ -8,6 +8,7 @@
 #include "core/host_allocator.hpp"
 #include "rakit_audio.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -36,6 +37,14 @@ struct VorbisPacket {
     // One array of frame_count samples for each channel, in memory of the
     // decoder. They stay valid until the next call of the decoder.
     const float* const* channels = nullptr;
+};
+
+// The alignment of decoder work memory.
+constexpr std::size_t vorbis_memory_alignment = 16;
+
+// A unit of decoder work memory, with the alignment that open() needs.
+struct alignas(vorbis_memory_alignment) VorbisMemoryUnit {
+    std::array<std::byte, vorbis_memory_alignment> bytes;
 };
 
 // The smallest work memory that open() takes. A real file needs much more

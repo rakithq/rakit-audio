@@ -1,7 +1,7 @@
 #include "core/mixer.hpp"
 
-#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
+#include "core/voice_source.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -33,18 +33,12 @@ void Mixer::apply(const Command& command) noexcept {
     VoiceSlot& slot = voices_[command.voice];
     Voice& voice = slot.voice;
     if (command.type == CommandType::start) {
+        voice = Voice{};
+        voice.source.start(command.source);
         // The step is the rate of the sound over the output rate: one
         // resampler for all rates, linear for now.
-        voice = Voice{
-            .sound = command.sound,
-            .position = 0,
-            .step = (std::uint64_t{command.sound->sample_rate()} << fraction_bits) / sample_rate_,
-            .gain = 1.0F,
-            .fade_start = 1.0F,
-            .fade_frames = 0,
-            .fade_left = 0,
-            .active = true,
-        };
+        voice.step = (std::uint64_t{voice.source.sample_rate()} << fraction_bits) / sample_rate_;
+        voice.active = true;
         return;
     }
     if (!voice.active) {
@@ -59,19 +53,21 @@ void Mixer::apply(const Command& command) noexcept {
     voice.fade_left = command.fade_frames;
 }
 
-void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept {
+void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept {
     Voice& voice = slot.voice;
-    const codec::DecodedSound& sound = *voice.sound;
-    const float* samples = sound.samples();
-    const std::size_t sound_frames = sound.frame_count();
-    const bool stereo = sound.channel_count() == 2;
-    if ((voice.position >> fraction_bits) >= sound_frames) {
-        // A sound with no frames.
+    VoiceSource& source = voice.source;
+    const SourceState state = source.resume();
+    if (state == SourceState::ended) {
+        // The end of the sound, also a sound with no frames.
         finish(slot);
         return;
     }
+    if (state == SourceState::starved) {
+        starve(voice);
+        return;
+    }
+    voice.starved = false;
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
-        const std::size_t index = voice.position >> fraction_bits;
         if (voice.fade_frames > 0) {
             // A linear ramp that reaches 0 at the last frame of the fade.
             --voice.fade_left;
@@ -81,35 +77,42 @@ void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const 
         // Linear interpolation between this frame and the next one. After the
         // last frame, the sound goes to 0.
         const float fraction = static_cast<float>(voice.position & fraction_mask) * fraction_scale;
-        const bool has_next = index + 1 < sound_frames;
-        float left = 0.0F;
-        float right = 0.0F;
-        if (stereo) {
-            const float left_now = samples[index * 2];
-            const float right_now = samples[(index * 2) + 1];
-            const float left_next = has_next ? samples[(index * 2) + 2] : 0.0F;
-            const float right_next = has_next ? samples[(index * 2) + 3] : 0.0F;
-            left = left_now + ((left_next - left_now) * fraction);
-            right = right_now + ((right_next - right_now) * fraction);
-        } else {
-            const float now = samples[index];
-            const float next = has_next ? samples[index + 1] : 0.0F;
-            left = now + ((next - now) * fraction);
-            right = left;
-        }
+        const Frame now = source.now();
+        const Frame next = source.next();
+        const float left = now.left + ((next.left - now.left) * fraction);
+        const float right = now.right + ((next.right - now.right) * fraction);
         // Mono and stereo sounds go to front left and front right, the first
         // two channels of each output layout.
         float* out = block + (std::size_t{frame} * channel_count_);
         out[0] += left * voice.gain;
         out[1] += right * voice.gain;
         voice.position += voice.step;
-        // The voice finishes right after its last frame, so that the next
-        // update sees the end.
-        if ((voice.fade_frames > 0 && voice.fade_left == 0) ||
-            (voice.position >> fraction_bits) >= sound_frames) {
+        if (voice.fade_frames > 0 && voice.fade_left == 0) {
             finish(slot);
             return;
         }
+        const auto whole_frames = static_cast<std::uint32_t>(voice.position >> fraction_bits);
+        voice.position &= fraction_mask;
+        if (whole_frames > 0) {
+            // The voice finishes right after its last frame, so that the next
+            // update sees the end.
+            const SourceState moved = source.advance(whole_frames);
+            if (moved == SourceState::ended) {
+                finish(slot);
+                return;
+            }
+            if (moved == SourceState::starved) {
+                starve(voice);
+                return;
+            }
+        }
+    }
+}
+
+void Mixer::starve(Voice& voice) noexcept {
+    if (!voice.starved) {
+        voice.starved = true;
+        underruns_.fetch_add(1, std::memory_order_relaxed);
     }
 }
 

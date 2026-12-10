@@ -1,9 +1,10 @@
 #include "core/instance_pool.hpp"
 
-#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
 #include "core/error.hpp"
 #include "core/mixer.hpp"
+#include "core/source_pool.hpp"
+#include "core/voice_source.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -20,8 +21,10 @@ constexpr std::uint64_t index_mask = 0xFFFFFFFFU;
 } // namespace
 
 InstancePool::InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
-                           std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept
-    : instances_(instances), voices_(voices), free_voices_(free_voices), commands_(&commands) {
+                           std::span<std::uint32_t> free_voices, CommandQueue& commands,
+                           SourcePool& sources) noexcept
+    : instances_(instances), voices_(voices), free_voices_(free_voices), commands_(&commands),
+      sources_(&sources) {
     // Free lists that give the lowest index first.
     for (std::size_t index = instances_.size(); index-- > 0;) {
         instances_[index].next_free = first_free_;
@@ -32,9 +35,17 @@ InstancePool::InstancePool(std::span<Instance> instances, std::span<VoiceSlot> v
     }
 }
 
-std::expected<std::uint64_t, Error> InstancePool::play(const codec::DecodedSound* sound) noexcept {
+std::expected<std::uint64_t, Error> InstancePool::play(const SoundData* sound, bool loop) noexcept {
     if (first_free_ == no_index || (sound != nullptr && free_voice_count_ == 0)) {
         return std::unexpected(Error::pool_full);
+    }
+    SourceTicket source;
+    if (sound != nullptr) {
+        const std::expected<SourceTicket, Error> reserved = sources_->reserve(*sound);
+        if (!reserved) {
+            return std::unexpected(reserved.error());
+        }
+        source = *reserved;
     }
     const std::uint32_t index = first_free_;
     Instance& instance = instances_[index];
@@ -52,6 +63,8 @@ std::expected<std::uint64_t, Error> InstancePool::play(const codec::DecodedSound
     instance.fade_frames = 0;
     instance.voice = voice;
     instance.sound = sound;
+    instance.loop = loop;
+    instance.source = source;
     add_pending(index);
     return (std::uint64_t{instance.generation} << generation_shift) | index;
 }
@@ -79,47 +92,86 @@ void InstancePool::update() noexcept {
             free_instance(static_cast<std::uint32_t>(index));
         }
     }
-    while (first_pending_ != no_index) {
-        const std::uint32_t index = first_pending_;
+    // A walk over the pending list that keeps the instances that wait.
+    std::uint32_t previous = no_index;
+    std::uint32_t index = first_pending_;
+    const auto keep = [&] noexcept {
+        previous = index;
+        index = instances_[index].next_pending;
+    };
+    const auto remove = [&] noexcept {
         Instance& instance = instances_[index];
-        if (!instance.in_use) {
+        const std::uint32_t next = instance.next_pending;
+        if (previous == no_index) {
+            first_pending_ = next;
+        } else {
+            instances_[previous].next_pending = next;
+        }
+        if (last_pending_ == index) {
+            last_pending_ = previous;
+        }
+        instance.in_pending = false;
+        index = next;
+    };
+    while (index != no_index) {
+        if (!instances_[index].in_use) {
             // It ended above.
-            first_pending_ = instance.next_pending;
-            instance.in_pending = false;
+            remove();
             continue;
         }
-        if (!instance.start_sent) {
-            if (instance.stop_requested || instance.voice == no_index) {
-                // It never started, so it ends at once.
-                first_pending_ = instance.next_pending;
-                instance.in_pending = false;
-                free_instance(index);
-                continue;
-            }
-            if (!commands_->push(Command{
-                    .type = CommandType::start,
-                    .voice = instance.voice,
-                    .sound = instance.sound,
-                    .fade_frames = 0,
-                })) {
-                break;
-            }
-            instance.start_sent = true;
-        }
-        if (instance.stop_requested && !commands_->push(Command{
-                                           .type = CommandType::stop,
-                                           .voice = instance.voice,
-                                           .sound = nullptr,
-                                           .fade_frames = instance.fade_frames,
-                                       })) {
+        const PendingStep step = send(index);
+        if (step == PendingStep::queue_full) {
             break;
         }
-        first_pending_ = instance.next_pending;
-        instance.in_pending = false;
+        if (step == PendingStep::wait) {
+            keep();
+            continue;
+        }
+        const std::uint32_t sent = index;
+        remove();
+        if (step == PendingStep::ended) {
+            free_instance(sent);
+        }
     }
-    if (first_pending_ == no_index) {
-        last_pending_ = no_index;
+}
+
+InstancePool::PendingStep InstancePool::send(std::uint32_t index) noexcept {
+    Instance& instance = instances_[index];
+    if (!instance.start_sent) {
+        if (instance.stop_requested || instance.voice == no_index) {
+            // It never started, so it ends at once.
+            return PendingStep::ended;
+        }
+        SourceStart start;
+        const Prepare prepared =
+            sources_->prepare(instance.source, *instance.sound, instance.loop, start);
+        if (prepared == Prepare::wait) {
+            return PendingStep::wait;
+        }
+        if (prepared == Prepare::failed) {
+            return PendingStep::ended;
+        }
+        if (!commands_->push(Command{
+                .type = CommandType::start,
+                .voice = instance.voice,
+                .source = start,
+                .fade_frames = 0,
+            })) {
+            // A source that is ready stays ready until the next update.
+            return PendingStep::queue_full;
+        }
+        instance.start_sent = true;
     }
+    if (instance.stop_requested) {
+        Command stop;
+        stop.type = CommandType::stop;
+        stop.voice = instance.voice;
+        stop.fade_frames = instance.fade_frames;
+        if (!commands_->push(stop)) {
+            return PendingStep::queue_full;
+        }
+    }
+    return PendingStep::done;
 }
 
 std::expected<Instance*, Error> InstancePool::find(std::uint64_t handle) noexcept {
@@ -155,9 +207,11 @@ void InstancePool::free_instance(std::uint32_t index) noexcept {
     if (instance.voice != no_index) {
         free_voice(instance.voice);
     }
+    sources_->release(instance.source);
     instance.in_use = false;
     instance.voice = no_index;
     instance.sound = nullptr;
+    instance.source = SourceTicket{};
     // Skip 0 when the count wraps, so that no handle is 0.
     ++instance.generation;
     if (instance.generation == 0) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codec/vorbis.hpp"
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
@@ -7,8 +8,11 @@
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
+#include "core/source_pool.hpp"
+#include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -26,6 +30,12 @@ struct ContextSettings {
     std::uint32_t max_commands = 0;
     rkau_file_interface files{};
     rkau_diagnostic_callback diagnostics{};
+    rkau_stream_interface streams{};
+    std::uint32_t max_streams = 0;
+    std::uint32_t stream_block_size = 0;
+    std::uint32_t stream_blocks_ahead = 0;
+    std::uint32_t max_decoders = 0;
+    std::uint32_t decoder_memory_size = 0;
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -34,6 +44,12 @@ struct ContextPools {
     std::span<VoiceSlot> voices;
     std::span<std::uint32_t> free_voices;
     std::span<Command> commands;
+    std::span<codec::VorbisMemoryUnit> decoders;
+    std::span<std::uint32_t> free_decoders;
+    std::span<StreamSlot> streams;
+    std::span<StreamReader> readers;
+    std::span<StreamBlock> blocks;
+    std::span<std::byte> rings;
 };
 
 // All state of one context. The C API handle rkau_context points to it.
@@ -55,6 +71,13 @@ class Context {
 
     // True during load_event_file(), so also in its diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
+    // True while the host has a stream read that it did not complete: the
+    // context cannot be destroyed then.
+    [[nodiscard]] bool has_pending_reads() const noexcept { return sources_.has_pending_reads(); }
+    // The times that a stream had no data in time (Mixer::stream_underruns).
+    [[nodiscard]] std::uint32_t stream_underruns() const noexcept {
+        return mixer_.stream_underruns();
+    }
 
     // Game thread: loads an event file and its sound files.
     [[nodiscard]] std::expected<void, Error> load_event_file(std::string_view path) noexcept;
@@ -65,7 +88,10 @@ class Context {
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
-    void update() noexcept { instances_.update(); }
+    void update() noexcept {
+        sources_.update();
+        instances_.update();
+    }
 
     // Fills `out_frames` with the next `frame_count` frames of the output:
     // interleaved samples, one for each output channel, for each frame. It
@@ -80,6 +106,7 @@ class Context {
     ContextPools pools_;
     CommandQueue commands_;
     Mixer mixer_;
+    SourcePool sources_;
     InstancePool instances_;
     EventStore events_;
     // The path of the file that the diagnostics are about, during a load.
