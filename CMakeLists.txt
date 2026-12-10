@@ -25,6 +25,11 @@ option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for deve
 add_library(rakit_audio_core OBJECT
     src/core/context.cpp
     src/core/decimal.cpp
+    src/core/event_bank.cpp
+    src/core/mixer.cpp
+    src/core/playback.cpp
+    src/codec/wav.cpp
+    src/data/event_reader.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE
@@ -33,6 +38,7 @@ target_compile_definitions(rakit_audio_core PRIVATE
 # The public library: the stable C API over the core.
 add_library(rakit_audio
     src/capi/context.cpp
+    src/capi/event.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)

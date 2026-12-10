@@ -66,10 +66,36 @@ class HostAllocator {
         return static_cast<T*>(memory);
     }
 
-    // Releases memory from allocate_array() with the same count and tag.
+    // Makes `count` objects of T with their default constructor, for types
+    // that allocate_array() cannot take, such as a struct with an atomic.
+    template <class T>
+    [[nodiscard]] std::expected<T*, Error> create_array(std::size_t count,
+                                                        rkau_memory_tag tag) const noexcept {
+        static_assert(std::is_nothrow_default_constructible_v<T> &&
+                      std::is_trivially_destructible_v<T>);
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        void* memory = allocate(count * sizeof(T), alignof(T), tag);
+        if (memory == nullptr) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (reinterpret_cast<std::uintptr_t>(memory) % alignof(T) != 0) {
+            deallocate(memory, count * sizeof(T), alignof(T), tag);
+            return std::unexpected(Error::invalid_argument);
+        }
+        auto* objects = static_cast<T*>(memory);
+        for (std::size_t index = 0; index < count; ++index) {
+            ::new (static_cast<void*>(objects + index)) T();
+        }
+        return objects;
+    }
+
+    // Releases memory from allocate_array() or create_array() with the same
+    // count and tag.
     template <class T>
     void deallocate_array(T* memory, std::size_t count, rkau_memory_tag tag) const noexcept {
-        deallocate(memory, count * sizeof(T), alignof(T), tag);
+        deallocate(static_cast<void*>(memory), count * sizeof(T), alignof(T), tag);
     }
 
   private:

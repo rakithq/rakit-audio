@@ -1,15 +1,16 @@
 #include "rakit_audio.h"
 
+#include "capi/capi.hpp"
 #include "core/context.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/output_format.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
-#include <utility>
 
 namespace {
 
@@ -19,43 +20,9 @@ using rakit::audio::Error;
 using rakit::audio::HostAllocator;
 using rakit::audio::is_supported_channel_count;
 using rakit::audio::is_supported_sample_rate;
-
-// rkau_context is an opaque name for the core Context.
-rkau_context* to_handle(Context* context) noexcept {
-    return reinterpret_cast<rkau_context*>(context);
-}
-
-Context* from_handle(rkau_context* context) noexcept {
-    return reinterpret_cast<Context*>(context);
-}
-
-// The result code of the C API for an error of the core. The switch has no
-// default, so that the compiler warns when an Error value has no case.
-rkau_result to_result(Error error) noexcept {
-    switch (error) {
-    case Error::invalid_argument:
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    case Error::invalid_struct_size:
-        return RKAU_ERROR_INVALID_STRUCT_SIZE;
-    case Error::version_mismatch:
-        return RKAU_ERROR_VERSION_MISMATCH;
-    case Error::out_of_memory:
-        return RKAU_ERROR_OUT_OF_MEMORY;
-    case Error::file_write:
-        return RKAU_ERROR_FILE_WRITE;
-    case Error::file_read:
-        return RKAU_ERROR_FILE_READ;
-    case Error::invalid_file:
-        return RKAU_ERROR_INVALID_FILE;
-    case Error::not_found:
-        return RKAU_ERROR_NOT_FOUND;
-    case Error::pool_full:
-        return RKAU_ERROR_POOL_FULL;
-    case Error::stale_handle:
-        return RKAU_ERROR_STALE_HANDLE;
-    }
-    std::unreachable();
-}
+using rakit::audio::capi::from_handle;
+using rakit::audio::capi::to_handle;
+using rakit::audio::capi::to_result;
 
 // A host built with header version `host_version` can use this library when
 // the major versions are equal and, before 1.0, the minor versions are equal
@@ -84,6 +51,11 @@ std::expected<Desc, Error> read_desc(const Desc& from_host, std::size_t first_si
     return out;
 }
 
+// A pool size from a description: 0 gives the default.
+std::uint32_t pool_size(std::uint32_t size, std::uint32_t default_size) noexcept {
+    return size == 0 ? default_size : size;
+}
+
 // Checks a host description and makes a context from it.
 std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noexcept {
     if (desc == nullptr) {
@@ -110,16 +82,22 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
         return std::unexpected(Error::invalid_argument);
     }
     if (!is_supported_sample_rate(settings->sample_rate) ||
-        !is_supported_channel_count(settings->channel_count)) {
+        !is_supported_channel_count(settings->channel_count) ||
+        settings->max_voices > RKAU_MAX_POOL_SIZE || settings->max_instances > RKAU_MAX_POOL_SIZE ||
+        settings->max_commands > RKAU_MAX_POOL_SIZE) {
         return std::unexpected(Error::invalid_argument);
     }
-    return Context::create(HostAllocator(settings->allocator),
-                           ContextSettings{
-                               .sample_rate = settings->sample_rate,
-                               .channel_count = settings->channel_count,
-                               .files = settings->files,
-                               .diagnostics = settings->diagnostics,
-                           });
+    return Context::create(
+        HostAllocator(settings->allocator),
+        ContextSettings{
+            .sample_rate = settings->sample_rate,
+            .channel_count = settings->channel_count,
+            .max_voices = pool_size(settings->max_voices, RKAU_DEFAULT_MAX_VOICES),
+            .max_instances = pool_size(settings->max_instances, RKAU_DEFAULT_MAX_INSTANCES),
+            .max_commands = pool_size(settings->max_commands, RKAU_DEFAULT_MAX_COMMANDS),
+            .files = settings->files,
+            .diagnostics = settings->diagnostics,
+        });
 }
 
 } // namespace
@@ -152,5 +130,13 @@ extern "C" rkau_result rkau_context_render(rkau_context* context, float* out_fra
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     from_handle(context)->render(out_frames, frame_count);
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_context_update(rkau_context* context, float delta_seconds) {
+    if (context == nullptr || !std::isfinite(delta_seconds) || delta_seconds < 0.0F) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    from_handle(context)->update();
     return RKAU_OK;
 }

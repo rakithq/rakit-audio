@@ -1,0 +1,657 @@
+// Tests of event files, event play and instance stop through the C API.
+#include "global_new_counter.hpp"
+#include "golden_wav.hpp"
+#include "rakit_audio.h"
+#include "rakit_test.hpp"
+#include "test_host.hpp"
+#include "wav_bytes.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using rakit::test::matches_golden_wav;
+using rakit::test::TestContext;
+using rakit::test::TestHost;
+using rakit::test::WavAudio;
+
+namespace {
+
+// The bytes of an input_*.wav file of the golden folder.
+std::string fixture(std::string_view name) {
+    const std::optional<std::string> bytes =
+        rakit::test::read_file_bytes(std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name));
+    return bytes ? *bytes : std::string();
+}
+
+rkau_result load(rkau_context* context, std::string_view path) {
+    return rkau_event_file_load(context, path.data(), path.size());
+}
+
+rkau_event_id find(rkau_context* context, std::string_view name) {
+    rkau_event_id event = 0;
+    rkau_event_find(context, name.data(), name.size(), &event);
+    return event;
+}
+
+// Moves the context forward by one game frame of no time.
+void update(rkau_context* context) {
+    CHECK(rkau_context_update(context, 0.0F) == RKAU_OK);
+}
+
+// Renders `frames` frames and gives them as WAV audio.
+WavAudio render(rkau_context* context, std::uint32_t frames, std::uint32_t channels = 2) {
+    WavAudio audio{
+        .sample_rate = rakit::test::default_sample_rate,
+        .channel_count = channels,
+        .samples = std::vector<float>(std::size_t{frames} * channels, 99.0F),
+    };
+    rkau_context_render(context, audio.samples.data(), frames);
+    return audio;
+}
+
+void append(WavAudio& audio, const WavAudio& more) {
+    audio.samples.insert(audio.samples.end(), more.samples.begin(), more.samples.end());
+}
+
+float peak(const WavAudio& audio) {
+    float largest = 0.0F;
+    for (const float sample : audio.samples) {
+        largest = std::fmax(largest, std::fabs(sample));
+    }
+    return largest;
+}
+
+// The largest change between two frames of the left channel.
+float largest_step(const WavAudio& audio) {
+    float largest = 0.0F;
+    for (std::size_t index = 2; index < audio.samples.size(); index += 2) {
+        largest = std::fmax(largest, std::fabs(audio.samples[index] - audio.samples[index - 2]));
+    }
+    return largest;
+}
+
+// A host with one event file, sfx/events.toml, whose event "tone" plays
+// sfx/tone.wav.
+void add_tone_event(TestHost& host) {
+    host.files.add("sfx/events.toml", "[events.tone]\nsounds = ['tone.wav']\n");
+    host.files.add("sfx/tone.wav", fixture("input_tone_16bit_mono.wav"));
+}
+
+// A context of `host` with pool sizes and a channel count.
+class SizedContext {
+  public:
+    SizedContext(TestHost& host, std::uint32_t max_voices, std::uint32_t max_instances,
+                 std::uint32_t max_commands, std::uint32_t channels = 2) {
+        rkau_context_desc desc = host.context_desc();
+        desc.max_voices = max_voices;
+        desc.max_instances = max_instances;
+        desc.max_commands = max_commands;
+        desc.channel_count = channels;
+        result_ = rkau_context_create(&desc, &context_);
+    }
+    ~SizedContext() { rkau_context_destroy(context_); }
+    SizedContext(const SizedContext&) = delete;
+    SizedContext& operator=(const SizedContext&) = delete;
+    SizedContext(SizedContext&&) = delete;
+    SizedContext& operator=(SizedContext&&) = delete;
+
+    [[nodiscard]] rkau_result result() const noexcept { return result_; }
+    [[nodiscard]] rkau_context* get() const noexcept { return context_; }
+
+  private:
+    rkau_context* context_ = nullptr;
+    rkau_result result_ = RKAU_ERROR_INVALID_ARGUMENT;
+};
+
+} // namespace
+
+TEST_CASE("event play renders the sound of an event file as the golden") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    CHECK(host.diagnostics.text().empty());
+    CHECK(host.files.live_files() == 0);
+    const rkau_event_id tone = find(context.get(), "tone");
+    REQUIRE(tone != 0);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), tone, &instance) == RKAU_OK);
+    CHECK(instance != 0);
+    REQUIRE(rkau_context_update(context.get(), 1.0F / 60.0F) == RKAU_OK);
+    // Several render calls of different sizes give the same output as one.
+    WavAudio audio = render(context.get(), 1000);
+    append(audio, render(context.get(), 1));
+    append(audio, render(context.get(), 13399));
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_tone_stereo", audio));
+}
+
+TEST_CASE("event play starts the sound only at the next update") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), nullptr) == RKAU_OK);
+    CHECK(peak(render(context.get(), 480)) == 0.0F);
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) > 0.4F);
+}
+
+TEST_CASE("event play without a handle plays the sound (fire and forget)") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), nullptr) == RKAU_OK);
+    update(context.get());
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_tone_stereo",
+                             render(context.get(), 14400)));
+}
+
+TEST_CASE("instance stop fades the sound out with no click, as the golden") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    update(context.get());
+    WavAudio audio = render(context.get(), 4800);
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.05F) == RKAU_OK);
+    update(context.get());
+    append(audio, render(context.get(), 4800));
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_stop_fade_stereo", audio));
+    // No click: no step between two frames is larger than the steepest
+    // step of the tone itself (2 pi 440 / 48000 x 0.5 = 0.029).
+    CHECK(largest_step(audio) < 0.03F);
+}
+
+TEST_CASE("instance stop with no fade stops the sound at once") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) > 0.4F);
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_OK);
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) == 0.0F);
+}
+
+TEST_CASE("instance stop before the update means that the sound never starts") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    REQUIRE(rkau_instance_stop(context.get(), instance, 1.0F) == RKAU_OK);
+    update(context.get());
+    CHECK(peak(render(context.get(), 4800)) == 0.0F);
+    CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+}
+
+TEST_CASE("a second instance stop starts a new fade from the volume at that time") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    update(context.get());
+    // A long fade, then after 1200 frames a short one: the sound is silent
+    // 1200 frames after the second stop, not 48000 frames after the first.
+    REQUIRE(rkau_instance_stop(context.get(), instance, 1.0F) == RKAU_OK);
+    update(context.get());
+    const WavAudio first = render(context.get(), 1200);
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.025F) == RKAU_OK);
+    update(context.get());
+    const WavAudio second = render(context.get(), 1200);
+    CHECK(peak(first) > 0.4F);
+    CHECK(peak(second) < 0.5F);
+    CHECK(peak(render(context.get(), 1200)) == 0.0F);
+}
+
+TEST_CASE("a stale handle gives an error and changes nothing") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    const rkau_event_id tone = find(context.get(), "tone");
+    rkau_instance first = 0;
+    REQUIRE(rkau_event_play(context.get(), tone, &first) == RKAU_OK);
+    update(context.get());
+    render(context.get(), 12000);
+    // The sound ended, but the handle stays valid until an update sees it.
+    CHECK(rkau_instance_stop(context.get(), first, 0.0F) == RKAU_OK);
+    update(context.get());
+    update(context.get());
+    CHECK(rkau_instance_stop(context.get(), first, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+}
+
+TEST_CASE("a stale handle does not stop a new instance in the same slot") {
+    TestHost host;
+    add_tone_event(host);
+    const SizedContext context(host, 1, 1, 0);
+    REQUIRE(context.result() == RKAU_OK);
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    const rkau_event_id tone = find(context.get(), "tone");
+    rkau_instance first = 0;
+    REQUIRE(rkau_event_play(context.get(), tone, &first) == RKAU_OK);
+    REQUIRE(rkau_instance_stop(context.get(), first, 0.0F) == RKAU_OK);
+    update(context.get());
+    // The pool has one instance, so the new one uses the same slot.
+    rkau_instance second = 0;
+    REQUIRE(rkau_event_play(context.get(), tone, &second) == RKAU_OK);
+    CHECK(second != first);
+    update(context.get());
+    CHECK(rkau_instance_stop(context.get(), first, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    update(context.get());
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_tone_stereo",
+                             render(context.get(), 14400)));
+}
+
+TEST_CASE("an instance ends also when the host stops it again at each update") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    update(context.get());
+    rkau_result result = RKAU_OK;
+    for (int frame = 0; frame < 10 && result == RKAU_OK; ++frame) {
+        render(context.get(), 4800);
+        result = rkau_instance_stop(context.get(), instance, 1.0F);
+        update(context.get());
+    }
+    CHECK(result == RKAU_ERROR_STALE_HANDLE);
+}
+
+TEST_CASE("instance stop rejects a handle that was never given and a bad fade") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    CHECK(rkau_instance_stop(context.get(), 0, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), (std::uint64_t{1} << 32U) | 100000U, 0.0F) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -1.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, std::numeric_limits<float>::quiet_NaN()) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, std::numeric_limits<float>::infinity()) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(nullptr, instance, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    // The instance still plays.
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) > 0.4F);
+}
+
+TEST_CASE("instance stop accepts a very long fade") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), &instance) == RKAU_OK);
+    update(context.get());
+    CHECK(rkau_instance_stop(context.get(), instance, 1e30F) == RKAU_OK);
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) > 0.4F);
+}
+
+TEST_CASE("event play of a 24 kHz file resamples it to the output rate as the golden") {
+    TestHost host;
+    host.files.add("events.toml", "[events.low]\nsounds = ['low.wav']\n");
+    host.files.add("low.wav", fixture("input_tone_24k_float_mono.wav"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "low"), nullptr) == RKAU_OK);
+    update(context.get());
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_resample_stereo",
+                             render(context.get(), 12800)));
+}
+
+TEST_CASE("event play of a stereo file in a 5.1 output uses only the front pair") {
+    TestHost host;
+    host.files.add("events.toml", "[events.stereo]\nsounds = ['stereo.wav']\n");
+    host.files.add("stereo.wav", fixture("input_stereo_24bit.wav"));
+    const SizedContext context(host, 0, 0, 0, 6);
+    REQUIRE(context.result() == RKAU_OK);
+    REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "stereo"), nullptr) == RKAU_OK);
+    update(context.get());
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_stereo_in_5_1",
+                             render(context.get(), 4800, 6)));
+}
+
+TEST_CASE("two instances of one event mix together") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    const rkau_event_id tone = find(context.get(), "tone");
+    REQUIRE(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+    update(context.get());
+    const float twice = peak(render(context.get(), 480));
+    CHECK(twice > 0.99F);
+    CHECK(twice < 1.01F);
+}
+
+TEST_CASE("event find gives each event id and NOT_FOUND for other names") {
+    TestHost host;
+    host.files.add("a.toml",
+                   "[events.one]\nsounds = ['x.wav']\n[events.two]\nsounds = ['x.wav']\n");
+    host.files.add("x.wav", rakit::test::make_wav(rakit::test::WavSpec(), {0.5}));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "a.toml") == RKAU_OK);
+    const rkau_event_id one = find(context.get(), "one");
+    const rkau_event_id two = find(context.get(), "two");
+    CHECK(one != 0);
+    CHECK(two != 0);
+    CHECK(one != two);
+    rkau_event_id event = 77;
+    CHECK(rkau_event_find(context.get(), "three", 5, &event) == RKAU_ERROR_NOT_FOUND);
+    CHECK(event == 0);
+    CHECK(rkau_event_find(context.get(), "on", 2, &event) == RKAU_ERROR_NOT_FOUND);
+    CHECK(rkau_event_find(context.get(), nullptr, 1, &event) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_find(nullptr, "one", 3, &event) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_find(context.get(), "one", 3, nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
+    // Two events with the same file load it once.
+    CHECK(host.files.loads("x.wav") == 1);
+}
+
+TEST_CASE("event play rejects an id that event find never gave and a null context") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    rkau_instance instance = 5;
+    CHECK(rkau_event_play(context.get(), 0, &instance) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(instance == 0);
+    CHECK(rkau_event_play(context.get(), 2, &instance) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_play(nullptr, 1, &instance) == RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("event play gives POOL_FULL when no instance is free") {
+    TestHost host;
+    add_tone_event(host);
+    {
+        const SizedContext context(host, 8, 2, 0);
+        REQUIRE(context.result() == RKAU_OK);
+        REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+        const rkau_event_id tone = find(context.get(), "tone");
+        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+        rkau_instance instance = 9;
+        CHECK(rkau_event_play(context.get(), tone, &instance) == RKAU_ERROR_POOL_FULL);
+        CHECK(instance == 0);
+    }
+}
+
+TEST_CASE("event play gives POOL_FULL when no voice is free, until a sound ends") {
+    TestHost host;
+    add_tone_event(host);
+    host.files.add("sfx/silent.toml", "[events.missing]\nsounds = ['missing.wav']\n");
+    {
+        const SizedContext context(host, 1, 8, 0);
+        REQUIRE(context.result() == RKAU_OK);
+        REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+        REQUIRE(load(context.get(), "sfx/silent.toml") == RKAU_OK);
+        const rkau_event_id tone = find(context.get(), "tone");
+        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_ERROR_POOL_FULL);
+        // An event with no sound needs no voice.
+        CHECK(rkau_event_play(context.get(), find(context.get(), "missing"), nullptr) == RKAU_OK);
+        // When the sound ends, its voice is free again.
+        update(context.get());
+        render(context.get(), 12000);
+        update(context.get());
+        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+    }
+}
+
+TEST_CASE("a full command queue sends the rest of the changes at later updates") {
+    TestHost host;
+    add_tone_event(host);
+    const SizedContext context(host, 0, 0, 1);
+    REQUIRE(context.result() == RKAU_OK);
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    const rkau_event_id tone = find(context.get(), "tone");
+    REQUIRE(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
+    update(context.get());
+    // One start fits in the queue: one tone plays.
+    const float one = peak(render(context.get(), 240));
+    update(context.get());
+    // The second one starts 240 frames later.
+    const float two = peak(render(context.get(), 240));
+    CHECK(one > 0.4F);
+    CHECK(one < 0.51F);
+    CHECK(two > 0.51F);
+}
+
+TEST_CASE("event file load reports a missing sound file as a warning and the event plays nothing") {
+    TestHost host;
+    host.files.add("sfx/events.toml", "[events.gone]\nsounds = ['gone.wav']\n");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    CHECK(host.diagnostics.text() ==
+          "warning sfx/events.toml:2:11 the host cannot give the sound file 'sfx/gone.wav'\n");
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "gone"), &instance) == RKAU_OK);
+    CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_OK);
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) == 0.0F);
+    CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+}
+
+TEST_CASE("event file load reports a sound file that it cannot decode as a warning") {
+    TestHost host;
+    host.files.add("events.toml", "[events.bad]\nsounds = ['bad.wav']\n");
+    host.files.add("bad.wav", "not a wav file");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+    CHECK(host.diagnostics.text() == "warning events.toml:2:11 cannot use the sound file "
+                                     "'bad.wav': the file is not a WAV file\n");
+    CHECK(find(context.get(), "bad") != 0);
+    CHECK(host.files.live_files() == 0);
+}
+
+TEST_CASE("event file load gives the line and column of a TOML error and loads nothing") {
+    TestHost host;
+    host.files.add("sfx/events.toml", "[events.a]\nsounds ['a.wav']\n");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(load(context.get(), "sfx/events.toml") == RKAU_ERROR_INVALID_FILE);
+    CHECK(host.diagnostics.text() == "error sfx/events.toml:2:8 expected '=' after the key\n");
+    CHECK(find(context.get(), "a") == 0);
+    CHECK(host.files.live_files() == 0);
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
+}
+
+TEST_CASE("event file load warns about an unknown key and loads the event") {
+    TestHost host;
+    add_tone_event(host);
+    host.files.add("sfx/events.toml", "[events.tone]\nsounds = ['tone.wav']\nvolume = -3\n");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    CHECK(host.diagnostics.text() == "warning sfx/events.toml:3:1 unknown key 'volume'\n");
+    CHECK(find(context.get(), "tone") != 0);
+}
+
+TEST_CASE("event file load gives FILE_READ for a missing event file") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(load(context.get(), "nothing.toml") == RKAU_ERROR_FILE_READ);
+    CHECK(host.diagnostics.text() == "error nothing.toml:0:0 the host cannot give the file\n");
+}
+
+TEST_CASE("event file load gives an error for an event that another file has") {
+    TestHost host;
+    add_tone_event(host);
+    host.files.add("sfx/more.toml", "[events.other]\nsounds = ['tone.wav']\n"
+                                    "[events.tone]\nsounds = ['tone.wav']\n");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    CHECK(load(context.get(), "sfx/more.toml") == RKAU_ERROR_INVALID_FILE);
+    CHECK(host.diagnostics.text() ==
+          "error sfx/more.toml:3:9 the event 'tone' is in another event file\n");
+    CHECK(find(context.get(), "other") == 0);
+}
+
+TEST_CASE("event file load rejects a path that is loaded, a null path and a null context") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    CHECK(load(context.get(), "sfx/events.toml") == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_file_load(context.get(), nullptr, 3) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_file_load(nullptr, "a", 1) == RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("event file load needs a file interface") {
+    TestHost host;
+    add_tone_event(host);
+    rkau_context_desc desc = host.context_desc();
+    desc.files = rkau_file_interface{};
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    CHECK(load(context, "sfx/events.toml") == RKAU_ERROR_INVALID_ARGUMENT);
+    rkau_context_destroy(context);
+}
+
+namespace {
+
+// Loads the tone event file when the allocator gives `allowed` blocks and
+// then none. After an out-of-memory failure, checks that the load changed
+// nothing and that the same load works then.
+rkau_result load_with_allocations(TestHost& host, std::size_t allowed) {
+    const TestContext context(host);
+    if (!context.ok()) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::size_t events_before = host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT);
+    host.allocator.fail_after(allowed);
+    const rkau_result result = load(context.get(), "sfx/events.toml");
+    host.allocator.fail_after(1000000);
+    if (result == RKAU_OK) {
+        return result;
+    }
+    CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
+    // The lists of events, sounds and files can keep the room that they got,
+    // but nothing else stays.
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 3);
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == 0);
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
+    CHECK(host.files.live_files() == 0);
+    CHECK(find(context.get(), "tone") == 0);
+    CHECK(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("event file load gives out of memory at each failed allocation and changes nothing") {
+    for (std::size_t allowed = 0;; ++allowed) {
+        TestHost host;
+        add_tone_event(host);
+        const rkau_result result = load_with_allocations(host, allowed);
+        // No block stays after the destroy: the failed load leaked nothing.
+        CHECK(host.allocator.live_allocations() == 0);
+        CHECK(host.allocator.errors() == 0);
+        if (result == RKAU_OK) {
+            CHECK(allowed > 0);
+            break;
+        }
+    }
+}
+
+TEST_CASE("context destroy releases the events, sounds and pools") {
+    TestHost host;
+    add_tone_event(host);
+    {
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+        REQUIRE(rkau_event_play(context.get(), find(context.get(), "tone"), nullptr) == RKAU_OK);
+        update(context.get());
+        render(context.get(), 480);
+        CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_POOL) > 0);
+        CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) > 0);
+        CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) > 0);
+        CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.allocator.errors() == 0);
+}
+
+// The audio thread must never wait for an allocator (spec, user story 67),
+// and a quiet frame of the game costs no allocation (user story 68).
+TEST_CASE("render and update allocate no memory while sounds play and stop") {
+    TestHost host;
+    add_tone_event(host);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
+    const rkau_event_id tone = find(context.get(), "tone");
+    std::vector<float> samples(std::size_t{512} * 2);
+    const std::size_t host_before = host.allocator.total_allocations();
+    const std::size_t new_before = rakit::test::global_new_calls();
+    rkau_instance instance = 0;
+    for (int frame = 0; frame < 40; ++frame) {
+        if (frame % 10 == 0) {
+            CHECK(rkau_event_play(context.get(), tone, &instance) == RKAU_OK);
+        }
+        if (frame % 10 == 5) {
+            CHECK(rkau_instance_stop(context.get(), instance, 0.01F) == RKAU_OK);
+        }
+        CHECK(rkau_context_update(context.get(), 1.0F / 60.0F) == RKAU_OK);
+        CHECK(rkau_context_render(context.get(), samples.data(), 512) == RKAU_OK);
+    }
+    CHECK(host.allocator.total_allocations() == host_before);
+    CHECK(rakit::test::global_new_calls() == new_before);
+}
+
+TEST_CASE("context update rejects a null context and a bad time") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(rkau_context_update(nullptr, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_context_update(context.get(), -0.1F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_context_update(context.get(), std::numeric_limits<float>::quiet_NaN()) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_context_update(context.get(), std::numeric_limits<float>::infinity()) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+}

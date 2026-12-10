@@ -1,0 +1,308 @@
+#include "core/event_bank.hpp"
+
+#include "codec/wav.hpp"
+#include "core/array.hpp"
+#include "core/diagnostics.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "data/event_reader.hpp"
+#include "data/toml.hpp"
+#include "rakit_audio.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <span>
+#include <string_view>
+#include <utility>
+
+namespace rakit::audio {
+namespace {
+
+// The bytes of a file from the host file interface, released at the end of
+// the scope.
+class HostFile {
+  public:
+    explicit HostFile(const rkau_file_interface& files) noexcept : files_(&files) {}
+    ~HostFile() {
+        if (data_ != nullptr) {
+            files_->release(files_->user_data, data_, size_);
+        }
+    }
+    HostFile(const HostFile&) = delete;
+    HostFile& operator=(const HostFile&) = delete;
+    HostFile(HostFile&&) = delete;
+    HostFile& operator=(HostFile&&) = delete;
+
+    // Gives false when the host cannot give the file.
+    bool load(std::string_view path) noexcept {
+        const void* data = nullptr;
+        std::size_t size = 0;
+        if (files_->load(files_->user_data, path.data(), path.size(), &data, &size) != RKAU_OK) {
+            return false;
+        }
+        data_ = data;
+        size_ = size;
+        return true;
+    }
+
+    [[nodiscard]] std::string_view bytes() const noexcept {
+        return {static_cast<const char*>(data_), size_};
+    }
+
+  private:
+    const rkau_file_interface* files_;
+    const void* data_ = nullptr;
+    std::size_t size_ = 0;
+};
+
+// The length of the folder part of `path`, with its last separator: the
+// part that the sound paths of an event file are relative to.
+std::size_t folder_length(std::string_view path) noexcept {
+    const std::size_t separator = path.find_last_of("/\\");
+    return separator == std::string_view::npos ? 0 : separator + 1;
+}
+
+} // namespace
+
+EventBank::EventBank(const HostAllocator& allocator) noexcept
+    : allocator_(allocator), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
+      events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT) {}
+
+EventBank::~EventBank() {
+    for (Sound* sound : sounds_.span()) {
+        release_text(sound->path);
+        allocator_.destroy(sound, RKAU_MEMORY_TAG_SOUND);
+    }
+    for (Event& event : events_.span()) {
+        release_text(event.name);
+    }
+    for (OwnedText& file : files_.span()) {
+        release_text(file);
+    }
+}
+
+std::expected<void, Error> EventBank::load(std::string_view path, const rkau_file_interface& files,
+                                           const DiagnosticSink& sink) noexcept {
+    if (files.load == nullptr) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    for (const OwnedText& file : files_.span()) {
+        if (file.view() == path) {
+            return std::unexpected(Error::invalid_argument);
+        }
+    }
+    std::expected<data::TomlDocument, data::TomlFailure> document =
+        std::unexpected(data::TomlFailure{});
+    {
+        HostFile file(files);
+        if (!file.load(path)) {
+            sink.report(Severity::error, SourcePosition{.line = 0, .column = 0},
+                        "the host cannot give the file");
+            return std::unexpected(Error::file_read);
+        }
+        document = data::TomlDocument::parse(file.bytes(), allocator_, RKAU_MEMORY_TAG_TEMPORARY);
+    }
+    if (!document) {
+        if (document.error().error == Error::invalid_file) {
+            sink.report(Severity::error, document.error().position,
+                        document.error().message.view());
+        }
+        return std::unexpected(document.error().error);
+    }
+    Array<data::EventDefinition> definitions(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
+    if (const std::expected<void, Error> read =
+            data::read_event_file(document->root(), sink, definitions);
+        !read) {
+        return read;
+    }
+    bool duplicate = false;
+    for (const data::EventDefinition& definition : definitions.span()) {
+        if (find(definition.name)) {
+            sink.report(Severity::error, definition.position,
+                        MessageBuilder()
+                            .append("the event '")
+                            .append(definition.name)
+                            .append("' is in another event file")
+                            .view());
+            duplicate = true;
+        }
+    }
+    if (duplicate) {
+        return std::unexpected(Error::invalid_file);
+    }
+    return add_events(path, definitions.span(), files, sink);
+}
+
+std::expected<void, Error> EventBank::add_events(std::string_view path,
+                                                 std::span<const data::EventDefinition> definitions,
+                                                 const rkau_file_interface& files,
+                                                 const DiagnosticSink& sink) noexcept {
+    // Room for all new items first, so that the adds at the end cannot fail.
+    if (const std::expected<void, Error> reserved = events_.reserve_more(definitions.size());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = sounds_.reserve_more(definitions.size());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = files_.reserve_more(1); !reserved) {
+        return reserved;
+    }
+    Array<Event> added(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
+    std::expected<void, Error> result = added.reserve(definitions.size());
+    std::expected<OwnedText, Error> file = copy_text(path);
+    if (!file) {
+        result = std::unexpected(file.error());
+    }
+    const std::size_t sounds_before = sounds_.size();
+    for (std::size_t index = 0; result && index < definitions.size(); ++index) {
+        const data::EventDefinition& definition = definitions[index];
+        std::expected<OwnedText, Error> name = copy_text(definition.name);
+        if (!name) {
+            result = std::unexpected(name.error());
+            break;
+        }
+        const Sound* sound = nullptr;
+        if (!definition.sound.empty()) {
+            const std::expected<const Sound*, Error> found =
+                find_or_load_sound(path, definition, files, sink);
+            if (!found) {
+                release_text(*name);
+                result = std::unexpected(found.error());
+                break;
+            }
+            sound = *found;
+        }
+        added.push_back_within_capacity(Event{.name = *name, .sound = sound});
+    }
+    if (!result) {
+        // Out of memory: remove all that this load added.
+        for (Event& event : added.span()) {
+            release_text(event.name);
+        }
+        for (std::size_t index = sounds_before; index < sounds_.size(); ++index) {
+            release_text(sounds_[index]->path);
+            allocator_.destroy(sounds_[index], RKAU_MEMORY_TAG_SOUND);
+        }
+        sounds_.truncate(sounds_before);
+        if (file) {
+            release_text(*file);
+        }
+        return result;
+    }
+    events_.append_within_capacity(added.span());
+    files_.push_back_within_capacity(*file);
+    return {};
+}
+
+std::expected<const Sound*, Error>
+EventBank::find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
+                              const rkau_file_interface& files,
+                              const DiagnosticSink& sink) noexcept {
+    // The sound path is relative to the folder of the event file.
+    const std::string_view folder = event_file.substr(0, folder_length(event_file));
+    const std::size_t size = folder.size() + definition.sound.size();
+    const std::expected<char*, Error> joined =
+        allocator_.allocate_array<char>(size, RKAU_MEMORY_TAG_TEMPORARY);
+    if (!joined) {
+        return std::unexpected(joined.error());
+    }
+    std::memcpy(*joined, folder.data(), folder.size());
+    std::memcpy(*joined + folder.size(), definition.sound.data(), definition.sound.size());
+    const std::string_view path(*joined, size);
+    const auto release_joined = [&] noexcept {
+        allocator_.deallocate_array(*joined, size, RKAU_MEMORY_TAG_TEMPORARY);
+    };
+
+    for (const Sound* sound : sounds_.span()) {
+        if (sound->path.view() == path) {
+            release_joined();
+            return sound;
+        }
+    }
+    std::expected<codec::DecodedSound, codec::WavFailure> decoded =
+        std::unexpected(codec::WavFailure{});
+    {
+        HostFile file(files);
+        if (!file.load(path)) {
+            sink.report(Severity::warning, definition.sound_position,
+                        MessageBuilder()
+                            .append("the host cannot give the sound file '")
+                            .append(path)
+                            .append("'")
+                            .view());
+            release_joined();
+            return nullptr;
+        }
+        decoded = codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
+    }
+    if (!decoded) {
+        if (decoded.error().error == Error::invalid_file) {
+            sink.report(Severity::warning, definition.sound_position,
+                        MessageBuilder()
+                            .append("cannot use the sound file '")
+                            .append(path)
+                            .append("': ")
+                            .append(decoded.error().message)
+                            .view());
+            release_joined();
+            return nullptr;
+        }
+        release_joined();
+        return std::unexpected(decoded.error().error);
+    }
+    std::expected<OwnedText, Error> owned_path = copy_text(path);
+    release_joined();
+    if (!owned_path) {
+        return std::unexpected(owned_path.error());
+    }
+    const std::expected<Sound*, Error> sound = allocator_.create<Sound>(
+        RKAU_MEMORY_TAG_SOUND, Sound{.decoded = std::move(*decoded), .path = *owned_path});
+    if (!sound) {
+        release_text(*owned_path);
+        return std::unexpected(sound.error());
+    }
+    sounds_.push_back_within_capacity(*sound);
+    return *sound;
+}
+
+std::expected<std::uint32_t, Error> EventBank::find(std::string_view name) const noexcept {
+    for (std::size_t index = 0; index < events_.size(); ++index) {
+        if (events_[index].name.view() == name) {
+            return static_cast<std::uint32_t>(index + 1);
+        }
+    }
+    return std::unexpected(Error::not_found);
+}
+
+const Event* EventBank::event(std::uint32_t event_id) const noexcept {
+    if (event_id == 0 || event_id > events_.size()) {
+        return nullptr;
+    }
+    return &events_[event_id - 1];
+}
+
+std::expected<OwnedText, Error> EventBank::copy_text(std::string_view text) const noexcept {
+    if (text.empty()) {
+        return OwnedText{};
+    }
+    const std::expected<char*, Error> memory =
+        allocator_.allocate_array<char>(text.size(), RKAU_MEMORY_TAG_EVENT);
+    if (!memory) {
+        return std::unexpected(memory.error());
+    }
+    std::memcpy(*memory, text.data(), text.size());
+    return OwnedText{.data = *memory, .size = text.size()};
+}
+
+void EventBank::release_text(OwnedText& text) const noexcept {
+    if (text.data != nullptr) {
+        allocator_.deallocate_array(text.data, text.size, RKAU_MEMORY_TAG_EVENT);
+        text = OwnedText{};
+    }
+}
+
+} // namespace rakit::audio

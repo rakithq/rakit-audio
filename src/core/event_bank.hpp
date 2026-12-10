@@ -1,0 +1,85 @@
+#pragma once
+
+#include "codec/wav.hpp"
+#include "core/array.hpp"
+#include "core/diagnostics.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "data/event_reader.hpp"
+#include "rakit_audio.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string_view>
+
+namespace rakit::audio {
+
+// Text in memory from the host allocator.
+struct OwnedText {
+    char* data = nullptr;
+    std::size_t size = 0;
+
+    [[nodiscard]] std::string_view view() const noexcept { return {data, size}; }
+};
+
+// A decoded sound file. Its address never changes, so that the mixer can
+// keep a pointer to its samples while the game thread loads more files.
+struct Sound {
+    codec::DecodedSound decoded;
+    // The path that the host file interface got.
+    OwnedText path;
+};
+
+struct Event {
+    OwnedText name;
+    // Null when the sound file of the event could not be used.
+    const Sound* sound = nullptr;
+};
+
+// The loaded event files: their events and the sounds that the events use.
+// Only the game thread uses it.
+class EventBank {
+  public:
+    explicit EventBank(const HostAllocator& allocator) noexcept;
+    ~EventBank();
+    EventBank(const EventBank&) = delete;
+    EventBank& operator=(const EventBank&) = delete;
+    EventBank(EventBank&&) = delete;
+    EventBank& operator=(EventBank&&) = delete;
+
+    // Loads the event file at `path` and the sound files of its events
+    // through `files`. It gives each warning and error about the file to
+    // `sink`. On failure, nothing changes. Gives Error::invalid_argument
+    // when the path is loaded already, Error::file_read when the host cannot
+    // give the file, Error::invalid_file when the file has an error, and
+    // Error::out_of_memory.
+    [[nodiscard]] std::expected<void, Error> load(std::string_view path,
+                                                  const rkau_file_interface& files,
+                                                  const DiagnosticSink& sink) noexcept;
+
+    // The id of the event with `name`: its index plus 1, so that 0 is never
+    // an id.
+    [[nodiscard]] std::expected<std::uint32_t, Error> find(std::string_view name) const noexcept;
+
+    // The event with `event_id`, or null for an id that find() never gave.
+    [[nodiscard]] const Event* event(std::uint32_t event_id) const noexcept;
+
+  private:
+    [[nodiscard]] std::expected<OwnedText, Error> copy_text(std::string_view text) const noexcept;
+    void release_text(OwnedText& text) const noexcept;
+    [[nodiscard]] std::expected<const Sound*, Error>
+    find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
+                       const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
+    [[nodiscard]] std::expected<void, Error>
+    add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
+               const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
+
+    HostAllocator allocator_;
+    Array<Sound*> sounds_;
+    Array<Event> events_;
+    Array<OwnedText> files_;
+};
+
+} // namespace rakit::audio
