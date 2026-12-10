@@ -4,6 +4,7 @@
 #include "core/host_allocator.hpp"
 #include "rakit_audio.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,9 @@ constexpr std::uint32_t bits_16 = 16;
 constexpr std::uint32_t bits_24 = 24;
 constexpr std::uint32_t bits_32 = 32;
 constexpr unsigned bits_per_byte = 8;
+// The largest magnitude of a float sample: the sum of 65536 voices at this
+// level is still finite.
+constexpr float max_float_sample = 65536.0F;
 // The offsets of the fields of a "fmt " chunk.
 constexpr std::size_t block_align_offset = 12;
 constexpr std::size_t bits_offset = 14;
@@ -118,7 +122,10 @@ float read_sample(const char* bytes, const Format& format) noexcept {
             byte(0) | (byte(1) << shift_8) | (byte(2) << shift_16) | (byte(3) << shift_24);
         float value = 0.0F;
         std::memcpy(&value, &bits, sizeof(value));
-        return std::isfinite(value) ? value : 0.0F;
+        if (!std::isfinite(value)) {
+            return 0.0F;
+        }
+        return std::clamp(value, -max_float_sample, max_float_sample);
     }
     if (format.bits == bits_16) {
         const auto value = static_cast<std::int16_t>(byte(0) | (byte(1) << shift_8));

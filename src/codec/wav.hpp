@@ -61,7 +61,8 @@ struct WavFailure {
 // 32 bits (WAVE_FORMAT_PCM, WAVE_FORMAT_IEEE_FLOAT or
 // WAVE_FORMAT_EXTENSIBLE), with 1 or 2 channels. A data chunk that is
 // longer than the file gives the frames that the file has. A float sample
-// that is not finite becomes 0, so that a broken file cannot break the mix.
+// that is not finite becomes 0, and one larger than 65536 becomes 65536, so
+// that a broken file cannot make the mix infinite.
 // The samples get memory from `allocator` with `tag`.
 [[nodiscard]] std::expected<DecodedSound, WavFailure>
 decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_tag tag) noexcept;

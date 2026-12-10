@@ -98,7 +98,15 @@ TEST_CASE("wav decodes 32-bit float and makes samples that are not finite 0") {
                                              std::numeric_limits<double>::quiet_NaN(),
                                          }));
     REQUIRE(sound);
-    CHECK(samples_of(*sound) == Floats({0.125F, -2.0F, 1e9F, 0.0F, 0.0F}));
+    CHECK(samples_of(*sound) == Floats({0.125F, -2.0F, 65536.0F, 0.0F, 0.0F}));
+}
+
+TEST_CASE("wav limits float samples, so that two voices of a broken file stay finite") {
+    CountingAllocator allocator;
+    const auto sound = decode(allocator, make_wav(WavSpec{.encoding = WavEncoding::float32},
+                                                  {3.0e38, -3.0e38, 65536.0, -1e6}));
+    REQUIRE(sound);
+    CHECK(samples_of(*sound) == Floats({65536.0F, -65536.0F, 65536.0F, -65536.0F}));
 }
 
 TEST_CASE("wav decodes WAVE_FORMAT_EXTENSIBLE and skips other chunks") {
