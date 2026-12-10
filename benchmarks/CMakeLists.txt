@@ -14,5 +14,7 @@ add_custom_target(rakit_bench_commit
 
 add_executable(rakit_audio_benchmarks capi/capi_benchmarks.cpp)
 target_link_libraries(rakit_audio_benchmarks PRIVATE rakit::audio)
-target_include_directories(rakit_audio_benchmarks PRIVATE "${RAKIT_BENCH_COMMIT_DIR}")
+# The WAV file of the render benchmark comes from the WAV maker of the tests.
+target_include_directories(rakit_audio_benchmarks PRIVATE "${RAKIT_BENCH_COMMIT_DIR}"
+    "${PROJECT_SOURCE_DIR}/tests/support")
 add_dependencies(rakit_audio_benchmarks rakit_bench_commit)

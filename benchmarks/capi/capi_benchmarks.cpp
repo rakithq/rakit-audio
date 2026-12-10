@@ -5,19 +5,18 @@
 //     rakit_audio_benchmarks [--filter TEXT]
 
 #include "bench_commit.hpp"
+#include "wav_bytes.hpp"
 
 #include <rakit_audio.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <new>
-#include <numbers>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -33,9 +32,13 @@ double now_ms() noexcept {
 struct Result {
     std::vector<double> times;
     std::size_t allocations = 0;
+    // The benchmark could not measure what it says, so its numbers mean
+    // nothing.
+    bool failed = false;
 };
 
-void print(std::string_view name, Result result) {
+// Sorts the times of `result` in place.
+void print(std::string_view name, Result& result) {
     std::ranges::sort(result.times);
     const auto at = [&result](double fraction) {
         return result.times[static_cast<std::size_t>(fraction *
@@ -106,38 +109,6 @@ struct MemoryFiles {
     static void release(void* /*user_data*/, const void* /*data*/, std::size_t /*size*/) noexcept {}
 };
 
-void append_u16(std::string& bytes, std::uint32_t value) {
-    bytes += static_cast<char>(value & 0xFFU);
-    bytes += static_cast<char>((value >> 8U) & 0xFFU);
-}
-
-void append_u32(std::string& bytes, std::uint32_t value) {
-    append_u16(bytes, value & 0xFFFFU);
-    append_u16(bytes, value >> 16U);
-}
-
-// A 16-bit mono WAV file of a 440 Hz tone at 48,000 frames per second.
-std::string tone_wav(std::uint32_t frames) {
-    std::string data;
-    for (std::uint32_t frame = 0; frame < frames; ++frame) {
-        const double value = 0.25 * std::sin(2.0 * std::numbers::pi * 440.0 * frame / 48000.0);
-        append_u16(data, static_cast<std::uint32_t>(static_cast<std::int32_t>(value * 32767.0)));
-    }
-    std::string bytes = "RIFF";
-    append_u32(bytes, static_cast<std::uint32_t>(36 + data.size()));
-    bytes += "WAVEfmt ";
-    append_u32(bytes, 16);
-    append_u16(bytes, 1);
-    append_u16(bytes, 1);
-    append_u32(bytes, 48000);
-    append_u32(bytes, 96000);
-    append_u16(bytes, 2);
-    append_u16(bytes, 16);
-    bytes += "data";
-    append_u32(bytes, static_cast<std::uint32_t>(data.size()));
-    return bytes + data;
-}
-
 // 100 samples of 20 render blocks of 512 stereo frames at 48 kHz, with 64
 // voices of a 16-bit mono WAV file that play the whole time. Before each
 // sample, untimed, the voices stop and 64 new ones start.
@@ -148,7 +119,8 @@ Result render_64_voices() {
     constexpr int voices = 64;
     CountingAllocator allocator;
     MemoryFiles files;
-    files.tone = tone_wav(48000);
+    files.tone =
+        rakit::test::make_wav(rakit::test::WavSpec{}, rakit::test::sine(48000, 1, 440.0, 0.25));
     rkau_context_desc desc;
     std::memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
@@ -168,6 +140,7 @@ Result render_64_voices() {
         std::fputs("render_64_voices: the context did not start\n", stderr);
         rkau_context_destroy(context);
         result.times.push_back(0.0);
+        result.failed = true;
         return result;
     }
     std::vector<float> output(std::size_t{block_frames} * 2);
@@ -180,7 +153,9 @@ Result render_64_voices() {
         rkau_context_render(context, output.data(), 1);
         rkau_context_update(context, 0.0F);
         for (rkau_instance& instance : instances) {
-            rkau_event_play(context, event, &instance);
+            if (rkau_event_play(context, event, &instance) != RKAU_OK) {
+                result.failed = true;
+            }
         }
         rkau_context_update(context, 0.0F);
         const std::size_t before = allocator.allocations;
@@ -209,10 +184,17 @@ int main(int argc, char** argv) {
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
     }};
+    int status = 0;
     for (const auto& [name, run] : benchmarks) {
         if (name.find(filter) != std::string_view::npos) {
-            print(name, run());
+            Result result = run();
+            print(name, result);
+            if (result.failed) {
+                std::fprintf(stderr, "%.*s: the benchmark failed\n", static_cast<int>(name.size()),
+                             name.data());
+                status = 1;
+            }
         }
     }
-    return 0;
+    return status;
 }
