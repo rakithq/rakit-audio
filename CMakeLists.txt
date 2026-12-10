@@ -23,6 +23,8 @@ option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for deve
 # The core: all behavior, in C++, with the data module and the decoders.
 # Internal; tests at module seams use it.
 add_library(rakit_audio_core OBJECT
+    src/codec/vorbis.cpp
+    src/codec/vorbis_stb.c
     src/codec/wav.cpp
     src/core/context.cpp
     src/core/decimal.cpp
@@ -34,6 +36,11 @@ add_library(rakit_audio_core OBJECT
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE
     $<$<BOOL:${BUILD_SHARED_LIBS}>:RKAU_SHARED RKAU_BUILD>)
+# The build of the third-party Vorbis decoder (third_party/stb_vorbis). Its
+# code does not follow the warning rules of the project, so it gets no
+# warnings. The sanitizers still check it.
+set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
+    COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>")
 
 # The public library: the stable C API over the core.
 add_library(rakit_audio

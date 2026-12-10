@@ -122,10 +122,7 @@ float read_sample(const char* bytes, const Format& format) noexcept {
             byte(0) | (byte(1) << shift_8) | (byte(2) << shift_16) | (byte(3) << shift_24);
         float value = 0.0F;
         std::memcpy(&value, &bits, sizeof(value));
-        if (!std::isfinite(value)) {
-            return 0.0F;
-        }
-        return std::clamp(value, -max_float_sample, max_float_sample);
+        return safe_sample(value);
     }
     if (format.bits == bits_16) {
         const auto value = static_cast<std::int16_t>(byte(0) | (byte(1) << shift_8));
@@ -143,6 +140,13 @@ float read_sample(const char* bytes, const Format& format) noexcept {
 }
 
 } // namespace
+
+float safe_sample(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 0.0F;
+    }
+    return std::clamp(value, -max_float_sample, max_float_sample);
+}
 
 DecodedSound::DecodedSound(DecodedSound&& other) noexcept
     : allocator_(other.allocator_), tag_(other.tag_),

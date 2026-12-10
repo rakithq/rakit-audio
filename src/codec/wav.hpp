@@ -50,6 +50,11 @@ class DecodedSound {
     std::uint32_t sample_rate_ = 0;
 };
 
+// A float sample from a file, made safe for the mix: a value that is not
+// finite becomes 0, and one larger than 65536 becomes 65536, so that a
+// broken file cannot make the mix infinite.
+[[nodiscard]] float safe_sample(float value) noexcept;
+
 // Why a decode failed: Error::out_of_memory, or Error::invalid_file with a
 // message for the author of the file.
 struct WavFailure {

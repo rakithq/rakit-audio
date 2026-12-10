@@ -120,14 +120,16 @@ target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_deskt
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 
-# Module seams: the TOML parser, the event reader and the WAV decoder.
+# Module seams: the TOML parser, the event reader and the decoders.
 rakit_add_test(rakit_audio_module_tests
     SOURCES
+        codec/vorbis_tests.cpp
         codec/wav_tests.cpp
         data/event_reader_tests.cpp
         data/toml_tests.cpp
-    LIBRARIES rakit_audio_core rakit_audio_test_host)
+    LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav)
 # Sanitizers and debug builds make stack frames much larger, so a test of
 # stack use needs to know.
 target_compile_definitions(rakit_audio_module_tests PRIVATE
+    RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
     RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)
