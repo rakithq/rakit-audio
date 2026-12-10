@@ -18,10 +18,12 @@ TEXT.
 
 | Benchmark | What it measures | Target |
 | --- | --- | --- |
-| `get_version` | 10,000,000 calls of `rkau_get_version` (an example) | none |
+| `get_version` | 10,000,000 calls of `rkau_get_version` | none |
+| `render_64_voices` | 20 render blocks of 512 stereo frames at 48 kHz, with 64 voices of a 16-bit mono WAV file | no allocation |
 
-Replace the example with the benchmarks of the performance targets in the
-spec of the library.
+The milestone target (128 voices of Vorbis files with 3D panning and a
+filter, in less than 0.5 ms for each block of 512 frames) needs the later
+tickets. `render_64_voices` is the first step to it.
 
 ## Compare with the base in CI
 

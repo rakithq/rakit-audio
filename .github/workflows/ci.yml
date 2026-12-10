@@ -244,8 +244,8 @@ jobs:
       CC: gcc-14
       CXX: g++-14
       # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
-      # "--no-allocation NAME" for each. The example benchmark has none.
-      NO_ALLOCATION: ""
+      # "--no-allocation NAME" for each.
+      NO_ALLOCATION: "--no-allocation render_64_voices"
     steps:
       - uses: actions/checkout@v7
         with:
