@@ -204,3 +204,36 @@ TEST_CASE("wav releases the samples with the sound, also after a move") {
     CHECK(allocator.live_allocations() == 0);
     CHECK(allocator.errors() == 0);
 }
+
+TEST_CASE("wav layout gives the format and the place of the samples") {
+    const WavSpec spec{.encoding = WavEncoding::pcm24, .channel_count = 2, .extra_chunk = true};
+    const std::string bytes = make_wav(spec, {0.5, -0.5, 0.25, -0.25});
+    const auto layout = rakit::audio::codec::read_wav_layout(bytes, bytes.size());
+    REQUIRE(layout);
+    CHECK(layout->format.channel_count == 2);
+    CHECK(layout->format.block_align == 6);
+    CHECK(layout->data_size == 12);
+    CHECK(layout->data_offset == bytes.size() - 12);
+    CHECK(rakit::audio::codec::wav_sample(bytes.data() + layout->data_offset + 3, layout->format) ==
+          -0.5F);
+}
+
+TEST_CASE("wav layout of the start of a file asks for more bytes until the samples start") {
+    const WavSpec spec{.channel_count = 2, .extra_chunk = true};
+    const std::string bytes = make_wav(spec, {0.5, -0.5});
+    const auto whole = rakit::audio::codec::read_wav_layout(bytes, bytes.size());
+    REQUIRE(whole);
+    for (std::size_t size = 0; size < whole->data_offset; ++size) {
+        const auto part = rakit::audio::codec::read_wav_layout(
+            std::string_view(bytes).substr(0, size), bytes.size());
+        REQUIRE(!part);
+        CHECK(part.error().need_more_data);
+    }
+    const auto exact = rakit::audio::codec::read_wav_layout(
+        std::string_view(bytes).substr(0, whole->data_offset), bytes.size());
+    CHECK(exact.has_value());
+    // A file that is not WAV needs no more bytes to say so.
+    const auto other = rakit::audio::codec::read_wav_layout("OggS and more bytes", 1000);
+    REQUIRE(!other);
+    CHECK(!other.error().need_more_data);
+}

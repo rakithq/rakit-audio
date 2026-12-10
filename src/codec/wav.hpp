@@ -60,7 +60,40 @@ class DecodedSound {
 struct WavFailure {
     Error error = Error::invalid_file;
     std::string_view message;
+    // Only from read_wav_layout(): the bytes end before the samples start.
+    bool need_more_data = false;
 };
+
+// The sample format of a WAV file.
+struct WavFormat {
+    // WAVE_FORMAT_PCM (1) or WAVE_FORMAT_IEEE_FLOAT (3).
+    std::uint32_t code = 0;
+    std::uint32_t channel_count = 0;
+    std::uint32_t sample_rate = 0;
+    // The bytes of one frame.
+    std::uint32_t block_align = 0;
+    std::uint32_t bits = 0;
+};
+
+// Where the samples of a WAV file are.
+struct WavLayout {
+    WavFormat format;
+    // The offset of the first sample in the file.
+    std::size_t data_offset = 0;
+    // The size of the data chunk as the file gives it. It can be more than
+    // the file has.
+    std::uint64_t data_size = 0;
+};
+
+// Reads the chunks of a WAV file up to its first sample, with the same
+// checks as decode_wav(). `bytes` can be only the start of a file of
+// `file_size` bytes: when they end before the first sample, the failure has
+// need_more_data set.
+[[nodiscard]] std::expected<WavLayout, WavFailure>
+read_wav_layout(std::string_view bytes, std::uint64_t file_size) noexcept;
+
+// The value of the sample at `bytes`, which has the format `format`.
+[[nodiscard]] float wav_sample(const char* bytes, const WavFormat& format) noexcept;
 
 // Decodes a WAV file with PCM samples of 16 or 24 bits or float samples of
 // 32 bits (WAVE_FORMAT_PCM, WAVE_FORMAT_IEEE_FLOAT or

@@ -58,24 +58,15 @@ std::uint32_t read_u32(std::string_view bytes, std::size_t offset) noexcept {
     return read_u16(bytes, offset) | (read_u16(bytes, offset + 2) << half_bits);
 }
 
-// The sample format of a file.
-struct Format {
-    std::uint32_t code = 0;
-    std::uint32_t channel_count = 0;
-    std::uint32_t sample_rate = 0;
-    std::uint32_t block_align = 0;
-    std::uint32_t bits = 0;
-};
-
 std::unexpected<WavFailure> invalid(std::string_view message) noexcept {
     return std::unexpected(WavFailure{.error = Error::invalid_file, .message = message});
 }
 
-std::expected<Format, WavFailure> read_format(std::string_view chunk) noexcept {
+std::expected<WavFormat, WavFailure> read_format(std::string_view chunk) noexcept {
     if (chunk.size() < format_size) {
         return invalid("the format chunk is too short");
     }
-    Format format{
+    WavFormat format{
         .code = read_u16(chunk, 0),
         .channel_count = read_u16(chunk, 2),
         .sample_rate = read_u32(chunk, 4),
@@ -108,7 +99,9 @@ std::expected<Format, WavFailure> read_format(std::string_view chunk) noexcept {
 }
 
 // The value of one sample at `bytes`.
-float read_sample(const char* bytes, const Format& format) noexcept {
+} // namespace
+
+float wav_sample(const char* bytes, const WavFormat& format) noexcept {
     constexpr float scale_16 = 1.0F / 32768.0F;
     constexpr float scale_24 = 1.0F / 8388608.0F;
     constexpr unsigned shift_8 = 8;
@@ -138,8 +131,6 @@ float read_sample(const char* bytes, const Format& format) noexcept {
     }
     return static_cast<float>(value) * scale_24;
 }
-
-} // namespace
 
 float safe_sample(float value) noexcept {
     if (!std::isfinite(value)) {
@@ -175,54 +166,83 @@ void DecodedSound::release() noexcept {
     }
 }
 
-std::expected<DecodedSound, WavFailure>
-decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_tag tag) noexcept {
-    if (bytes.size() < riff_header_size || !bytes.starts_with("RIFF") ||
-        bytes.substr(wave_offset, 4) != "WAVE") {
+std::expected<WavLayout, WavFailure> read_wav_layout(std::string_view bytes,
+                                                     std::uint64_t file_size) noexcept {
+    // The bytes can be only the start of the file. A chunk that goes past
+    // them needs more bytes, when the file has more.
+    const bool whole_file = bytes.size() >= file_size;
+    const auto need_more = [](std::string_view message) noexcept {
+        return std::unexpected(
+            WavFailure{.error = Error::invalid_file, .message = message, .need_more_data = true});
+    };
+    if (bytes.size() < riff_header_size) {
+        return whole_file ? invalid("the file is not a WAV file")
+                          : need_more("the file ends before the end of its WAV header");
+    }
+    if (!bytes.starts_with("RIFF") || bytes.substr(wave_offset, 4) != "WAVE") {
         return invalid("the file is not a WAV file");
     }
-    std::expected<Format, WavFailure> format = invalid("the file has no format chunk");
+    std::expected<WavFormat, WavFailure> format = invalid("the file has no format chunk");
     std::size_t offset = riff_header_size;
     while (bytes.size() - offset >= chunk_header_size) {
         const std::string_view chunk_id = bytes.substr(offset, 4);
         const std::size_t size = read_u32(bytes, offset + 4);
         offset += chunk_header_size;
+        if (chunk_id == "data") {
+            if (!format) {
+                return std::unexpected(format.error());
+            }
+            return WavLayout{.format = *format, .data_offset = offset, .data_size = size};
+        }
         // A chunk can claim more bytes than the file has.
         const std::string_view chunk = bytes.substr(offset, size);
         if (chunk_id == "fmt ") {
+            if (chunk.size() < size && !whole_file) {
+                return need_more("the file ends before the end of its WAV header");
+            }
             format = read_format(chunk);
             if (!format) {
                 return std::unexpected(format.error());
             }
-        } else if (chunk_id == "data") {
-            if (!format) {
-                return std::unexpected(format.error());
-            }
-            const std::size_t frame_count = chunk.size() / format->block_align;
-            const std::size_t sample_count = frame_count * format->channel_count;
-            float* samples = nullptr;
-            if (sample_count > 0) {
-                const std::expected<float*, Error> memory =
-                    allocator.allocate_array<float>(sample_count, tag);
-                if (!memory) {
-                    return std::unexpected(WavFailure{.error = memory.error(), .message = {}});
-                }
-                samples = *memory;
-            }
-            const std::size_t sample_size = format->bits / bits_per_byte;
-            for (std::size_t index = 0; index < sample_count; ++index) {
-                samples[index] = read_sample(chunk.data() + (index * sample_size), *format);
-            }
-            return DecodedSound(allocator, tag, samples, frame_count, format->channel_count,
-                                format->sample_rate);
         }
         // Chunks have an even size: an odd chunk has one byte of padding.
         if (size >= bytes.size() - offset) {
+            offset = bytes.size();
             break;
         }
         offset += size + (size % 2);
     }
+    if (!whole_file && offset < file_size) {
+        return need_more("the file ends before the end of its WAV header");
+    }
     return invalid("the file has no data chunk");
+}
+
+std::expected<DecodedSound, WavFailure>
+decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_tag tag) noexcept {
+    const std::expected<WavLayout, WavFailure> layout = read_wav_layout(bytes, bytes.size());
+    if (!layout) {
+        return std::unexpected(layout.error());
+    }
+    const WavFormat& format = layout->format;
+    const std::string_view chunk = bytes.substr(layout->data_offset, layout->data_size);
+    const std::size_t frame_count = chunk.size() / format.block_align;
+    const std::size_t sample_count = frame_count * format.channel_count;
+    float* samples = nullptr;
+    if (sample_count > 0) {
+        const std::expected<float*, Error> memory =
+            allocator.allocate_array<float>(sample_count, tag);
+        if (!memory) {
+            return std::unexpected(WavFailure{.error = memory.error(), .message = {}});
+        }
+        samples = *memory;
+    }
+    const std::size_t sample_size = format.bits / bits_per_byte;
+    for (std::size_t index = 0; index < sample_count; ++index) {
+        samples[index] = wav_sample(chunk.data() + (index * sample_size), format);
+    }
+    return DecodedSound(allocator, tag, samples, frame_count, format.channel_count,
+                        format.sample_rate);
 }
 
 } // namespace rakit::audio::codec
