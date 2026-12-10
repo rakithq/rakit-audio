@@ -195,16 +195,7 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
         added.push_back_within_capacity(Event{.name = *name, .sound = sound});
     }
     if (!result) {
-        // Out of memory: remove all that this load added.
-        for (Event& event : added.span()) {
-            release_text(event.name);
-        }
-        for (std::size_t index = sounds_before; index < sounds_.size(); ++index) {
-            release_text(sounds_[index]->path);
-            allocator_.destroy(sounds_[index], RKAU_MEMORY_TAG_SOUND);
-        }
-        sounds_.truncate(sounds_before);
-        sound_paths_.keep_first(sounds_before);
+        undo_sounds(added.span(), sounds_before);
         if (file) {
             release_text(*file);
         }
@@ -217,6 +208,28 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
     }
     files_.push_back_within_capacity(*file);
     return {};
+}
+
+void EventStore::undo_sounds(std::span<Event> added, std::size_t sounds_before) noexcept {
+    // Out of memory: remove all that this load added.
+    for (Event& event : added) {
+        release_text(event.name);
+    }
+    for (std::size_t index = sounds_before; index < sounds_.size(); ++index) {
+        release_text(sounds_[index]->path);
+        allocator_.destroy(sounds_[index], RKAU_MEMORY_TAG_SOUND);
+    }
+    sounds_.truncate(sounds_before);
+    // An older sound that this load read again goes back to a failed sound
+    // with no samples, so that the next load asks the host again.
+    for (Sound* sound : sounds_.span()) {
+        if (sound->load_number == load_count_) {
+            sound->decoded = codec::DecodedSound();
+            sound->problem = SoundProblem::unreadable;
+            sound->load_number = 0;
+        }
+    }
+    sound_paths_.keep_first(sounds_before);
 }
 
 std::expected<const Sound*, Error>
@@ -250,10 +263,8 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
                 release_joined();
                 return std::unexpected(read.error());
             }
-            sound->decoded = std::move(read->decoded);
-            sound->problem = read->problem;
-            sound->reason = read->reason;
-            sound->load_number = load_count_;
+            read->path = sound->path;
+            *sound = std::move(*read);
         }
     } else {
         std::expected<Sound, Error> read = read_sound(path, files);

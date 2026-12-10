@@ -565,6 +565,29 @@ TEST_CASE("a later event file load asks the host again for a sound file that fai
     CHECK(peak(render(context.get(), 480)) > 0.4F);
 }
 
+TEST_CASE("a later event file load asks the host once for a sound that still fails") {
+    TestHost host;
+    host.files.add("first.toml", "[events.a]\nsounds = ['late.wav']\n");
+    host.files.add("second.toml",
+                   "[events.b]\nsounds = ['late.wav']\n[events.c]\nsounds = ['late.wav']\n");
+    host.files.add("third.toml", "[events.d]\nsounds = ['late.wav']\n");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "first.toml") == RKAU_OK);
+    REQUIRE(load(context.get(), "second.toml") == RKAU_OK);
+    CHECK(host.files.loads("late.wav") == 2);
+    // Now the file is there, but it is not a WAV file.
+    host.files.add("late.wav", "not a wav file");
+    REQUIRE(load(context.get(), "third.toml") == RKAU_OK);
+    CHECK(host.files.loads("late.wav") == 3);
+    CHECK(host.diagnostics.text() ==
+          "warning first.toml:2:11 the host cannot give the sound file 'late.wav'\n"
+          "warning second.toml:2:11 the host cannot give the sound file 'late.wav'\n"
+          "warning second.toml:4:11 the host cannot give the sound file 'late.wav'\n"
+          "warning third.toml:2:11 cannot use the sound file 'late.wav': the file is not a WAV "
+          "file\n");
+}
+
 TEST_CASE("event file load gives the line and column of a TOML error and loads nothing") {
     TestHost host;
     host.files.add("sfx/events.toml", "[events.a]\nsounds ['a.wav']\n");
@@ -860,6 +883,55 @@ TEST_CASE("event file load takes about the same time for each file of the same s
     }
     CHECK(last < (3.0 * first) + 0.05);
     CHECK(find(context.get(), "e5x3999") != 0);
+}
+
+namespace {
+
+// Loads second.toml, which names late.wav (missing at the load of
+// first.toml, there now) and other.wav, when the allocator gives `allowed`
+// blocks. After a failure, checks that the context did not change: the
+// re-read late.wav keeps no samples, and the next load asks the host again.
+rkau_result load_after_reread(std::size_t allowed) {
+    TestHost host;
+    host.files.add("first.toml", "[events.a]\nsounds = ['late.wav']\n");
+    host.files.add("second.toml",
+                   "[events.b]\nsounds = ['late.wav']\n[events.c]\nsounds = ['other.wav']\n");
+    host.files.add("other.wav", fixture("input_tone_16bit_mono.wav"));
+    rkau_result result = RKAU_OK;
+    {
+        const TestContext context(host);
+        if (!context.ok() || load(context.get(), "first.toml") != RKAU_OK) {
+            return RKAU_ERROR_INVALID_ARGUMENT;
+        }
+        host.files.add("late.wav", fixture("input_tone_16bit_mono.wav"));
+        const std::size_t sounds_before = host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND);
+        host.allocator.fail_after(allowed);
+        result = load(context.get(), "second.toml");
+        host.allocator.fail_after(1000000);
+        if (result != RKAU_OK) {
+            CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
+            CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == sounds_before);
+            const std::size_t loads_before = host.files.loads("late.wav");
+            CHECK(load(context.get(), "second.toml") == RKAU_OK);
+            CHECK(host.files.loads("late.wav") == loads_before + 1);
+            CHECK(rkau_event_play(context.get(), find(context.get(), "b"), nullptr) == RKAU_OK);
+            update(context.get());
+            CHECK(peak(render(context.get(), 480)) > 0.4F);
+        }
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.allocator.errors() == 0);
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("event file load undoes a sound re-read when it runs out of memory later") {
+    for (std::size_t allowed = 0;; ++allowed) {
+        if (load_after_reread(allowed) == RKAU_OK) {
+            break;
+        }
+    }
 }
 
 TEST_CASE("context destroy releases the events, sounds and pools") {
