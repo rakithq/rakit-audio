@@ -1,0 +1,308 @@
+/*
+ * The tiny sample: a window that plays sound events on key presses, through
+ * the SDL3 backend adapter, on the default audio device.
+ *
+ *   1    plays the hum, or stops it with a fade when it plays
+ *   2    plays the beep
+ *   3    plays the chord (an event with two sound paths)
+ *   Esc  quits
+ *
+ * With --auto, the sample presses the keys itself on a timer and quits after
+ * about 5 seconds. It then fails on an error in a file or a failed call, so
+ * that a test can run it (with the dummy audio and video drivers of SDL3).
+ *
+ * The sample reads tiny.toml and the sounds/ folder next to its program file,
+ * through the desktop file interface.
+ */
+#include "rakit_audio.h"
+#include "rakit_audio_desktop.h"
+#include "rakit_audio_sdl3.h"
+
+#include <SDL3/SDL.h>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The time of the fade when key 1 stops the hum. */
+#define HUM_FADE_SECONDS 0.5f
+/* How long a box of the window stays lit after its key. */
+#define FLASH_NS (300ull * SDL_NS_PER_MS)
+
+/* ---- Host side: allocator and diagnostics ---- */
+
+/* A heap allocator that keeps the start of each heap block in front of the
+ * aligned block. */
+static void* host_allocate(void* user_data, size_t size, size_t alignment, rkau_memory_tag tag) {
+    (void)user_data;
+    (void)tag;
+    unsigned char* base = malloc(size + alignment + sizeof(void*));
+    if (base == NULL) {
+        return NULL;
+    }
+    uintptr_t start = (uintptr_t)(base + sizeof(void*));
+    start = (start + alignment - 1u) & ~(uintptr_t)(alignment - 1u);
+    memcpy((unsigned char*)start - sizeof(void*), &base, sizeof(void*));
+    return (void*)start;
+}
+
+static void host_deallocate(void* user_data, void* memory, size_t size, size_t alignment,
+                            rkau_memory_tag tag) {
+    (void)user_data;
+    (void)size;
+    (void)alignment;
+    (void)tag;
+    void* base = NULL;
+    memcpy(&base, (unsigned char*)memory - sizeof(void*), sizeof(void*));
+    free(base);
+}
+
+/* Prints each warning and error in a file, and counts the errors. */
+static void report(void* user_data, const rkau_diagnostic* diagnostic) {
+    if (diagnostic->severity == RKAU_SEVERITY_ERROR) {
+        ++*(int*)user_data;
+    }
+    fprintf(stderr, "%s: %.*s:%u:%u: %.*s\n",
+            diagnostic->severity == RKAU_SEVERITY_ERROR ? "error" : "warning",
+            (int)diagnostic->file_length, diagnostic->file, (unsigned)diagnostic->line,
+            (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
+}
+
+/* ---- The sample ---- */
+
+enum { KEY_HUM, KEY_BEEP, KEY_CHORD, KEY_COUNT };
+
+typedef struct Sample {
+    rkau_context* context;
+    rkau_event_id events[KEY_COUNT];
+    /* The handle of the hum while it can play, else 0. */
+    rkau_instance hum;
+    /* The time of the last press of each key, or 0. */
+    uint64_t pressed_at[KEY_COUNT];
+    /* Failed calls of the C API. */
+    int failures;
+} Sample;
+
+static const char* const event_names[KEY_COUNT] = {"hum", "beep", "chord"};
+
+static void check(Sample* sample, rkau_result result, const char* what) {
+    if (result != RKAU_OK) {
+        fprintf(stderr, "%s failed: result %d\n", what, (int)result);
+        ++sample->failures;
+    }
+}
+
+static void press(Sample* sample, int key) {
+    sample->pressed_at[key] = SDL_GetTicksNS();
+    if (key == KEY_HUM && sample->hum != 0) {
+        /* A stale handle means the hum ended by itself: play it again. */
+        const rkau_result result =
+            rkau_instance_stop(sample->context, sample->hum, HUM_FADE_SECONDS);
+        sample->hum = 0;
+        if (result != RKAU_ERROR_STALE_HANDLE) {
+            check(sample, result, "rkau_instance_stop");
+            printf("stop hum\n");
+            return;
+        }
+    }
+    printf("play %s\n", event_names[key]);
+    rkau_instance* handle = key == KEY_HUM ? &sample->hum : NULL;
+    check(sample, rkau_event_play(sample->context, sample->events[key], handle), "rkau_event_play");
+}
+
+static void draw(SDL_Renderer* renderer, const Sample* sample) {
+    const uint64_t now = SDL_GetTicksNS();
+    SDL_SetRenderDrawColor(renderer, 24, 26, 33, 255);
+    SDL_RenderClear(renderer);
+    for (int key = 0; key < KEY_COUNT; ++key) {
+        const int lit = sample->pressed_at[key] != 0 && now - sample->pressed_at[key] < FLASH_NS;
+        const SDL_FRect box = {20.0f + (float)key * 150.0f, 60.0f, 130.0f, 80.0f};
+        if (lit) {
+            SDL_SetRenderDrawColor(renderer, 240, 180, 60, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 60, 66, 82, 255);
+        }
+        SDL_RenderFillRect(renderer, &box);
+        char label[32];
+        snprintf(label, sizeof(label), "%d %s", key + 1, event_names[key]);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        SDL_RenderDebugText(renderer, box.x + 12.0f, box.y + 36.0f, label);
+    }
+    SDL_RenderDebugText(renderer, 20.0f, 20.0f, "Rakit Audio: press 1, 2 or 3. Esc quits.");
+    SDL_RenderDebugText(renderer, 20.0f, 160.0f,
+                        sample->hum != 0 ? "1 again stops the hum" : "1 plays the hum");
+    SDL_RenderPresent(renderer);
+}
+
+/* A press of the --auto script. */
+typedef struct Step {
+    uint64_t at_ms;
+    int key;
+} Step;
+
+static const Step auto_steps[] = {
+    {300, KEY_BEEP},  {900, KEY_HUM},  {1700, KEY_CHORD},
+    {2500, KEY_BEEP}, {3300, KEY_HUM}, {4300, KEY_CHORD},
+};
+#define AUTO_END_MS 5300u
+
+static int key_of(SDL_Keycode code) {
+    switch (code) {
+    case SDLK_1:
+    case SDLK_KP_1:
+        return KEY_HUM;
+    case SDLK_2:
+    case SDLK_KP_2:
+        return KEY_BEEP;
+    case SDLK_3:
+    case SDLK_KP_3:
+        return KEY_CHORD;
+    default:
+        return -1;
+    }
+}
+
+/* Runs the window until Esc, a close of the window, or the end of the
+ * --auto script. */
+static void run(SDL_Renderer* renderer, Sample* sample, int automatic) {
+    const uint64_t start = SDL_GetTicksNS();
+    uint64_t last = start;
+    size_t next_step = 0;
+    int running = 1;
+    while (running) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT) {
+                running = 0;
+            } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                if (event.key.key == SDLK_ESCAPE) {
+                    running = 0;
+                } else if (key_of(event.key.key) >= 0) {
+                    press(sample, key_of(event.key.key));
+                }
+            }
+        }
+        const uint64_t now = SDL_GetTicksNS();
+        if (automatic) {
+            const uint64_t elapsed_ms = (now - start) / SDL_NS_PER_MS;
+            while (next_step < sizeof(auto_steps) / sizeof(auto_steps[0]) &&
+                   elapsed_ms >= auto_steps[next_step].at_ms) {
+                press(sample, auto_steps[next_step].key);
+                ++next_step;
+            }
+            if (elapsed_ms >= AUTO_END_MS) {
+                running = 0;
+            }
+        }
+        /* The plays and stops reach the audio thread at the update. */
+        check(sample,
+              rkau_context_update(sample->context, (float)(now - last) / (float)SDL_NS_PER_SECOND),
+              "rkau_context_update");
+        last = now;
+        draw(renderer, sample);
+        SDL_Delay(10);
+    }
+}
+
+int main(int argc, char** argv) {
+    int automatic = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--auto") == 0) {
+            automatic = 1;
+        } else {
+            fprintf(stderr, "usage: %s [--auto]\n", argv[0]);
+            return 2;
+        }
+    }
+
+    if (!SDL_Init(SDL_INIT_AUDIO | SDL_INIT_VIDEO)) {
+        fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!SDL_CreateWindowAndRenderer("Rakit Audio: tiny sample", 470, 200, 0, &window, &renderer)) {
+        fprintf(stderr, "SDL_CreateWindowAndRenderer failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+
+    /* The context gets the format of the default device, so that SDL3 needs
+     * no change of format. */
+    uint32_t sample_rate = 0;
+    uint32_t channel_count = 0;
+    if (rkau_sdl3_get_default_format(&sample_rate, &channel_count) != RKAU_OK) {
+        fprintf(stderr, "no default audio device: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    printf("output: %u Hz, %u channels, audio driver %s\n", (unsigned)sample_rate,
+           (unsigned)channel_count, SDL_GetCurrentAudioDriver());
+
+    /* The files are next to the program file. */
+    const char* base = SDL_GetBasePath();
+    rkau_desktop_files* files = NULL;
+    rkau_file_interface file_interface;
+    memset(&file_interface, 0, sizeof(file_interface));
+    if (rkau_desktop_files_create(base, base == NULL ? 0 : strlen(base), &files) != RKAU_OK ||
+        rkau_desktop_files_get_interface(files, &file_interface) != RKAU_OK) {
+        fprintf(stderr, "cannot make the desktop file interface\n");
+        rkau_desktop_files_destroy(files);
+        SDL_Quit();
+        return 1;
+    }
+
+    int file_errors = 0;
+    rkau_context_desc desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    desc.version = RKAU_VERSION;
+    desc.sample_rate = sample_rate;
+    desc.channel_count = channel_count;
+    desc.allocator.allocate = host_allocate;
+    desc.allocator.deallocate = host_deallocate;
+    desc.files = file_interface;
+    desc.diagnostics.user_data = &file_errors;
+    desc.diagnostics.report = report;
+
+    Sample sample;
+    memset(&sample, 0, sizeof(sample));
+    int status = 1;
+    rkau_sdl3_device* device = NULL;
+    if (rkau_context_create(&desc, &sample.context) != RKAU_OK) {
+        fprintf(stderr, "rkau_context_create failed\n");
+        goto done;
+    }
+    if (rkau_event_file_load(sample.context, "tiny.toml", strlen("tiny.toml")) != RKAU_OK) {
+        fprintf(stderr, "cannot load tiny.toml next to the program\n");
+        goto done;
+    }
+    for (int key = 0; key < KEY_COUNT; ++key) {
+        if (rkau_event_find(sample.context, event_names[key], strlen(event_names[key]),
+                            &sample.events[key]) != RKAU_OK) {
+            fprintf(stderr, "tiny.toml has no event %s\n", event_names[key]);
+            goto done;
+        }
+    }
+    const rkau_result opened =
+        rkau_sdl3_device_open(sample.context, sample_rate, channel_count, &device);
+    if (opened != RKAU_OK) {
+        fprintf(stderr, "cannot open the audio device (result %d): %s\n", (int)opened,
+                SDL_GetError());
+        goto done;
+    }
+
+    run(renderer, &sample, automatic);
+    status = sample.failures == 0 && (!automatic || file_errors == 0) ? 0 : 1;
+
+done:
+    /* The device stops its renders before the context goes. */
+    rkau_sdl3_device_close(device);
+    rkau_context_destroy(sample.context);
+    rkau_desktop_files_destroy(files);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return status;
+}

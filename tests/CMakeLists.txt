@@ -122,6 +122,16 @@ target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_deskt
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 
+# The SDL3 backend adapter, with the dummy audio driver of SDL3, so that no
+# audio device is needed. A C program, as the adapter is a host of the C API.
+if(TARGET rakit_audio_sdl3)
+    add_executable(rakit_audio_sdl3_tests sdl3/device_tests.c)
+    target_link_libraries(rakit_audio_sdl3_tests PRIVATE rakit::audio_sdl3 SDL3::SDL3)
+    set_target_properties(rakit_audio_sdl3_tests PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME rakit_audio_sdl3_tests COMMAND rakit_audio_sdl3_tests)
+    set_tests_properties(rakit_audio_sdl3_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # Module seams: the TOML parser, the event reader and the WAV decoder.
 rakit_add_test(rakit_audio_module_tests
     SOURCES

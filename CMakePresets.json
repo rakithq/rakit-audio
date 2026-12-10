@@ -70,7 +70,18 @@
     { "name": "ci-sanitize", "inherits": ["ci", "sanitize"] },
     { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
     { "name": "ci-tsan", "inherits": ["ci", "tsan"] },
-    { "name": "ci-release", "inherits": ["ci", "release"] }
+    { "name": "ci-release", "inherits": ["ci", "release"] },
+    {
+      "name": "samples",
+      "displayName": "Debug with the SDL3 backend adapter and the samples (needs SDL3)",
+      "inherits": "debug",
+      "cacheVariables": { "RAKIT_AUDIO_BUILD_SDL3": "ON", "RAKIT_AUDIO_BUILD_SAMPLES": "ON" }
+    },
+    {
+      "name": "ci-samples",
+      "inherits": ["ci", "release"],
+      "cacheVariables": { "RAKIT_AUDIO_BUILD_SDL3": "ON", "RAKIT_AUDIO_BUILD_SAMPLES": "ON" }
+    }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
@@ -90,7 +101,9 @@
       "configurePreset": "ci-tsan",
       "targets": ["rakit_audio_thread_tests"]
     },
-    { "name": "ci-release", "configurePreset": "ci-release" }
+    { "name": "ci-release", "configurePreset": "ci-release" },
+    { "name": "samples", "configurePreset": "samples" },
+    { "name": "ci-samples", "configurePreset": "ci-samples" }
   ],
   "testPresets": [
     {
@@ -116,7 +129,14 @@
       "inherits": "tsan",
       "configurePreset": "ci-tsan"
     },
-    { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" }
+    { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" },
+    { "name": "samples", "inherits": "base", "configurePreset": "samples" },
+    {
+      "name": "ci-samples",
+      "inherits": "base",
+      "configurePreset": "ci-samples",
+      "filter": { "include": { "name": "^(rakit_audio_sdl3_tests|tiny_auto)$" } }
+    }
   ],
   "workflowPresets": [
     {
@@ -149,6 +169,14 @@
         { "type": "configure", "name": "ci-release" },
         { "type": "build", "name": "ci-release" },
         { "type": "test", "name": "ci-release" }
+      ]
+    },
+    {
+      "name": "ci-samples",
+      "steps": [
+        { "type": "configure", "name": "ci-samples" },
+        { "type": "build", "name": "ci-samples" },
+        { "type": "test", "name": "ci-samples" }
       ]
     }
   ]
