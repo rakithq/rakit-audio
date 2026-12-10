@@ -3,6 +3,7 @@
 #include "core/context.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/output_format.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,8 @@ using rakit::audio::Context;
 using rakit::audio::ContextSettings;
 using rakit::audio::Error;
 using rakit::audio::HostAllocator;
+using rakit::audio::is_supported_channel_count;
+using rakit::audio::is_supported_sample_rate;
 
 // rkau_context is an opaque name for the core Context.
 rkau_context* to_handle(Context* context) noexcept {
@@ -56,11 +59,6 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
 // one to sizeof(rkau_context_desc).
 constexpr std::size_t context_desc_first_size = sizeof(rkau_context_desc);
 
-// The output layouts of a context.
-constexpr std::uint32_t stereo_channels = 2;
-constexpr std::uint32_t surround_5_1_channels = 6;
-constexpr std::uint32_t surround_7_1_channels = 8;
-
 // Copies the fields of a host description that its struct_size covers into a
 // description of the size that this library knows. Fields that the host does
 // not know are zero.
@@ -99,13 +97,8 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
     if ((settings->files.load == nullptr) != (settings->files.release == nullptr)) {
         return std::unexpected(Error::invalid_argument);
     }
-    if (settings->sample_rate < RKAU_MIN_SAMPLE_RATE ||
-        settings->sample_rate > RKAU_MAX_SAMPLE_RATE) {
-        return std::unexpected(Error::invalid_argument);
-    }
-    if (settings->channel_count != stereo_channels &&
-        settings->channel_count != surround_5_1_channels &&
-        settings->channel_count != surround_7_1_channels) {
+    if (!is_supported_sample_rate(settings->sample_rate) ||
+        !is_supported_channel_count(settings->channel_count)) {
         return std::unexpected(Error::invalid_argument);
     }
     return Context::create(HostAllocator(settings->allocator),

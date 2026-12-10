@@ -5,9 +5,7 @@
 
 #include <cstddef>
 #include <expected>
-#include <limits>
 #include <new> // IWYU pragma: keep (placement new in create())
-#include <type_traits>
 #include <utility>
 
 namespace rakit::audio {
@@ -17,9 +15,6 @@ namespace rakit::audio {
 class HostAllocator {
   public:
     explicit HostAllocator(const rkau_allocator& allocator) noexcept : allocator_(allocator) {}
-
-    // The callbacks of the host, for third-party code that needs them.
-    [[nodiscard]] const rkau_allocator& callbacks() const noexcept { return allocator_; }
 
     // Makes a T in memory from this allocator. Gives Error::out_of_memory when
     // the host has no memory.
@@ -39,30 +34,6 @@ class HostAllocator {
         const HostAllocator self = *this;
         object->~T();
         self.deallocate(object, sizeof(T), alignof(T), tag);
-    }
-
-    // Gets memory for `count` objects of T, with no objects made in it. T must
-    // be trivial, so that the memory can be used as an array of T at once.
-    // Gives Error::out_of_memory when the host has no memory.
-    template <class T>
-    [[nodiscard]] std::expected<T*, Error> allocate_array(std::size_t count,
-                                                          rkau_memory_tag tag) const noexcept {
-        static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
-        // A count that does not fit in size_t bytes cannot exist in memory.
-        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
-            return std::unexpected(Error::out_of_memory);
-        }
-        void* memory = allocate(count * sizeof(T), alignof(T), tag);
-        if (memory == nullptr) {
-            return std::unexpected(Error::out_of_memory);
-        }
-        return static_cast<T*>(memory);
-    }
-
-    // Releases memory from allocate_array() with the same count and tag.
-    template <class T>
-    void deallocate_array(T* memory, std::size_t count, rkau_memory_tag tag) const noexcept {
-        deallocate(memory, count * sizeof(T), alignof(T), tag);
     }
 
   private:

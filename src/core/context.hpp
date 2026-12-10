@@ -30,10 +30,8 @@ class Context {
     Context(const HostAllocator& allocator, const ContextSettings& settings) noexcept
         : allocator_(allocator), settings_(settings) {}
 
-    [[nodiscard]] std::uint32_t channel_count() const noexcept { return settings_.channel_count; }
-
     // Fills `out_frames` with the next `frame_count` frames of the output:
-    // channel_count() interleaved samples for each frame. It never allocates
+    // interleaved samples, one for each output channel, for each frame. It never allocates
     // and never waits, because the audio thread calls it.
     void render(float* out_frames, std::uint32_t frame_count) const noexcept;
 

@@ -34,6 +34,7 @@ rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 add_library(rakit_audio_desktop
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
+target_include_directories(rakit_audio_desktop PRIVATE src)
 rakit_configure_library(rakit_audio_desktop PREFIX RKAU_DESKTOP VERSION ${PROJECT_VERSION})
 target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
 

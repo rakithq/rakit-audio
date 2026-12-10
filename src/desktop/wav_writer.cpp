@@ -1,5 +1,6 @@
 #include "rakit_audio_desktop.h"
 
+#include "core/output_format.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -35,9 +36,6 @@ constexpr std::uint32_t riff_size_base = header_size - 8;
 // The largest data chunk, so that the RIFF size still fits in 32 bits.
 constexpr std::uint64_t max_data_bytes = std::numeric_limits<std::uint32_t>::max() - riff_size_base;
 
-constexpr std::uint32_t stereo_channels = 2;
-constexpr std::uint32_t surround_5_1_channels = 6;
-constexpr std::uint32_t surround_7_1_channels = 8;
 constexpr std::uint32_t bytes_per_sample = 4;
 
 // The speaker positions of the channel order of rkau_context_desc, as a
@@ -155,9 +153,9 @@ std::FILE* open_for_write(const NativePath& name) noexcept {
 
 std::uint32_t channel_mask(std::uint32_t channel_count) noexcept {
     switch (channel_count) {
-    case surround_5_1_channels:
+    case rakit::audio::surround_5_1_channels:
         return mask_5_1;
-    case surround_7_1_channels:
+    case rakit::audio::surround_7_1_channels:
         return mask_7_1;
     default:
         return mask_stereo;
@@ -289,9 +287,8 @@ extern "C" rkau_result rkau_desktop_wav_writer_create(const char* path, std::siz
     if (path == nullptr) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    if (sample_rate < RKAU_MIN_SAMPLE_RATE || sample_rate > RKAU_MAX_SAMPLE_RATE ||
-        (channel_count != stereo_channels && channel_count != surround_5_1_channels &&
-         channel_count != surround_7_1_channels)) {
+    if (!rakit::audio::is_supported_sample_rate(sample_rate) ||
+        !rakit::audio::is_supported_channel_count(channel_count)) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     const NativePath name(std::string_view(path, path_length));
