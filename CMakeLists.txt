@@ -20,9 +20,13 @@ include(RakitBuild)
 option(RAKIT_AUDIO_BUILD_TESTS "Build the tests of Rakit Audio" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for development only)" OFF)
 
+# The public library: the stable C API over the core.
 add_library(rakit_audio
-    src/version.cpp)
+    src/capi/context.cpp
+    src/core/context.cpp
+    src/capi/version.cpp)
 add_library(rakit::audio ALIAS rakit_audio)
+target_include_directories(rakit_audio PRIVATE src)
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 
 if(RAKIT_AUDIO_BUILD_TESTS)
