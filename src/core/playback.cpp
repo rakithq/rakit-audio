@@ -107,16 +107,13 @@ void Playback::update() noexcept {
             }
             instance.start_sent = true;
         }
-        if (instance.stop_requested) {
-            if (!commands_->push(Command{
-                    .type = CommandType::stop,
-                    .voice = instance.voice,
-                    .sound = nullptr,
-                    .fade_frames = instance.fade_frames,
-                })) {
-                break;
-            }
-            instance.stop_requested = false;
+        if (instance.stop_requested && !commands_->push(Command{
+                                           .type = CommandType::stop,
+                                           .voice = instance.voice,
+                                           .sound = nullptr,
+                                           .fade_frames = instance.fade_frames,
+                                       })) {
+            break;
         }
         first_pending_ = instance.next_pending;
         instance.in_pending = false;
