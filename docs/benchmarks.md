@@ -19,11 +19,50 @@ TEXT.
 | Benchmark | What it measures | Target |
 | --- | --- | --- |
 | `get_version` | 10,000,000 calls of `rkau_get_version` | none |
-| `render_64_voices` | 20 render blocks of 512 stereo frames at 48 kHz, with 64 voices of a 16-bit mono WAV file | no allocation |
+| `render_64_voices` | 20 render blocks of 512 stereo frames at 48 kHz, with 64 voices of a 16-bit mono WAV file at 48 kHz | no allocation |
+| `render_64_voices_pitched` | the same with a 44.1 kHz file and a random pitch from -3 to +3 semitones, so that each frame goes through the resampler | no allocation |
 
 The milestone target (128 voices of Vorbis files with 3D panning and a
 filter, in less than 0.5 ms for each block of 512 frames) needs the later
 tickets. `render_64_voices` is the first step to it.
+
+## Resampler choice
+
+Pitch changes and sound files with another rate than the output go through
+one resampler (spec, Output). `rakit_audio_resampler_choice` compared three
+ways to read a sound between its frames, on the reference machine (Intel
+Core Ultra 5 225U laptop, GCC release build, 2026-12-11):
+
+```sh
+cmake --build build/release --target rakit_audio_resampler_choice
+build/release/benchmarks/rakit_audio_resampler_choice
+```
+
+| Resampler | ns for each voice frame | 1 kHz | 5 kHz | 10 kHz |
+| --- | --- | --- | --- | --- |
+| linear | 4.5 | 54.6 dB | 26.8 dB | 15.0 dB |
+| 4-point Hermite | 8.2 | 89.4 dB | 45.0 dB | 24.1 dB |
+| 8-tap windowed sinc (Lanczos, a = 4, table of 1024 steps) | 12.1 | 53.7 dB | 57.0 dB | 57.9 dB |
+
+The time is the median for one voice and one output frame (64 voices, 512
+frames, a pitch of +3 semitones). The dB values are the signal to error
+ratio of a sine tone in a 44.1 kHz file, played at 48 kHz, against the
+exact sine.
+
+The library uses 4-point Hermite interpolation:
+
+- It costs about twice the linear time, and it is 35 dB better at 1 kHz
+  and 18 dB better at 5 kHz, where most of the energy of game sounds is.
+- The sinc is better above about 5 kHz, but it costs 1.5 times more, it is
+  worse at 1 kHz (the ripple of a short window), and its weight table
+  (32 KiB) would need memory for each context, because the core has no
+  global state.
+
+With Hermite, `render_64_voices` (no resampling: the frames are read
+directly) takes the same time as with the linear resampler before
+(2.2 ms for 20 blocks on the reference machine), and
+`render_64_voices_pitched` takes 4.5 ms for 20 blocks (0.22 ms for each
+block of 512 frames with 64 voices).
 
 ## Compare with the base in CI
 

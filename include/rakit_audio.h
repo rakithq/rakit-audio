@@ -134,7 +134,10 @@ enum {
      * and commands. Their sizes come from rkau_context_desc.
      */
     RKAU_MEMORY_TAG_POOL = 1,
-    /** @brief The events of loaded event files, with their names and paths. */
+    /**
+     * @brief The events of loaded event files, with their names, settings,
+     * variants and paths.
+     */
     RKAU_MEMORY_TAG_EVENT = 2,
     /** @brief The decoded samples of sound files. */
     RKAU_MEMORY_TAG_SOUND = 3,
@@ -473,12 +476,17 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * frame of the game, on the game thread.
  *
  * It sends the plays and stops since the last update to the audio thread,
- * and ends the event instances whose sound stopped. It allocates no memory.
+ * ends the event instances whose sound stopped, and gives an
+ * RKAU_NOTIFICATION_ENDED notification for each instance that ended since
+ * the last update. These notifications come from the states of the
+ * instances, not from a queue, so none is ever lost. It allocates no memory.
  *
  * @param context The context.
  * @param delta_seconds The game time since the last update, 0 or more. The
- * host controls the time, so that it can pause the game logic.
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ * host controls the time, so that it can pause the game logic. Fades in
+ * game time give the volume that "stop_quietest" and the priority compare.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
+ * notification callback calls it).
  */
 RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seconds);
 
@@ -490,13 +498,36 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * @brief Loads an event file (TOML) and the sound files of its events
  * through the file interface of the context.
  *
- * Each event is a table [events.NAME] with `sounds`, a list of paths
- * relative to the folder of the event file, and an optional `bus`. A sound
- * file is a WAV file with 16-bit or 24-bit PCM or 32-bit float samples, 1
- * or 2 channels, and 1000 to 384000 frames per second. The diagnostics
- * callback gets each warning and error. A missing or broken sound file, or
- * an event with no sound path, is a warning: the event loads and plays no
- * sound. On failure, the context does not change.
+ * Each event is a table [events.NAME] with these keys, all optional:
+ *
+ * - `sounds`: a list of paths relative to the folder of the event file, the
+ *   variants of the event.
+ * - `pick`: how each new instance picks its variant: "random" (the
+ *   default), "random_no_repeat" (never the last variant again) or
+ *   "sequence" (file order, then again from the first).
+ * - `volume_db`: a number, or a list [min, max] for a random value for each
+ *   new instance, from -96 to 24. The default is 0.
+ * - `pitch_semitones`: a number, or a list [min, max] for a random value
+ *   for each new instance, from -24 to 24. The default is 0.
+ * - `fade_in`, `fade_out`: seconds, 0 or more. `fade_out` applies to a
+ *   stop with RKAU_FADE_EVENT and to a stop by the instance limit.
+ * - `loop`: true plays the picked variant again with no gap until a stop.
+ * - `priority`: 0 to 255, the default is 128. When all voices play, a new
+ *   instance takes the voice of an instance with a lower priority.
+ * - `max_instances`: the most playing instances of the event, 0 (the
+ *   default) for no limit. Instances that fade out after a stop do not
+ *   count.
+ * - `at_limit`: what a play at the limit does: "skip" (the default: the
+ *   play gives RKAU_ERROR_INSTANCE_LIMIT), "stop_oldest" or
+ *   "stop_quietest" (that instance fades out with `fade_out`).
+ * - `bus`: only "master" in this version.
+ *
+ * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
+ * samples, 1 or 2 channels, and 1000 to 384000 frames per second. The
+ * diagnostics callback gets each warning and error. A missing or broken
+ * sound file is a warning: the event loads without that variant. An event
+ * with no usable variant loads and plays no sound. A known key with a wrong
+ * type or value is an error. On failure, the context does not change.
  *
  * @param context The context.
  * @param path The path of the event file (UTF-8, `path_length` bytes, with
@@ -527,12 +558,22 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * @brief Plays a new instance of a sound event. The sound starts at the
  * next rkau_context_update.
  *
+ * The play picks a variant and draws the random volume and pitch, in this
+ * order, from the random values of the context (rkau_context_desc,
+ * `random_seed`). At the instance limit of the event, it skips or stops an
+ * instance as `at_limit` says. When no voice is free, the new instance
+ * takes the voice of the playing instance with the lowest priority below
+ * its own, the quietest of those, then the oldest. That instance ends at
+ * once, with no fade. A play that fails changes nothing and draws no random
+ * value.
+ *
  * @param context The context.
  * @param event An id from rkau_event_find.
  * @param out_instance Gets the handle of the new instance, or 0 on failure.
  * Can be null when the host does not need the handle (fire and forget).
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_POOL_FULL
- * (no free instance or voice).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT, RKAU_ERROR_POOL_FULL (no
+ * free instance, or no free voice and no voice of a lower priority) or
+ * RKAU_ERROR_INSTANCE_LIMIT.
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);
@@ -554,8 +595,9 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play.
- * @param fade_seconds The time of the fade, 0 or more. The volume goes down
- * in a straight line to 0. 0 stops the instance at once.
+ * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
+ * the `fade_out` of the event. The volume goes down in a straight line to
+ * 0. 0 stops the instance at once.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
  * RKAU_ERROR_STALE_HANDLE.
  */

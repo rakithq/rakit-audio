@@ -59,6 +59,17 @@ void Mixer::apply(const Command& command) noexcept {
 }
 
 void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept {
+    // One loop for each channel count, so that the compiler knows the
+    // layout of the frames.
+    if (slot.voice.sound->channel_count() == 2) {
+        mix_channels<2>(slot, block, frame_count);
+    } else {
+        mix_channels<1>(slot, block, frame_count);
+    }
+}
+
+template <std::uint32_t Channels>
+void Mixer::mix_channels(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept {
     Voice& voice = slot.voice;
     const codec::DecodedSound& sound = *voice.sound;
     const SoundFrames frames{
@@ -79,7 +90,7 @@ void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const 
                                                static_cast<float>(voice.ramp_left) /
                                                static_cast<float>(voice.ramp_frames));
         }
-        const StereoFrame value = resample(frames, voice.position, voice.loop);
+        const StereoFrame value = resample_channels<Channels>(frames, voice.position, voice.loop);
         const float gain = voice.gain * voice.envelope;
         // Mono and stereo sounds go to front left and front right, the first
         // two channels of each output layout.
