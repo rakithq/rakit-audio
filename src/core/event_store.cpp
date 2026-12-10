@@ -1,4 +1,4 @@
-#include "core/event_bank.hpp"
+#include "core/event_store.hpp"
 
 #include "codec/wav.hpp"
 #include "core/array.hpp"
@@ -35,16 +35,16 @@ class HostFile {
     HostFile(HostFile&&) = delete;
     HostFile& operator=(HostFile&&) = delete;
 
-    // Gives false when the host cannot give the file.
-    bool load(std::string_view path) noexcept {
+    // Gives Error::file_read when the host cannot give the file.
+    std::expected<void, Error> load(std::string_view path) noexcept {
         const void* data = nullptr;
         std::size_t size = 0;
         if (files_->load(files_->user_data, path.data(), path.size(), &data, &size) != RKAU_OK) {
-            return false;
+            return std::unexpected(Error::file_read);
         }
         data_ = data;
         size_ = size;
-        return true;
+        return {};
     }
 
     [[nodiscard]] std::string_view bytes() const noexcept {
@@ -66,11 +66,11 @@ std::size_t folder_length(std::string_view path) noexcept {
 
 } // namespace
 
-EventBank::EventBank(const HostAllocator& allocator) noexcept
+EventStore::EventStore(const HostAllocator& allocator) noexcept
     : allocator_(allocator), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
       events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT) {}
 
-EventBank::~EventBank() {
+EventStore::~EventStore() {
     for (Sound* sound : sounds_.span()) {
         release_text(sound->path);
         allocator_.destroy(sound, RKAU_MEMORY_TAG_SOUND);
@@ -83,8 +83,8 @@ EventBank::~EventBank() {
     }
 }
 
-std::expected<void, Error> EventBank::load(std::string_view path, const rkau_file_interface& files,
-                                           const DiagnosticSink& sink) noexcept {
+std::expected<void, Error> EventStore::load(std::string_view path, const rkau_file_interface& files,
+                                            const DiagnosticSink& sink) noexcept {
     if (files.load == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
@@ -135,10 +135,9 @@ std::expected<void, Error> EventBank::load(std::string_view path, const rkau_fil
     return add_events(path, definitions.span(), files, sink);
 }
 
-std::expected<void, Error> EventBank::add_events(std::string_view path,
-                                                 std::span<const data::EventDefinition> definitions,
-                                                 const rkau_file_interface& files,
-                                                 const DiagnosticSink& sink) noexcept {
+std::expected<void, Error>
+EventStore::add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
+                       const rkau_file_interface& files, const DiagnosticSink& sink) noexcept {
     // Room for all new items first, so that the adds at the end cannot fail.
     if (const std::expected<void, Error> reserved = events_.reserve_more(definitions.size());
         !reserved) {
@@ -199,9 +198,9 @@ std::expected<void, Error> EventBank::add_events(std::string_view path,
 }
 
 std::expected<const Sound*, Error>
-EventBank::find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
-                              const rkau_file_interface& files,
-                              const DiagnosticSink& sink) noexcept {
+EventStore::find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
+                               const rkau_file_interface& files,
+                               const DiagnosticSink& sink) noexcept {
     // The sound path is relative to the folder of the event file.
     const std::string_view folder = event_file.substr(0, folder_length(event_file));
     const std::size_t size = folder.size() + definition.sound.size();
@@ -269,7 +268,7 @@ EventBank::find_or_load_sound(std::string_view event_file, const data::EventDefi
     return *sound;
 }
 
-std::expected<std::uint32_t, Error> EventBank::find(std::string_view name) const noexcept {
+std::expected<std::uint32_t, Error> EventStore::find(std::string_view name) const noexcept {
     for (std::size_t index = 0; index < events_.size(); ++index) {
         if (events_[index].name.view() == name) {
             return static_cast<std::uint32_t>(index + 1);
@@ -278,14 +277,14 @@ std::expected<std::uint32_t, Error> EventBank::find(std::string_view name) const
     return std::unexpected(Error::not_found);
 }
 
-const Event* EventBank::event(std::uint32_t event_id) const noexcept {
+std::expected<const Event*, Error> EventStore::event(std::uint32_t event_id) const noexcept {
     if (event_id == 0 || event_id > events_.size()) {
-        return nullptr;
+        return std::unexpected(Error::invalid_argument);
     }
     return &events_[event_id - 1];
 }
 
-std::expected<OwnedText, Error> EventBank::copy_text(std::string_view text) const noexcept {
+std::expected<OwnedText, Error> EventStore::copy_text(std::string_view text) const noexcept {
     if (text.empty()) {
         return OwnedText{};
     }
@@ -298,7 +297,7 @@ std::expected<OwnedText, Error> EventBank::copy_text(std::string_view text) cons
     return OwnedText{.data = *memory, .size = text.size()};
 }
 
-void EventBank::release_text(OwnedText& text) const noexcept {
+void EventStore::release_text(OwnedText& text) const noexcept {
     if (text.data != nullptr) {
         allocator_.deallocate_array(text.data, text.size, RKAU_MEMORY_TAG_EVENT);
         text = OwnedText{};

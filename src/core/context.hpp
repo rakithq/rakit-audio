@@ -3,10 +3,10 @@
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
-#include "core/event_bank.hpp"
+#include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
+#include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
-#include "core/playback.hpp"
 #include "rakit_audio.h"
 
 #include <cstdint>
@@ -62,7 +62,7 @@ class Context {
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
-    void update() noexcept { playback_.update(); }
+    void update() noexcept { instances_.update(); }
 
     // Fills `out_frames` with the next `frame_count` frames of the output:
     // interleaved samples, one for each output channel, for each frame. It
@@ -77,8 +77,8 @@ class Context {
     ContextPools pools_;
     CommandQueue commands_;
     Mixer mixer_;
-    Playback playback_;
-    EventBank events_;
+    InstancePool instances_;
+    EventStore events_;
     // The path of the file that the diagnostics are about, during a load.
     std::string_view diagnostics_file_;
     bool loading_ = false;

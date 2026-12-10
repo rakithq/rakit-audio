@@ -23,12 +23,12 @@ option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for deve
 # The core: all behavior, in C++, with the data module and the decoders.
 # Internal; tests at module seams use it.
 add_library(rakit_audio_core OBJECT
+    src/codec/wav.cpp
     src/core/context.cpp
     src/core/decimal.cpp
-    src/core/event_bank.cpp
+    src/core/event_store.cpp
+    src/core/instance_pool.cpp
     src/core/mixer.cpp
-    src/core/playback.cpp
-    src/codec/wav.cpp
     src/data/event_reader.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)

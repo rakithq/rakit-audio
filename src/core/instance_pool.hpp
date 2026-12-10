@@ -34,14 +34,14 @@ struct Instance {
 // The event instances and the voices that they use, on the game thread. Play
 // and stop change only this state; update() sends the changes to the mixer
 // through the command queue.
-class Playback {
+class InstancePool {
   public:
     // The value of an index that names nothing.
     static constexpr std::uint32_t no_index = 0xFFFFFFFFU;
 
     // `free_voices` is work memory with one entry for each voice.
-    Playback(std::span<Instance> instances, std::span<VoiceSlot> voices,
-             std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept;
+    InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
+                 std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept;
 
     // Starts a new instance of a sound at the next update, and gives its
     // handle. `sound` can be null: the instance then ends at the next update.
@@ -61,7 +61,9 @@ class Playback {
     void update() noexcept;
 
   private:
-    [[nodiscard]] Instance* find(std::uint64_t handle, Error* out_error) noexcept;
+    // The instance of `handle`: Error::invalid_argument for a handle that
+    // was never given, Error::stale_handle for an instance that ended.
+    [[nodiscard]] std::expected<Instance*, Error> find(std::uint64_t handle) noexcept;
     void add_pending(std::uint32_t index) noexcept;
     void free_instance(std::uint32_t index) noexcept;
     void free_voice(std::uint32_t voice) noexcept;

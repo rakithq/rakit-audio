@@ -1,4 +1,4 @@
-#include "core/playback.hpp"
+#include "core/instance_pool.hpp"
 
 #include "codec/wav.hpp"
 #include "core/command_queue.hpp"
@@ -19,8 +19,8 @@ constexpr std::uint64_t index_mask = 0xFFFFFFFFU;
 
 } // namespace
 
-Playback::Playback(std::span<Instance> instances, std::span<VoiceSlot> voices,
-                   std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept
+InstancePool::InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
+                           std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept
     : instances_(instances), voices_(voices), free_voices_(free_voices), commands_(&commands) {
     // Free lists that give the lowest index first.
     for (std::size_t index = instances_.size(); index-- > 0;) {
@@ -32,7 +32,7 @@ Playback::Playback(std::span<Instance> instances, std::span<VoiceSlot> voices,
     }
 }
 
-std::expected<std::uint64_t, Error> Playback::play(const codec::DecodedSound* sound) noexcept {
+std::expected<std::uint64_t, Error> InstancePool::play(const codec::DecodedSound* sound) noexcept {
     if (first_free_ == no_index || (sound != nullptr && free_voice_count_ == 0)) {
         return std::unexpected(Error::pool_full);
     }
@@ -56,20 +56,19 @@ std::expected<std::uint64_t, Error> Playback::play(const codec::DecodedSound* so
     return (std::uint64_t{instance.generation} << generation_shift) | index;
 }
 
-std::expected<void, Error> Playback::stop(std::uint64_t handle,
-                                          std::uint32_t fade_frames) noexcept {
-    Error error = Error::invalid_argument;
-    Instance* instance = find(handle, &error);
-    if (instance == nullptr) {
-        return std::unexpected(error);
+std::expected<void, Error> InstancePool::stop(std::uint64_t handle,
+                                              std::uint32_t fade_frames) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
     }
-    instance->stop_requested = true;
-    instance->fade_frames = fade_frames;
-    add_pending(static_cast<std::uint32_t>(instance - instances_.data()));
+    (*instance)->stop_requested = true;
+    (*instance)->fade_frames = fade_frames;
+    add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
     return {};
 }
 
-void Playback::update() noexcept {
+void InstancePool::update() noexcept {
     // Instances whose voice finished end now, also when a stop waits. A
     // command that is still in the queue for the voice comes before each
     // later start on it, so the mixer ignores it.
@@ -123,22 +122,20 @@ void Playback::update() noexcept {
     }
 }
 
-Instance* Playback::find(std::uint64_t handle, Error* out_error) noexcept {
+std::expected<Instance*, Error> InstancePool::find(std::uint64_t handle) noexcept {
     const std::uint64_t index = handle & index_mask;
     const auto generation = static_cast<std::uint32_t>(handle >> generation_shift);
     if (generation == 0 || index >= instances_.size()) {
-        *out_error = Error::invalid_argument;
-        return nullptr;
+        return std::unexpected(Error::invalid_argument);
     }
     Instance& instance = instances_[index];
     if (!instance.in_use || instance.generation != generation) {
-        *out_error = Error::stale_handle;
-        return nullptr;
+        return std::unexpected(Error::stale_handle);
     }
     return &instance;
 }
 
-void Playback::add_pending(std::uint32_t index) noexcept {
+void InstancePool::add_pending(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     if (instance.in_pending) {
         return;
@@ -153,7 +150,7 @@ void Playback::add_pending(std::uint32_t index) noexcept {
     last_pending_ = index;
 }
 
-void Playback::free_instance(std::uint32_t index) noexcept {
+void InstancePool::free_instance(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     if (instance.voice != no_index) {
         free_voice(instance.voice);
@@ -170,7 +167,7 @@ void Playback::free_instance(std::uint32_t index) noexcept {
     first_free_ = index;
 }
 
-void Playback::free_voice(std::uint32_t voice) noexcept {
+void InstancePool::free_voice(std::uint32_t voice) noexcept {
     free_voices_[free_voice_count_++] = voice;
 }
 

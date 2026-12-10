@@ -3,10 +3,10 @@
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
-#include "core/event_bank.hpp"
+#include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
+#include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
-#include "core/playback.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -123,7 +123,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
       mixer_(pools.voices, commands_, settings.sample_rate, settings.channel_count),
-      playback_(pools.instances, pools.voices, pools.free_voices, commands_), events_(allocator) {}
+      instances_(pools.instances, pools.voices, pools.free_voices, commands_), events_(allocator) {}
 
 Context::~Context() {
     PoolMaker::release(allocator_, pools_);
@@ -145,11 +145,12 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
 }
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
-    const Event* found = events_.event(event);
-    if (found == nullptr) {
-        return std::unexpected(Error::invalid_argument);
+    const std::expected<const Event*, Error> found = events_.event(event);
+    if (!found) {
+        return std::unexpected(found.error());
     }
-    return playback_.play(found->sound == nullptr ? nullptr : &found->sound->decoded);
+    const Sound* sound = (*found)->sound;
+    return instances_.play(sound == nullptr ? nullptr : &sound->decoded);
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
@@ -160,7 +161,7 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     // Frames rounded to the nearest one, at most the largest count.
     constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
     const double frames = std::round(static_cast<double>(fade_seconds) * settings_.sample_rate);
-    return playback_.stop(instance, static_cast<std::uint32_t>(std::min(frames, max_frames)));
+    return instances_.stop(instance, static_cast<std::uint32_t>(std::min(frames, max_frames)));
 }
 
 void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {

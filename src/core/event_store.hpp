@@ -40,14 +40,14 @@ struct Event {
 
 // The loaded event files: their events and the sounds that the events use.
 // Only the game thread uses it.
-class EventBank {
+class EventStore {
   public:
-    explicit EventBank(const HostAllocator& allocator) noexcept;
-    ~EventBank();
-    EventBank(const EventBank&) = delete;
-    EventBank& operator=(const EventBank&) = delete;
-    EventBank(EventBank&&) = delete;
-    EventBank& operator=(EventBank&&) = delete;
+    explicit EventStore(const HostAllocator& allocator) noexcept;
+    ~EventStore();
+    EventStore(const EventStore&) = delete;
+    EventStore& operator=(const EventStore&) = delete;
+    EventStore(EventStore&&) = delete;
+    EventStore& operator=(EventStore&&) = delete;
 
     // Loads the event file at `path` and the sound files of its events
     // through `files`. It gives each warning and error about the file to
@@ -63,8 +63,9 @@ class EventBank {
     // an id.
     [[nodiscard]] std::expected<std::uint32_t, Error> find(std::string_view name) const noexcept;
 
-    // The event with `event_id`, or null for an id that find() never gave.
-    [[nodiscard]] const Event* event(std::uint32_t event_id) const noexcept;
+    // The event with `event_id`, or Error::invalid_argument for an id that
+    // find() never gave.
+    [[nodiscard]] std::expected<const Event*, Error> event(std::uint32_t event_id) const noexcept;
 
   private:
     [[nodiscard]] std::expected<OwnedText, Error> copy_text(std::string_view text) const noexcept;
