@@ -9,8 +9,8 @@
  *
  * With --auto, the sample presses the keys itself on a timer and quits after
  * about 5 seconds. It then fails on an error in a file, a file that it cannot
- * read (also a sound file) or a failed call, so that a test can run it (with
- * the dummy audio and video drivers of SDL3).
+ * read, a warning about a sound file (missing or broken) or a failed call, so
+ * that a test can run it (with the dummy audio and video drivers of SDL3).
  *
  * The sample reads tiny.toml and the sounds/ folder next to its program file,
  * through the desktop file interface.
@@ -59,9 +59,23 @@ static void host_deallocate(void* user_data, void* memory, size_t size, size_t a
     free(base);
 }
 
-/* Prints each warning and error in a file, and counts the errors. */
+/* True when `text` (`length` bytes) contains the zero-ended `part`. */
+static int contains(const char* text, size_t length, const char* part) {
+    const size_t part_length = strlen(part);
+    for (size_t i = 0; i + part_length <= length; ++i) {
+        if (memcmp(text + i, part, part_length) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Prints each warning and error in a file. Counts the errors, and the
+ * warnings about a sound file: the library plays a missing or broken sound
+ * file as silence, with a warning. */
 static void report(void* user_data, const rkau_diagnostic* diagnostic) {
-    if (diagnostic->severity == RKAU_SEVERITY_ERROR) {
+    if (diagnostic->severity == RKAU_SEVERITY_ERROR ||
+        contains(diagnostic->message, diagnostic->message_length, "sound file")) {
         ++*(int*)user_data;
     }
     fprintf(stderr, "%s: %.*s:%u:%u: %.*s\n",
@@ -285,7 +299,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    int file_errors = 0;
+    int file_problems = 0;
     rkau_context_desc desc;
     memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
@@ -297,7 +311,7 @@ int main(int argc, char** argv) {
     desc.files.user_data = &counted;
     desc.files.load = counted_load;
     desc.files.release = counted_release;
-    desc.diagnostics.user_data = &file_errors;
+    desc.diagnostics.user_data = &file_problems;
     desc.diagnostics.report = report;
 
     Sample sample;
@@ -328,9 +342,10 @@ int main(int argc, char** argv) {
     }
 
     run(renderer, &sample, automatic);
-    status = sample.failures == 0 && (!automatic || (file_errors == 0 && counted.failed_loads == 0))
-                 ? 0
-                 : 1;
+    status =
+        sample.failures == 0 && (!automatic || (file_problems == 0 && counted.failed_loads == 0))
+            ? 0
+            : 1;
 
 done:
     /* The device stops its renders before the context goes. */

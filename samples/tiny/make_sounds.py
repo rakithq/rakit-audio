@@ -35,7 +35,7 @@ def envelope(frame, frames, attack, release):
 
 def tones(seconds, peak, frequencies, attack, release, decay=0.0):
     """Sine tones added together and scaled to `peak`, with an envelope. A
-    decay above 0 makes the sound fall off like a struck bell."""
+    decay above 0 makes the sound become quieter with time, as a bell does."""
     frames = int(seconds * SAMPLE_RATE)
     samples = []
     for i in range(frames):
@@ -49,8 +49,8 @@ def tones(seconds, peak, frequencies, attack, release, decay=0.0):
 
 PEAK = 10.0 ** (-15.0 / 20.0)  # -15 dBFS
 
-# Key 1: a low hum of 4 s. It stands in for a loop until event files can
-# mark one; a second press of the key stops it with a fade.
+# Key 1: a low hum of 4 s. It is a replacement for a loop until event files
+# can mark one; a second press of the key stops it with a fade.
 write_wav("hum", tones(4.0, PEAK * 0.7, [110.0, 164.81, 220.0], 0.2, 0.3))
 # Key 2: a short high beep.
 write_wav("beep", tones(0.15, PEAK, [880.0], 0.005, 0.03))
