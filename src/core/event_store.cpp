@@ -195,7 +195,7 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
         added.push_back_within_capacity(Event{.name = *name, .sound = sound});
     }
     if (!result) {
-        undo_sounds(added.span(), sounds_before);
+        undo_load(added.span(), sounds_before);
         if (file) {
             release_text(*file);
         }
@@ -210,7 +210,7 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
     return {};
 }
 
-void EventStore::undo_sounds(std::span<Event> added, std::size_t sounds_before) noexcept {
+void EventStore::undo_load(std::span<Event> added, std::size_t sounds_before) noexcept {
     // Out of memory: remove all that this load added.
     for (Event& event : added) {
         release_text(event.name);
@@ -224,9 +224,10 @@ void EventStore::undo_sounds(std::span<Event> added, std::size_t sounds_before) 
     // with no samples, so that the next load asks the host again.
     for (Sound* sound : sounds_.span()) {
         if (sound->load_number == load_count_) {
-            sound->decoded = codec::DecodedSound();
-            sound->problem = SoundProblem::unreadable;
-            sound->load_number = 0;
+            Sound failed;
+            failed.path = sound->path;
+            failed.problem = SoundProblem::unreadable;
+            *sound = std::move(failed);
         }
     }
     sound_paths_.keep_first(sounds_before);

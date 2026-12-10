@@ -94,7 +94,7 @@ class EventStore {
                                                          const rkau_file_interface& files) noexcept;
     // Removes the events and sounds that a failed load added, and undoes its
     // reads of older sounds.
-    void undo_sounds(std::span<Event> added, std::size_t sounds_before) noexcept;
+    void undo_load(std::span<Event> added, std::size_t sounds_before) noexcept;
     [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view path,
                                                          Sound&& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
