@@ -76,6 +76,16 @@ add_library(rakit_audio_test_host STATIC support/test_host.cpp)
 target_include_directories(rakit_audio_test_host PUBLIC support)
 target_link_libraries(rakit_audio_test_host PUBLIC rakit::audio)
 
+# The golden WAV compare: test support of this library only, with its own
+# tests.
+add_library(rakit_audio_golden_wav STATIC support/golden_wav.cpp)
+target_include_directories(rakit_audio_golden_wav PUBLIC support)
+rakit_add_test(rakit_audio_support_tests
+    SOURCES support_tests/golden_wav_tests.cpp
+    LIBRARIES rakit_audio_golden_wav)
+target_compile_definitions(rakit_audio_support_tests PRIVATE
+    RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_audio_capi_tests
     SOURCES
