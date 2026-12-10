@@ -4,6 +4,7 @@
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
@@ -125,8 +126,8 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
       mixer_(pools.voices, commands_, settings.channel_count),
-      instances_(pools.instances, pools.voices, pools.free_voices, commands_), events_(allocator),
-      random_(settings.random_seed) {}
+      instances_(pools.instances, pools.voices, pools.free_voices, commands_, settings.sample_rate),
+      events_(allocator), random_(settings.random_seed) {}
 
 Context::~Context() {
     PoolMaker::release(allocator_, pools_);
@@ -134,8 +135,10 @@ Context::~Context() {
 
 std::expected<void, Error> Context::load_event_file(std::string_view path) noexcept {
     // A load from inside the diagnostics callback of a load would change the
-    // lists that the outer load reserved room in.
-    if (loading_) {
+    // lists that the outer load reserved room in. A load from inside a
+    // notification callback would read sound files in the middle of the
+    // update.
+    if (loading_ || updating_) {
         return std::unexpected(Error::invalid_argument);
     }
     loading_ = true;
@@ -153,28 +156,81 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         return std::unexpected(found.error());
     }
     Event& found_event = **found;
+    const EventSettings& event_settings = found_event.settings;
+    const PlayRules rules{
+        .event = event,
+        .priority = event_settings.priority,
+        .max_instances = event_settings.max_instances,
+        .at_limit = event_settings.at_limit,
+    };
     const std::span<const Sound* const> variants = events_.variants(found_event);
-    VoiceStart start;
+    // The plan comes first, so that a play that fails draws no random values
+    // and does not move the pick on.
+    const std::expected<InstancePool::PlayPlan, Error> plan =
+        instances_.plan(rules, !variants.empty());
+    if (!plan) {
+        return std::unexpected(plan.error());
+    }
+    InstanceStart start{
+        .rules = rules,
+        .voice = VoiceStart(),
+        .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
+    };
     if (!variants.empty()) {
         const PlayValues values = draw_play_values(found_event, random_);
         const codec::DecodedSound& sound = variants[values.variant]->decoded;
-        start.sound = &sound;
-        start.step =
-            position_step(sound.sample_rate(), settings_.sample_rate, values.pitch_semitones);
-        start.gain = gain_of_db(values.volume_db);
+        start.voice = VoiceStart{
+            .sound = &sound,
+            .step =
+                position_step(sound.sample_rate(), settings_.sample_rate, values.pitch_semitones),
+            .gain = gain_of_db(values.volume_db),
+            .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
+            .loop = event_settings.loop,
+        };
     }
-    return instances_.play(start);
+    return instances_.play(*plan, start);
+}
+
+std::expected<void, Error> Context::update(double delta_seconds) noexcept {
+    if (updating_) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    updating_ = true;
+    game_time_ += delta_seconds;
+    instances_.update(game_time_);
+    const rkau_notification_callback& callback = settings_.notifications;
+    instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
+        if (callback.notify == nullptr) {
+            return;
+        }
+        const rkau_notification notification{
+            .struct_size = sizeof(rkau_notification),
+            .type = RKAU_NOTIFICATION_ENDED,
+            .instance = instance,
+            .event = event,
+        };
+        callback.notify(callback.user_data, &notification);
+    });
+    updating_ = false;
+    return {};
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
-    if (!std::isfinite(fade_seconds) || fade_seconds < 0.0F) {
+    const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
+    if (!event_fade && (!std::isfinite(fade_seconds) || fade_seconds < 0.0F)) {
         return std::unexpected(Error::invalid_argument);
     }
+    return instances_.stop(instance,
+                           event_fade ? 0 : seconds_to_frames(static_cast<double>(fade_seconds)),
+                           event_fade);
+}
+
+std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
     // Frames rounded to the nearest one, at most the largest count.
     constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
-    const double frames = std::round(static_cast<double>(fade_seconds) * settings_.sample_rate);
-    return instances_.stop(instance, static_cast<std::uint32_t>(std::min(frames, max_frames)));
+    const double frames = std::round(seconds * settings_.sample_rate);
+    return static_cast<std::uint32_t>(std::min(frames, max_frames));
 }
 
 void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {

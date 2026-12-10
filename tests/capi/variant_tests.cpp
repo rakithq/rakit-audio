@@ -352,3 +352,131 @@ TEST_CASE("event play keeps the random pitch inside its range and draws a new on
     CHECK(shortest < 270);
     CHECK(longest > 900);
 }
+
+namespace {
+
+// Plays `event` and renders `frames` frames after the next update.
+WavAudio play_and_render(rkau_context* context, rkau_event_id event, std::uint32_t frames,
+                         rkau_instance* out_instance = nullptr) {
+    rkau_event_play(context, event, out_instance);
+    rkau_context_update(context, 0.0F);
+    return render(context, frames);
+}
+
+bool near(float actual, float expected) {
+    return std::fabs(actual - expected) < 1e-6F;
+}
+
+// The largest change between two frames of the left channel.
+float largest_step(const WavAudio& audio) {
+    float largest = 0.0F;
+    for (std::size_t index = 2; index < audio.samples.size(); index += 2) {
+        largest = std::fmax(largest, std::fabs(audio.samples[index] - audio.samples[index - 2]));
+    }
+    return largest;
+}
+
+} // namespace
+
+TEST_CASE("event fade_in raises the volume in a straight line from silence") {
+    TestHost host;
+    host.files.add("half.wav", level_wav(0.5, 4800));
+    const SeededContext context(host, 0);
+    REQUIRE(context.ok());
+    const rkau_event_id event =
+        load_event(context.get(), host, "[events.a]\nsounds = ['half.wav']\nfade_in = 0.01\n", "a");
+    REQUIRE(event != 0);
+    const WavAudio audio = play_and_render(context.get(), event, 960);
+    // 480 frames of fade: frame k has 0.5 (k + 1) / 480.
+    CHECK(near(audio.samples[0], 0.5F / 480.0F));
+    CHECK(near(audio.samples[std::size_t{2} * 239], 0.25F));
+    CHECK(near(audio.samples[std::size_t{2} * 479], 0.5F));
+    CHECK(near(audio.samples[std::size_t{2} * 959], 0.5F));
+    CHECK(largest_step(audio) < 0.0011F);
+}
+
+TEST_CASE("instance stop with RKAU_FADE_EVENT uses the fade_out of the event") {
+    TestHost host;
+    host.files.add("half.wav", level_wav(0.5, 4800));
+    const SeededContext context(host, 0);
+    REQUIRE(context.ok());
+    const rkau_event_id event = load_event(
+        context.get(), host, "[events.a]\nsounds = ['half.wav']\nfade_out = 0.005\n", "a");
+    REQUIRE(event != 0);
+    rkau_instance instance = 0;
+    CHECK(near(play_and_render(context.get(), event, 480, &instance).samples[0], 0.5F));
+    REQUIRE(rkau_instance_stop(context.get(), instance, RKAU_FADE_EVENT) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    const WavAudio audio = render(context.get(), 480);
+    // 240 frames of fade: frame k has 0.5 (239 - k) / 240, then silence.
+    CHECK(near(audio.samples[0], 0.5F * 239.0F / 240.0F));
+    CHECK(near(audio.samples[std::size_t{2} * 119], 0.25F));
+    CHECK(audio.samples[std::size_t{2} * 239] == 0.0F);
+    CHECK(audio.samples[std::size_t{2} * 300] == 0.0F);
+    // A stop with a fade of 0 still stops at once.
+    rkau_instance second = 0;
+    play_and_render(context.get(), event, 10, &second);
+    REQUIRE(rkau_instance_stop(context.get(), second, 0.0F) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    CHECK(render(context.get(), 10).samples[0] == 0.0F);
+}
+
+TEST_CASE("instance stop with RKAU_FADE_EVENT and no fade_out stops at once") {
+    TestHost host;
+    host.files.add("half.wav", level_wav(0.5, 4800));
+    const SeededContext context(host, 0);
+    REQUIRE(context.ok());
+    const rkau_event_id event =
+        load_event(context.get(), host, "[events.a]\nsounds = ['half.wav']\n", "a");
+    rkau_instance instance = 0;
+    play_and_render(context.get(), event, 10, &instance);
+    REQUIRE(rkau_instance_stop(context.get(), instance, RKAU_FADE_EVENT) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    CHECK(render(context.get(), 10).samples[0] == 0.0F);
+}
+
+TEST_CASE("event loop plays the variant again with no gap until a stop") {
+    TestHost host;
+    // 10 periods of 1000 Hz in 480 frames, so the loop joins smoothly.
+    host.files.add("tone.wav", rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32},
+                                                     rakit::test::sine(480, 1, 1000.0, 0.5)));
+    const SeededContext context(host, 0);
+    REQUIRE(context.ok());
+    const rkau_event_id event =
+        load_event(context.get(), host, "[events.a]\nsounds = ['tone.wav']\nloop = true\n", "a");
+    rkau_instance instance = 0;
+    const WavAudio audio = play_and_render(context.get(), event, 4800, &instance);
+    const std::vector<double> period = rakit::test::sine(480, 1, 1000.0, 0.5);
+    int wrong = 0;
+    for (std::size_t frame = 0; frame < 4800; ++frame) {
+        if (!near(audio.samples[frame * 2], static_cast<float>(period[frame % 480]))) {
+            ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+    rkau_context_update(context.get(), 0.0F);
+    CHECK(std::fabs(render(context.get(), 480).samples[std::size_t{2} * 12]) > 0.4F);
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    CHECK(render(context.get(), 10).samples[0] == 0.0F);
+}
+
+TEST_CASE("event loop of a resampled variant has no click where it joins") {
+    TestHost host;
+    // 4410 frames of 1000 Hz at 44.1 kHz hold 100 whole periods.
+    host.files.add("tone.wav", rakit::test::make_wav(
+                                   WavSpec{.encoding = WavEncoding::float32, .sample_rate = 44100},
+                                   rakit::test::sine(4410, 1, 1000.0, 0.5, 44100)));
+    const SeededContext context(host, 0);
+    REQUIRE(context.ok());
+    const rkau_event_id event =
+        load_event(context.get(), host,
+                   "[events.a]\nsounds = ['tone.wav']\nloop = true\npitch_semitones = 7\n", "a");
+    const WavAudio audio = play_and_render(context.get(), event, 48000);
+    // The steepest step of a 1000 Hz tone at amplitude 0.5, a fifth up
+    // (1498 Hz): 2 pi 1498 / 48000 x 0.5 = 0.098.
+    CHECK(largest_step(audio) < 0.1F);
+    CHECK(std::fabs(audio.samples[std::size_t{2} * 47990]) +
+              std::fabs(audio.samples[std::size_t{2} * 47995]) >
+          0.0F);
+}

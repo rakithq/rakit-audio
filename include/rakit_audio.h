@@ -112,7 +112,12 @@ enum {
      * @brief A handle names an event instance that ended. The function
      * changes nothing.
      */
-    RKAU_ERROR_STALE_HANDLE = 10
+    RKAU_ERROR_STALE_HANDLE = 10,
+    /**
+     * @brief The event has its max_instances playing instances, and its
+     * at_limit is "skip": the new instance does not start.
+     */
+    RKAU_ERROR_INSTANCE_LIMIT = 11
 };
 
 /* ------------------------------------------------------------------------
@@ -260,6 +265,70 @@ typedef struct rkau_diagnostic_callback {
 } rkau_diagnostic_callback;
 
 /* ------------------------------------------------------------------------
+ * Ids, handles and notifications
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a sound event of a context. 0 is never an event id.
+ */
+typedef uint32_t rkau_event_id;
+
+/**
+ * @brief Names one event instance. 0 is never a handle. A handle of an
+ * instance that ended is stale: functions give RKAU_ERROR_STALE_HANDLE for it
+ * and change nothing, except rkau_instance_get_state.
+ */
+typedef uint64_t rkau_instance;
+
+/** @brief What a notification tells. */
+typedef uint32_t rkau_notification_type;
+enum {
+    /**
+     * @brief An event instance ended: its sound finished, or it stopped, or
+     * it never started. Each instance gives this notification once.
+     */
+    RKAU_NOTIFICATION_ENDED = 0
+};
+
+/**
+ * @brief A message from the library to the game, for example "this instance
+ * ended".
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The struct is valid only during the call to
+ * the callback.
+ */
+typedef struct rkau_notification {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief What the notification tells, for example RKAU_NOTIFICATION_ENDED. */
+    rkau_notification_type type;
+    /** @brief The handle of the instance. It is stale at the time of the call. */
+    rkau_instance instance;
+    /** @brief The event of the instance. */
+    rkau_event_id event;
+} rkau_notification;
+
+/**
+ * @brief The host callback for notifications. The library calls it only on
+ * the game thread, during rkau_context_update.
+ *
+ * The callback can call rkau_event_play, rkau_instance_stop,
+ * rkau_instance_get_state and the other game thread functions of the
+ * context, except rkau_context_update, rkau_event_file_load and
+ * rkau_context_destroy: these give RKAU_ERROR_INVALID_ARGUMENT and do
+ * nothing. A play in the callback starts at the next rkau_context_update.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_notification_callback {
+    /** @brief A value that the library gives back to the callback. */
+    void* user_data;
+    /** @brief Gets one notification. Null: the library gives no notifications. */
+    void (*notify)(void* user_data, const rkau_notification* notification);
+} rkau_notification_callback;
+
+/* ------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------ */
 
@@ -348,6 +417,11 @@ typedef struct rkau_context_desc {
      * sound. 0 gives a fixed default seed.
      */
     uint64_t random_seed;
+    /**
+     * @brief The callback for notifications, for example when an instance
+     * ends. All zero: no notifications.
+     */
+    rkau_notification_callback notifications;
 } rkau_context_desc;
 
 /**
@@ -413,18 +487,6 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief Names a sound event of a context. 0 is never an event id.
- */
-typedef uint32_t rkau_event_id;
-
-/**
- * @brief Names one event instance. 0 is never a handle. A handle of an
- * instance that ended is stale: functions give RKAU_ERROR_STALE_HANDLE for it
- * and change nothing.
- */
-typedef uint64_t rkau_instance;
-
-/**
  * @brief Loads an event file (TOML) and the sound files of its events
  * through the file interface of the context.
  *
@@ -480,6 +542,12 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  * ------------------------------------------------------------------------ */
 
 /**
+ * @brief A fade time for rkau_instance_stop: the `fade_out` of the event of
+ * the instance.
+ */
+#define RKAU_FADE_EVENT (-1.0f)
+
+/**
  * @brief Stops an event instance with a fade out. The fade starts at the
  * next rkau_context_update. A second stop starts a new fade from the volume
  * at that time.
@@ -493,6 +561,40 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  */
 RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
                                         float fade_seconds);
+
+/** @brief The state of an event instance. */
+typedef uint32_t rkau_instance_state;
+enum {
+    /**
+     * @brief The instance ended: its sound finished, it stopped, or it never
+     * started. Its handle is stale.
+     */
+    RKAU_INSTANCE_STATE_ENDED = 0,
+    /** @brief The instance plays, or starts at the next rkau_context_update. */
+    RKAU_INSTANCE_STATE_PLAYING = 1,
+    /**
+     * @brief The instance keeps its play position but makes no sound. This
+     * version makes no virtual instances.
+     */
+    RKAU_INSTANCE_STATE_VIRTUAL = 2,
+    /** @brief The instance fades out after a stop, and then ends. */
+    RKAU_INSTANCE_STATE_STOPPING = 3
+};
+
+/**
+ * @brief Gives the state of an event instance, as the game thread knows it.
+ * The function does no work with the audio thread: the state changes only at
+ * rkau_event_play, rkau_instance_stop and rkau_context_update.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play. A handle of an instance that
+ * ended gives RKAU_INSTANCE_STATE_ENDED, not an error.
+ * @param out_state Gets the state, or RKAU_INSTANCE_STATE_ENDED on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0 and
+ * for a handle that rkau_event_play never gave).
+ */
+RKAU_API rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
+                                             rkau_instance_state* out_state);
 
 #ifdef __cplusplus
 }

@@ -299,7 +299,10 @@ TEST_CASE("instance stop rejects a handle that was never given and a bad fade") 
     CHECK(rkau_instance_stop(context.get(), 0, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_instance_stop(context.get(), (std::uint64_t{1} << 32U) | 100000U, 0.0F) ==
           RKAU_ERROR_INVALID_ARGUMENT);
-    CHECK(rkau_instance_stop(context.get(), instance, -1.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -0.5F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -1.0001F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -std::numeric_limits<float>::infinity()) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_instance_stop(context.get(), instance, std::numeric_limits<float>::quiet_NaN()) ==
           RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_instance_stop(context.get(), instance, std::numeric_limits<float>::infinity()) ==

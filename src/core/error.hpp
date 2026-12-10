@@ -17,6 +17,7 @@ enum class Error : std::uint8_t {
     not_found,
     pool_full,
     stale_handle,
+    instance_limit,
 };
 
 } // namespace rakit::audio

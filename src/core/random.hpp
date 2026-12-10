@@ -1,5 +1,5 @@
 // The random values of a context: PCG32 (XSH RR), on the game thread only
-// (docs/adr/0008-random-values-from-one-seeded-pcg32.md).
+// (docs/adr/0009-random-values-from-one-seeded-pcg32.md).
 #pragma once
 
 #include <cstdint>

@@ -1,6 +1,6 @@
 // The random values of a new event instance: its variant, its volume and
 // its pitch, drawn on the game thread
-// (docs/adr/0008-random-values-from-one-seeded-pcg32.md).
+// (docs/adr/0009-random-values-from-one-seeded-pcg32.md).
 #pragma once
 
 #include "core/event_settings.hpp"

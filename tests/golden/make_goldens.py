@@ -176,7 +176,7 @@ write_float_wav("event_stereo_in_5_1", 6,
 
 # ---------------------------------------------------------------------------
 # Random values: PCG32 (XSH RR) of Melissa O'Neill, seeded as pcg32_srandom_r
-# with the stream of PCG32_INITIALIZER (docs/adr/0008).
+# with the stream of PCG32_INITIALIZER (docs/adr/0009).
 
 MASK_64 = (1 << 64) - 1
 DEFAULT_SEED = 0x853C49E6748FEA9B
