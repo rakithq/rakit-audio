@@ -83,7 +83,7 @@ The game or engine that uses Rakit Audio and gives memory, files and the audio d
 _Avoid_: Client, application, user
 
 **Game thread**:
-The thread of the host that calls all functions of a context except the render call, one call at a time.
+The thread of the host that calls all functions of a context except the render call and the stream read completion, one call at a time.
 _Avoid_: Main thread, update thread
 
 **Audio thread**:
