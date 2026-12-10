@@ -26,12 +26,11 @@ if(WIN32 AND TARGET SDL3::SDL3-shared)
 endif()
 
 # The --auto script with the dummy drivers of SDL3: it needs no audio device
-# and no display. It fails on an error in a file or a failed call, and the
-# test also fails on a warning about a sound file (a missing or broken WAV).
+# and no display. It fails on an error in a file, a file that it cannot read
+# or a failed call.
 if(RAKIT_AUDIO_BUILD_TESTS)
     add_test(NAME tiny_auto COMMAND tiny --auto)
     set_tests_properties(tiny_auto PROPERTIES
         ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;SDL_VIDEO_DRIVER=dummy"
-        FAIL_REGULAR_EXPRESSION "sound file"
         TIMEOUT 60)
 endif()

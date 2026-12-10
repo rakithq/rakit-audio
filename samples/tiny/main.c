@@ -8,8 +8,9 @@
  *   Esc  quits
  *
  * With --auto, the sample presses the keys itself on a timer and quits after
- * about 5 seconds. It then fails on an error in a file or a failed call, so
- * that a test can run it (with the dummy audio and video drivers of SDL3).
+ * about 5 seconds. It then fails on an error in a file, a file that it cannot
+ * read (also a sound file) or a failed call, so that a test can run it (with
+ * the dummy audio and video drivers of SDL3).
  *
  * The sample reads tiny.toml and the sounds/ folder next to its program file,
  * through the desktop file interface.
@@ -67,6 +68,29 @@ static void report(void* user_data, const rkau_diagnostic* diagnostic) {
             diagnostic->severity == RKAU_SEVERITY_ERROR ? "error" : "warning",
             (int)diagnostic->file_length, diagnostic->file, (unsigned)diagnostic->line,
             (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
+}
+
+/* The desktop file interface, with a count of the loads that failed: a
+ * missing sound file is only a warning for the library. */
+typedef struct CountedFiles {
+    rkau_file_interface files;
+    int failed_loads;
+} CountedFiles;
+
+static rkau_result counted_load(void* user_data, const char* path, size_t path_length,
+                                const void** out_data, size_t* out_size) {
+    CountedFiles* counted = (CountedFiles*)user_data;
+    const rkau_result result =
+        counted->files.load(counted->files.user_data, path, path_length, out_data, out_size);
+    if (result != RKAU_OK) {
+        ++counted->failed_loads;
+    }
+    return result;
+}
+
+static void counted_release(void* user_data, const void* data, size_t size) {
+    const CountedFiles* counted = (const CountedFiles*)user_data;
+    counted->files.release(counted->files.user_data, data, size);
 }
 
 /* ---- The sample ---- */
@@ -134,8 +158,7 @@ static void draw(SDL_Renderer* renderer, const Sample* sample) {
         SDL_RenderDebugText(renderer, box.x + 12.0f, box.y + 36.0f, label);
     }
     SDL_RenderDebugText(renderer, 20.0f, 20.0f, "Rakit Audio: press 1, 2 or 3. Esc quits.");
-    SDL_RenderDebugText(renderer, 20.0f, 160.0f,
-                        sample->hum != 0 ? "1 again stops the hum" : "1 plays the hum");
+    SDL_RenderDebugText(renderer, 20.0f, 160.0f, "1 plays the hum, or stops it when it plays.");
     SDL_RenderPresent(renderer);
 }
 
@@ -215,8 +238,13 @@ int main(int argc, char** argv) {
         if (strcmp(argv[i], "--auto") == 0) {
             automatic = 1;
         } else {
-            fprintf(stderr, "usage: %s [--auto]\n", argv[0]);
-            return 2;
+            const int help = strcmp(argv[i], "--help") == 0;
+            fprintf(help ? stdout : stderr,
+                    "usage: %s [--auto]\n"
+                    "  keys: 1 plays or stops the hum, 2 plays the beep, 3 plays the chord,\n"
+                    "  Esc quits. --auto presses the keys on a timer and quits.\n",
+                    argv[0]);
+            return help ? 0 : 2;
         }
     }
 
@@ -247,10 +275,10 @@ int main(int argc, char** argv) {
     /* The files are next to the program file. */
     const char* base = SDL_GetBasePath();
     rkau_desktop_files* files = NULL;
-    rkau_file_interface file_interface;
-    memset(&file_interface, 0, sizeof(file_interface));
+    CountedFiles counted;
+    memset(&counted, 0, sizeof(counted));
     if (rkau_desktop_files_create(base, base == NULL ? 0 : strlen(base), &files) != RKAU_OK ||
-        rkau_desktop_files_get_interface(files, &file_interface) != RKAU_OK) {
+        rkau_desktop_files_get_interface(files, &counted.files) != RKAU_OK) {
         fprintf(stderr, "cannot make the desktop file interface\n");
         rkau_desktop_files_destroy(files);
         SDL_Quit();
@@ -266,7 +294,9 @@ int main(int argc, char** argv) {
     desc.channel_count = channel_count;
     desc.allocator.allocate = host_allocate;
     desc.allocator.deallocate = host_deallocate;
-    desc.files = file_interface;
+    desc.files.user_data = &counted;
+    desc.files.load = counted_load;
+    desc.files.release = counted_release;
     desc.diagnostics.user_data = &file_errors;
     desc.diagnostics.report = report;
 
@@ -298,7 +328,9 @@ int main(int argc, char** argv) {
     }
 
     run(renderer, &sample, automatic);
-    status = sample.failures == 0 && (!automatic || file_errors == 0) ? 0 : 1;
+    status = sample.failures == 0 && (!automatic || (file_errors == 0 && counted.failed_loads == 0))
+                 ? 0
+                 : 1;
 
 done:
     /* The device stops its renders before the context goes. */
