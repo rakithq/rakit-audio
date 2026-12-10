@@ -114,7 +114,8 @@ TEST_CASE("golden wav compare accepts differences up to the tolerance only") {
     // an index into a copied vector.
     WavAudio near = make_sine(0.5, 0.25);
     WavAudio far = make_sine(0.5, 0.25);
-    REQUIRE(near.samples.size() > 100 && far.samples.size() > 100);
+    REQUIRE(near.samples.size() > 100);
+    REQUIRE(far.samples.size() > 100);
     near.samples[100] += 0.5e-5F;
     far.samples[100] += 2e-5F;
     CHECK(matches_golden_wav(folder, "sine_440_880_stereo", near));
