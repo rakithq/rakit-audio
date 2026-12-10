@@ -179,14 +179,16 @@ rkau_result MemoryFiles::load(void* user_data, const char* path, std::size_t pat
     *out_data = file->second.data();
     *out_size = file->second.size();
     ++self->live_files_;
+    self->live_loads_.emplace(file->second.data(), file->second.size());
     ++self->loads_[file->first];
     return RKAU_OK;
 }
 
 void MemoryFiles::release(void* user_data, const void* data, std::size_t size) noexcept {
     auto* self = static_cast<MemoryFiles*>(user_data);
-    for (const auto& [path, text] : self->files_) {
-        if (text.data() == data && text.size() == size && self->live_files_ > 0) {
+    for (auto [first, last] = self->live_loads_.equal_range(data); first != last; ++first) {
+        if (first->second == size) {
+            self->live_loads_.erase(first);
             --self->live_files_;
             return;
         }

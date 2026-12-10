@@ -108,6 +108,9 @@ class MemoryFiles {
 
     std::map<std::string, std::string, std::less<>> files_;
     std::map<std::string, std::size_t, std::less<>> loads_;
+    // The data and size of each load that has no release yet, so that a
+    // release is checked with no scan of all files.
+    std::multimap<const void*, std::size_t> live_loads_;
     std::size_t live_files_ = 0;
     std::size_t errors_ = 0;
 };

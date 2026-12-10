@@ -6,6 +6,7 @@
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -638,9 +639,9 @@ rkau_result load_with_allocations(TestHost& host, std::size_t allowed) {
         return result;
     }
     CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
-    // The lists of events, sounds and files can keep the room that they got,
-    // but nothing else stays.
-    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 3);
+    // The lists of events, sounds and files and the two name indexes can keep
+    // the room that they got, but nothing else stays.
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 5);
     CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == 0);
     CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
     CHECK(host.files.live_files() == 0);
@@ -692,6 +693,56 @@ TEST_CASE("event file load removes the sounds that it added when it runs out of 
             break;
         }
     }
+}
+
+namespace {
+
+// An event file with `count` events named PREFIX0, PREFIX1, ..., each with
+// its own sound file name, all served by the same WAV bytes.
+void add_large_event_file(TestHost& host, const std::string& path, const std::string& prefix,
+                          int count) {
+    std::string text;
+    const std::string tone = fixture("input_tone_16bit_mono.wav").substr(0, 1000);
+    for (int index = 0; index < count; ++index) {
+        const std::string name = prefix + std::to_string(index);
+        text.append("[events.")
+            .append(name)
+            .append("]\nsounds = ['")
+            .append(name)
+            .append(".wav']\n");
+        host.files.add(name + ".wav", tone);
+    }
+    host.files.add(path, text);
+}
+
+double seconds_to_load(rkau_context* context, const std::string& path) {
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(load(context, path) == RKAU_OK);
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+} // namespace
+
+// The checks for names that other files have and for sounds that are loaded
+// must not scan all loaded events and sounds: the 5th file of 16,000 events
+// once took 3.6 seconds. The time of a late load is compared with the time
+// of the first one on the same machine.
+TEST_CASE("event file load takes about the same time for each file of the same size") {
+    TestHost host;
+    constexpr int files = 6;
+    for (int file = 0; file < files; ++file) {
+        add_large_event_file(host, "f" + std::to_string(file) + ".toml",
+                             "e" + std::to_string(file) + "x", 4000);
+    }
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const double first = seconds_to_load(context.get(), "f0.toml");
+    double last = 0.0;
+    for (int file = 1; file < files; ++file) {
+        last = seconds_to_load(context.get(), "f" + std::to_string(file) + ".toml");
+    }
+    CHECK(last < (3.0 * first) + 0.05);
+    CHECK(find(context.get(), "e5x3999") != 0);
 }
 
 TEST_CASE("context destroy releases the events, sounds and pools") {

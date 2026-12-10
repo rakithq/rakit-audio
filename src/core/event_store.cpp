@@ -68,7 +68,9 @@ std::size_t folder_length(std::string_view path) noexcept {
 
 EventStore::EventStore(const HostAllocator& allocator) noexcept
     : allocator_(allocator), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
-      events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT) {}
+      events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT),
+      event_names_(allocator, RKAU_MEMORY_TAG_EVENT),
+      sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT) {}
 
 EventStore::~EventStore() {
     for (Sound* sound : sounds_.span()) {
@@ -150,6 +152,16 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
     if (const std::expected<void, Error> reserved = files_.reserve_more(1); !reserved) {
         return reserved;
     }
+    if (const std::expected<void, Error> reserved =
+            event_names_.reserve(events_.size() + definitions.size(), events_.size(), event_name());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved =
+            sound_paths_.reserve(sounds_.size() + definitions.size(), sounds_.size(), sound_path());
+        !reserved) {
+        return reserved;
+    }
     Array<Event> added(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
     std::expected<void, Error> result = added.reserve(definitions.size());
     std::expected<OwnedText, Error> file = copy_text(path);
@@ -187,12 +199,17 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
             allocator_.destroy(sounds_[index], RKAU_MEMORY_TAG_SOUND);
         }
         sounds_.truncate(sounds_before);
+        sound_paths_.keep_first(sounds_before, sound_path());
         if (file) {
             release_text(*file);
         }
         return result;
     }
+    const std::size_t events_before = events_.size();
     events_.append_within_capacity(added.span());
+    for (std::size_t position = events_before; position < events_.size(); ++position) {
+        event_names_.insert(static_cast<std::uint32_t>(position), event_name());
+    }
     files_.push_back_within_capacity(*file);
     return {};
 }
@@ -216,11 +233,10 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
         allocator_.deallocate_array(*joined, size, RKAU_MEMORY_TAG_TEMPORARY);
     };
 
-    for (const Sound* sound : sounds_.span()) {
-        if (sound->path.view() == path) {
-            release_joined();
-            return sound;
-        }
+    if (const std::uint32_t found = sound_paths_.find(path, sound_path());
+        found != NameIndex::not_found) {
+        release_joined();
+        return sounds_[found];
     }
     std::expected<codec::DecodedSound, codec::WavFailure> decoded =
         std::unexpected(codec::WavFailure{});
@@ -265,16 +281,16 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
         return std::unexpected(sound.error());
     }
     sounds_.push_back_within_capacity(*sound);
+    sound_paths_.insert(static_cast<std::uint32_t>(sounds_.size() - 1), sound_path());
     return *sound;
 }
 
 std::expected<std::uint32_t, Error> EventStore::find(std::string_view name) const noexcept {
-    for (std::size_t index = 0; index < events_.size(); ++index) {
-        if (events_[index].name.view() == name) {
-            return static_cast<std::uint32_t>(index + 1);
-        }
+    const std::uint32_t found = event_names_.find(name, event_name());
+    if (found == NameIndex::not_found) {
+        return std::unexpected(Error::not_found);
     }
-    return std::unexpected(Error::not_found);
+    return found + 1;
 }
 
 std::expected<const Event*, Error> EventStore::event(std::uint32_t event_id) const noexcept {

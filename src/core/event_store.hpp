@@ -5,6 +5,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/name_index.hpp"
 #include "data/event_reader.hpp"
 #include "rakit_audio.h"
 
@@ -77,10 +78,20 @@ class EventStore {
     add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
                const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
 
+    // The name of an event and the path of a sound, for the indexes.
+    [[nodiscard]] auto event_name() const noexcept {
+        return [this](std::uint32_t position) noexcept { return events_[position].name.view(); };
+    }
+    [[nodiscard]] auto sound_path() const noexcept {
+        return [this](std::uint32_t position) noexcept { return sounds_[position]->path.view(); };
+    }
+
     HostAllocator allocator_;
     Array<Sound*> sounds_;
     Array<Event> events_;
     Array<OwnedText> files_;
+    NameIndex event_names_;
+    NameIndex sound_paths_;
 };
 
 } // namespace rakit::audio
