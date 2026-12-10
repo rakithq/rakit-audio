@@ -145,12 +145,12 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
 }
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
-    const std::expected<const Event*, Error> found = events_.event(event);
+    const std::expected<Event*, Error> found = events_.event(event);
     if (!found) {
         return std::unexpected(found.error());
     }
-    const Sound* sound = (*found)->sound;
-    return instances_.play(sound == nullptr ? nullptr : &sound->decoded);
+    const std::span<const Sound* const> variants = events_.variants(**found);
+    return instances_.play(variants.empty() ? nullptr : &variants[0]->decoded);
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,

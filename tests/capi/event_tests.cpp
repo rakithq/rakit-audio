@@ -779,9 +779,9 @@ rkau_result load_with_allocations(TestHost& host, std::size_t allowed) {
         return result;
     }
     CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
-    // The lists of events, sounds and files and the two name indexes can keep
-    // the room that they got, but nothing else stays.
-    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 5);
+    // The lists of events, variants, sounds and files and the two name
+    // indexes can keep the room that they got, but nothing else stays.
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 6);
     CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == 0);
     CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
     CHECK(host.files.live_files() == 0);

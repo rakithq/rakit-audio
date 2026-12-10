@@ -5,21 +5,44 @@
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
+#include "core/host_allocator.hpp"
 #include "data/toml.hpp"
+#include "rakit_audio.h"
+
+#include <cstdint>
 
 #include <expected>
 #include <string_view>
 
 namespace rakit::audio::data {
 
+// The path of one variant as the file gives it. The text points into the
+// TOML document.
+struct VariantDefinition {
+    std::string_view path;
+    SourcePosition position{};
+};
+
 // One event of an event file. The text points into the TOML document.
 struct EventDefinition {
     std::string_view name;
     // Where the name of the event is.
-    SourcePosition position;
-    // The path of the sound as the file gives it.
-    std::string_view sound;
-    SourcePosition sound_position;
+    SourcePosition position{};
+    // The variants of the event: `variant_count` items of
+    // EventFileDefinition::variants from `first_variant`, in file order.
+    std::uint32_t first_variant = 0;
+    std::uint32_t variant_count = 0;
+    EventSettings settings;
+};
+
+// The events of an event file and the variants of all its events.
+struct EventFileDefinition {
+    EventFileDefinition(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
+        : events(allocator, tag), variants(allocator, tag) {}
+
+    Array<EventDefinition> events;
+    Array<VariantDefinition> variants;
 };
 
 // Reads the [events.NAME] tables of an event file into `out`, in file order.
@@ -28,6 +51,6 @@ struct EventDefinition {
 // it found an error, and Error::out_of_memory.
 [[nodiscard]] std::expected<void, Error> read_event_file(const TomlValue& root,
                                                          const DiagnosticSink& sink,
-                                                         Array<EventDefinition>& out) noexcept;
+                                                         EventFileDefinition& out) noexcept;
 
 } // namespace rakit::audio::data
