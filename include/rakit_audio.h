@@ -117,7 +117,9 @@ typedef struct rkau_allocator {
     void* user_data;
     /**
      * @brief Gives a block of at least `size` bytes, aligned to `alignment`
-     * (a power of two), or null when there is no memory.
+     * (a power of two), or null when there is no memory. A block without that
+     * alignment gives RKAU_ERROR_INVALID_ARGUMENT from the call that needed
+     * it.
      */
     void* (*allocate)(void* user_data, size_t size, size_t alignment, rkau_memory_tag tag);
     /**

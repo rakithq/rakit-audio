@@ -57,6 +57,9 @@ class CountingAllocator {
     // for alignment 1, an odd address. By default, each block has an
     // alignment of 8 or more.
     void exact_alignment(bool exact) noexcept { exact_alignment_ = exact; }
+    // When true, each block starts one byte after an address with the
+    // alignment: a host allocator that breaks its contract.
+    void misalign(bool misaligned) noexcept { misaligned_ = misaligned; }
 
   private:
     static void* allocate(void* user_data, std::size_t size, std::size_t alignment,
@@ -66,6 +69,7 @@ class CountingAllocator {
 
     std::size_t live_allocations_ = 0;
     bool exact_alignment_ = false;
+    bool misaligned_ = false;
     // Made with its full size here, so that the allocator itself never calls
     // the global operator new. A tag outside it counts as an error.
     std::vector<std::size_t> live_allocations_by_tag_ = std::vector<std::size_t>(16);

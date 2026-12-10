@@ -187,6 +187,19 @@ TEST_CASE("context create gives out of memory when the allocator has no memory")
     CHECK(host.allocator.live_allocations() == 0);
 }
 
+// A host mistake gives a result code, never undefined behavior
+// (docs/c-api-rules.md, rule 5.3).
+TEST_CASE("context create rejects a block from the allocator that is not aligned") {
+    TestHost host;
+    host.allocator.misalign(true);
+    const rkau_context_desc desc = host.context_desc();
+    rkau_context* context = nullptr;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(context == nullptr);
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.allocator.errors() == 0);
+}
+
 TEST_CASE("context create makes contexts that do not share memory") {
     TestHost first_host;
     TestHost second_host;

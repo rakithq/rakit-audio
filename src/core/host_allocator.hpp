@@ -4,6 +4,7 @@
 #include "rakit_audio.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <new> // IWYU pragma: keep (placement new in create())
 #include <utility>
@@ -17,13 +18,18 @@ class HostAllocator {
     explicit HostAllocator(const rkau_allocator& allocator) noexcept : allocator_(allocator) {}
 
     // Makes a T in memory from this allocator. Gives Error::out_of_memory when
-    // the host has no memory.
+    // the host has no memory, and Error::invalid_argument when the host gives
+    // a block without the alignment of T: a T there is undefined behavior.
     template <class T, class... Args>
     [[nodiscard]] std::expected<T*, Error> create(rkau_memory_tag tag,
                                                   Args&&... args) const noexcept {
         void* memory = allocate(sizeof(T), alignof(T), tag);
         if (memory == nullptr) {
             return std::unexpected(Error::out_of_memory);
+        }
+        if (reinterpret_cast<std::uintptr_t>(memory) % alignof(T) != 0) {
+            deallocate(memory, sizeof(T), alignof(T), tag);
+            return std::unexpected(Error::invalid_argument);
         }
         return ::new (memory) T(std::forward<Args>(args)...);
     }

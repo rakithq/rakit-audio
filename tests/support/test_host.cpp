@@ -89,8 +89,10 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
     }
     // With exact alignment, a block for a small alignment is at an address
     // that has only that alignment, as a host allocator can give it.
-    const std::size_t offset =
-        self->exact_alignment_ && alignment < alignof(BlockHeader) ? alignment : 0;
+    std::size_t offset = self->exact_alignment_ && alignment < alignof(BlockHeader) ? alignment : 0;
+    if (self->misaligned_) {
+        offset = 1;
+    }
     alignment = std::max(alignment, alignof(BlockHeader));
     // Room for the header in front of the block, plus room to align.
     const std::size_t total = size + sizeof(BlockHeader) + alignment + offset;
