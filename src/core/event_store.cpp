@@ -26,7 +26,9 @@ class HostFile {
   public:
     explicit HostFile(const rkau_file_interface& files) noexcept : files_(&files) {}
     ~HostFile() {
-        if (data_ != nullptr) {
+        // A successful load can give null data for an empty file, and it
+        // still needs its release.
+        if (loaded_) {
             files_->release(files_->user_data, data_, size_);
         }
     }
@@ -44,6 +46,7 @@ class HostFile {
         }
         data_ = data;
         size_ = size;
+        loaded_ = true;
         return {};
     }
 
@@ -55,6 +58,7 @@ class HostFile {
     const rkau_file_interface* files_;
     const void* data_ = nullptr;
     std::size_t size_ = 0;
+    bool loaded_ = false;
 };
 
 // The length of the folder part of `path`, with its last separator: the

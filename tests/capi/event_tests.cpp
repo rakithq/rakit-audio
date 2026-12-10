@@ -577,6 +577,67 @@ TEST_CASE("event file load refuses a load from inside the diagnostics callback")
     }
 }
 
+namespace {
+
+// A file interface that gives each file as null data with size 0: an empty
+// file, as a host can give it.
+struct NullFiles {
+    int loads = 0;
+    int releases = 0;
+
+    static rkau_result load(void* user_data, const char* /*path*/, std::size_t /*path_length*/,
+                            const void** out_data, std::size_t* out_size) noexcept {
+        ++static_cast<NullFiles*>(user_data)->loads;
+        *out_data = nullptr;
+        *out_size = 0;
+        return RKAU_OK;
+    }
+    static void release(void* user_data, const void* /*data*/, std::size_t /*size*/) noexcept {
+        ++static_cast<NullFiles*>(user_data)->releases;
+    }
+};
+
+// A diagnostics callback that destroys its context: a call that the library
+// refuses during a load.
+struct DestroyInCallback {
+    rkau_context* context = nullptr;
+    rkau_result result = RKAU_OK;
+
+    static void report(void* user_data, const rkau_diagnostic* /*diagnostic*/) noexcept {
+        auto* self = static_cast<DestroyInCallback*>(user_data);
+        self->result = rkau_context_destroy(self->context);
+    }
+};
+
+} // namespace
+
+TEST_CASE("event file load releases a file that the host gave as null data") {
+    TestHost host;
+    NullFiles files;
+    rkau_context_desc desc = host.context_desc();
+    desc.files = {.user_data = &files, .load = &NullFiles::load, .release = &NullFiles::release};
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    CHECK(load(context, "empty.toml") == RKAU_OK);
+    CHECK(files.loads == 1);
+    CHECK(files.releases == 1);
+    rkau_context_destroy(context);
+}
+
+TEST_CASE("context destroy refuses a destroy from inside the diagnostics callback of a load") {
+    TestHost host;
+    host.files.add("events.toml", "[events.a]\nsounds = ['gone.wav']\n");
+    DestroyInCallback destroyer;
+    rkau_context_desc desc = host.context_desc();
+    desc.diagnostics = {.user_data = &destroyer, .report = &DestroyInCallback::report};
+    REQUIRE(rkau_context_create(&desc, &destroyer.context) == RKAU_OK);
+    CHECK(load(destroyer.context, "events.toml") == RKAU_OK);
+    CHECK(destroyer.result == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(find(destroyer.context, "a") != 0);
+    CHECK(rkau_context_destroy(destroyer.context) == RKAU_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
 TEST_CASE("event file load gives FILE_READ for a missing event file") {
     TestHost host;
     const TestContext context(host);

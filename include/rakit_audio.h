@@ -244,7 +244,11 @@ typedef struct rkau_diagnostic {
 
 /**
  * @brief The host callback for warnings and errors in files. The library
- * calls it only on the game thread.
+ * calls it only on the game thread, during rkau_event_file_load.
+ *
+ * The callback can call the functions of the context that do not load or
+ * destroy: rkau_event_file_load and rkau_context_destroy give
+ * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
  */
@@ -359,7 +363,9 @@ RKAU_API rkau_result rkau_context_create(const rkau_context_desc* desc, rkau_con
  * rkau_context_render for this context.
  *
  * @param context The context, or null. A null context does nothing.
- * @return RKAU_OK.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when the diagnostics
+ * callback of a load of this context calls it: the load still uses the
+ * context, so the function does nothing.
  */
 RKAU_API rkau_result rkau_context_destroy(rkau_context* context);
 

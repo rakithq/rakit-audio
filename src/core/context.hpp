@@ -53,6 +53,9 @@ class Context {
     Context(Context&&) = delete;
     Context& operator=(Context&&) = delete;
 
+    // True during load_event_file(), so also in its diagnostics callback.
+    [[nodiscard]] bool is_loading() const noexcept { return loading_; }
+
     // Game thread: loads an event file and its sound files.
     [[nodiscard]] std::expected<void, Error> load_event_file(std::string_view path) noexcept;
     [[nodiscard]] std::expected<std::uint32_t, Error>

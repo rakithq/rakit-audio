@@ -120,6 +120,10 @@ extern "C" rkau_result rkau_context_destroy(rkau_context* context) {
     if (context == nullptr) {
         return RKAU_OK;
     }
+    // The load that calls the diagnostics callback still uses the context.
+    if (from_handle(context)->is_loading()) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
     Context::destroy(from_handle(context));
     return RKAU_OK;
 }
