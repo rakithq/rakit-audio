@@ -33,18 +33,17 @@ extern "C" {
  * offline render with rkau_context_render.
  *
  * The file has 32-bit float samples in the WAVE_FORMAT_EXTENSIBLE format,
- * with the channel mask of the channel order of rkau_context_desc. The writer
- * writes to a partial file, which has the path with ".partial" at its end,
- * and gives it the name of the path only when rkau_desktop_wav_writer_close
- * succeeds. Until then, an earlier file at the path stays as it is, and a
- * render that fails never replaces it. The writer gets its memory from the C
- * heap. One thread uses a writer at a time.
+ * with the channel mask of the channel order of rkau_context_desc. The file
+ * has its full sizes only after rkau_desktop_wav_writer_close succeeds; a
+ * file of a render that failed has the sizes for no data. The writer gets
+ * its memory from the C heap. One thread uses a writer at a time.
  */
 typedef struct rkau_desktop_wav_writer rkau_desktop_wav_writer;
 
 /**
- * @brief Makes a writer for a new WAV file at `path`. The partial file gets
- * the header now; the file at `path` changes only at a successful close.
+ * @brief Makes a new WAV file at `path`, in place of an earlier file with
+ * that name, and gives a writer for it. The file gets its header at once.
+ * When the header cannot be written, the function removes the file again.
  *
  * @param path The path of the file (UTF-8, `path_length` bytes, with no
  * terminating zero), absolute or relative to the working directory.
@@ -80,14 +79,12 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_write(rkau_desktop_wav_writ
                                                            uint32_t frame_count);
 
 /**
- * @brief Writes the sizes into the header of the file, closes the file,
- * gives it the name of the path (in place of an earlier file with that name)
- * and destroys the writer. The writer is destroyed also on failure.
+ * @brief Writes the sizes into the header of the file, closes the file and
+ * destroys the writer. The writer is destroyed also on failure.
  *
  * @param writer The writer, or null. A null writer does nothing.
  * @return RKAU_OK, or RKAU_ERROR_FILE_WRITE when a write of the writer
- * failed or the file cannot get the name of the path. Then the partial file
- * is removed, and an earlier file at the path stays as it is.
+ * failed, so that the file is not complete.
  */
 RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_close(rkau_desktop_wav_writer* writer);
 

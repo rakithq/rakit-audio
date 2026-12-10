@@ -251,60 +251,43 @@ TEST_CASE("wav writer refuses frames that would make the file larger than 4 GiB"
     CHECK(rkau_desktop_wav_writer_write(writer, frame.data(), 1) == RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_write(writer, nullptr, 0) == RKAU_ERROR_FILE_WRITE);
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
-    // A file that is not complete never gets the name.
-    CHECK(!exists(path));
-    CHECK(!exists(path + ".partial"));
+    // After the failure, the writer wrote nothing more: the header still has
+    // the sizes for no frames, so no reader takes the file as complete.
+    const std::string bytes = read_bytes(path);
+    REQUIRE(bytes.size() == 80 + (8 * 4));
+    CHECK(u32_at(bytes, 4) == 72);
+    CHECK(u32_at(bytes, 68) == 0);
+    CHECK(u32_at(bytes, 76) == 0);
 }
 
-TEST_CASE("wav writer keeps the earlier file at the path until a close succeeds") {
+TEST_CASE("wav writer create replaces an earlier file at the path") {
     const TemporaryFolder folder("wav_writer_replace");
     const std::string path = folder.path() + "/out.wav";
-    const std::vector<float> first{0.5F, -0.5F};
+    const std::vector<float> first{0.5F, -0.5F, 0.5F, -0.5F};
     rkau_desktop_wav_writer* writer = nullptr;
     REQUIRE(create(path, sample_rate, 2, &writer) == RKAU_OK);
-    CHECK(rkau_desktop_wav_writer_write(writer, first.data(), 1) == RKAU_OK);
+    CHECK(rkau_desktop_wav_writer_write(writer, first.data(), 2) == RKAU_OK);
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_OK);
-    const std::string first_bytes = read_bytes(path);
 
-    // A second render to the same path: while it runs, the first file stays.
-    const std::vector<float> second{0.25F, 0.125F, -0.25F, -0.125F};
+    const std::vector<float> second{0.25F, 0.125F};
     REQUIRE(create(path, sample_rate, 2, &writer) == RKAU_OK);
-    CHECK(rkau_desktop_wav_writer_write(writer, second.data(), 2) == RKAU_OK);
-    CHECK(read_bytes(path) == first_bytes);
+    // From create on, the path has the new file: only its header so far.
+    CHECK(read_bytes(path).size() == 80);
+    CHECK(rkau_desktop_wav_writer_write(writer, second.data(), 1) == RKAU_OK);
     CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_OK);
     const std::optional<WavAudio> audio = read_wav(path);
     REQUIRE(audio.has_value());
     CHECK(audio->samples == second);
-    CHECK(!exists(path + ".partial"));
 }
 
-TEST_CASE("wav writer keeps the earlier file at the path when a render fails") {
-    const TemporaryFolder folder("wav_writer_failed_replace");
-    const std::string path = folder.path() + "/out.wav";
-    const std::vector<float> frames{0.5F, -0.5F};
-    rkau_desktop_wav_writer* writer = nullptr;
-    REQUIRE(create(path, sample_rate, 2, &writer) == RKAU_OK);
-    CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 1) == RKAU_OK);
-    CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_OK);
-    const std::string first_bytes = read_bytes(path);
-
-    REQUIRE(create(path, sample_rate, 2, &writer) == RKAU_OK);
-    CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 0xFFFFFFFFU) ==
-          RKAU_ERROR_FILE_WRITE);
-    CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
-    CHECK(read_bytes(path) == first_bytes);
-    CHECK(!exists(path + ".partial"));
-}
-
-TEST_CASE("wav writer close gives a file write error when the path is a folder") {
+TEST_CASE("wav writer create gives a file write error when the path is a folder") {
     const TemporaryFolder folder("wav_writer_path_folder");
     const std::string path = folder.path() + "/taken";
-    std::filesystem::create_directory(std::filesystem::path(path));
+    std::filesystem::create_directory(rakit::test::utf8_path(path));
     rkau_desktop_wav_writer* writer = nullptr;
-    REQUIRE(create(path, sample_rate, 2, &writer) == RKAU_OK);
-    CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
-    CHECK(std::filesystem::is_directory(std::filesystem::path(path)));
-    CHECK(!exists(path + ".partial"));
+    CHECK(create(path, sample_rate, 2, &writer) == RKAU_ERROR_FILE_WRITE);
+    CHECK(writer == nullptr);
+    CHECK(std::filesystem::is_directory(rakit::test::utf8_path(path)));
 }
 
 TEST_CASE("wav writer close accepts a null writer") {
@@ -350,11 +333,12 @@ TEST_CASE("wav writer create gives a file write error when the header cannot be 
         CHECK(create(path, sample_rate, 2, &writer) == RKAU_ERROR_FILE_WRITE);
     }
     CHECK(writer == nullptr);
+    // The file that create made has no complete header, so create removes
+    // it.
     CHECK(!exists(path));
-    CHECK(!exists(path + ".partial"));
 }
 
-TEST_CASE("wav writer reports a failed write, writes no more and leaves no file") {
+TEST_CASE("wav writer reports a failed write and writes no more") {
     const TemporaryFolder folder("wav_writer_write_fails");
     const std::string path = folder.path() + "/out.wav";
     rkau_desktop_wav_writer* writer = nullptr;
@@ -368,7 +352,9 @@ TEST_CASE("wav writer reports a failed write, writes no more and leaves no file"
         CHECK(rkau_desktop_wav_writer_write(writer, frames.data(), 1) == RKAU_ERROR_FILE_WRITE);
         CHECK(rkau_desktop_wav_writer_close(writer) == RKAU_ERROR_FILE_WRITE);
     }
-    CHECK(!exists(path));
-    CHECK(!exists(path + ".partial"));
+    // The file stays, but its header has the size for no data.
+    const std::string bytes = read_bytes(path);
+    REQUIRE(bytes.size() >= 80);
+    CHECK(u32_at(bytes, 76) == 0);
 }
 #endif
