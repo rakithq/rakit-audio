@@ -27,10 +27,24 @@ struct OwnedText {
 
 // A decoded sound file. Its address never changes, so that the mixer can
 // keep a pointer to its samples while the game thread loads more files.
+// The ways a sound file can fail to load.
+enum class SoundProblem : std::uint8_t {
+    none,
+    // The host file interface did not give the file.
+    unreadable,
+    // The decoder did not accept the file; `Sound::reason` says why.
+    undecodable,
+};
+
+// A sound file. A file that failed stays too, so that each event that names
+// it gets the warning but the host loads it only once.
 struct Sound {
     codec::DecodedSound decoded;
     // The path that the host file interface got.
     OwnedText path;
+    SoundProblem problem = SoundProblem::none;
+    // Static text from the decoder, for an undecodable file.
+    std::string_view reason;
 };
 
 struct Event {
@@ -74,6 +88,10 @@ class EventStore {
     [[nodiscard]] std::expected<const Sound*, Error>
     find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
                        const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
+    [[nodiscard]] std::expected<Sound*, Error>
+    load_sound(std::string_view path, const rkau_file_interface& files) noexcept;
+    [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view path,
+                                                         Sound&& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
                const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;

@@ -520,6 +520,30 @@ TEST_CASE("event file load finds sounds next to an event file with a backslash p
     CHECK(host.files.loads("sfx\\tone.wav") == 1);
 }
 
+TEST_CASE("event file load loads a broken or missing sound file once for all its events") {
+    TestHost host;
+    host.files.add("events.toml",
+                   "[events.a]\nsounds = ['bad.wav']\n[events.b]\nsounds = ['bad.wav']\n"
+                   "[events.c]\nsounds = ['gone.wav']\n[events.d]\nsounds = ['gone.wav']\n");
+    host.files.add("bad.wav", "not a wav file");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+    CHECK(host.files.loads("bad.wav") == 1);
+    // Each event gets the warning at its own sound path.
+    CHECK(host.diagnostics.text() ==
+          "warning events.toml:2:11 cannot use the sound file 'bad.wav': the file is not a WAV "
+          "file\n"
+          "warning events.toml:4:11 cannot use the sound file 'bad.wav': the file is not a WAV "
+          "file\n"
+          "warning events.toml:6:11 the host cannot give the sound file 'gone.wav'\n"
+          "warning events.toml:8:11 the host cannot give the sound file 'gone.wav'\n");
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "b"), &instance) == RKAU_OK);
+    update(context.get());
+    CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+}
+
 TEST_CASE("event file load gives the line and column of a TOML error and loads nothing") {
     TestHost host;
     host.files.add("sfx/events.toml", "[events.a]\nsounds ['a.wav']\n");

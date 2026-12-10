@@ -237,56 +237,76 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
         allocator_.deallocate_array(*joined, size, RKAU_MEMORY_TAG_TEMPORARY);
     };
 
+    Sound* sound = nullptr;
     if (const std::uint32_t found = sound_paths_.find(path, sound_path());
         found != NameIndex::not_found) {
-        release_joined();
-        return sounds_[found];
+        sound = sounds_[found];
+    } else {
+        const std::expected<Sound*, Error> loaded = load_sound(path, files);
+        if (!loaded) {
+            release_joined();
+            return std::unexpected(loaded.error());
+        }
+        sound = *loaded;
     }
+    release_joined();
+    if (sound->problem == SoundProblem::none) {
+        return sound;
+    }
+    MessageBuilder message;
+    if (sound->problem == SoundProblem::unreadable) {
+        message.append("the host cannot give the sound file '")
+            .append(sound->path.view())
+            .append("'");
+    } else {
+        message.append("cannot use the sound file '")
+            .append(sound->path.view())
+            .append("': ")
+            .append(sound->reason);
+    }
+    sink.report(Severity::warning, definition.sound_position, message.view());
+    return nullptr;
+}
+
+std::expected<Sound*, Error> EventStore::load_sound(std::string_view path,
+                                                    const rkau_file_interface& files) noexcept {
+    Sound sound;
     std::expected<codec::DecodedSound, codec::WavFailure> decoded =
         std::unexpected(codec::WavFailure{});
     {
         HostFile file(files);
         if (!file.load(path)) {
-            sink.report(Severity::warning, definition.sound_position,
-                        MessageBuilder()
-                            .append("the host cannot give the sound file '")
-                            .append(path)
-                            .append("'")
-                            .view());
-            release_joined();
-            return nullptr;
+            sound.problem = SoundProblem::unreadable;
+            return add_sound(path, std::move(sound));
         }
         decoded = codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
     }
-    if (!decoded) {
-        if (decoded.error().error == Error::invalid_file) {
-            sink.report(Severity::warning, definition.sound_position,
-                        MessageBuilder()
-                            .append("cannot use the sound file '")
-                            .append(path)
-                            .append("': ")
-                            .append(decoded.error().message)
-                            .view());
-            release_joined();
-            return nullptr;
-        }
-        release_joined();
+    if (decoded) {
+        sound.decoded = std::move(*decoded);
+    } else if (decoded.error().error == Error::invalid_file) {
+        sound.problem = SoundProblem::undecodable;
+        sound.reason = decoded.error().message;
+    } else {
         return std::unexpected(decoded.error().error);
     }
+    return add_sound(path, std::move(sound));
+}
+
+std::expected<Sound*, Error> EventStore::add_sound(std::string_view path, Sound&& sound) noexcept {
     std::expected<OwnedText, Error> owned_path = copy_text(path);
-    release_joined();
     if (!owned_path) {
         return std::unexpected(owned_path.error());
     }
-    const std::expected<Sound*, Error> sound = allocator_.create<Sound>(
-        RKAU_MEMORY_TAG_SOUND, Sound{.decoded = std::move(*decoded), .path = *owned_path});
-    if (!sound) {
+    sound.path = *owned_path;
+    const std::expected<Sound*, Error> made =
+        allocator_.create<Sound>(RKAU_MEMORY_TAG_SOUND, std::move(sound));
+    if (!made) {
         release_text(*owned_path);
-        return std::unexpected(sound.error());
+        return made;
     }
-    sounds_.push_back_within_capacity(*sound);
+    sounds_.push_back_within_capacity(*made);
     sound_paths_.insert(static_cast<std::uint32_t>(sounds_.size() - 1), sound_path());
-    return *sound;
+    return made;
 }
 
 std::expected<std::uint32_t, Error> EventStore::find(std::string_view name) const noexcept {
