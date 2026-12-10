@@ -65,7 +65,7 @@ endif()
 
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
 # and a self-test shows that the check finds heap calls.
-rakit_add_heap_check(rakit_audio_heap_check TARGETS rakit_audio)
+rakit_add_heap_check(rakit_audio_heap_check TARGETS rakit_audio rakit_audio_core)
 add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
 rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
     EXPECT_HEAP_CALLS)
@@ -107,3 +107,9 @@ add_executable(rakit_audio_c_host capi/c_host.c)
 target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_desktop)
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
+
+# Module seams: the TOML parser, the event reader and the WAV decoder.
+rakit_add_test(rakit_audio_module_tests
+    SOURCES
+        data/toml_tests.cpp
+    LIBRARIES rakit_audio_core rakit_audio_test_host)

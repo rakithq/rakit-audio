@@ -93,7 +93,26 @@ enum {
     /** @brief The host allocator returned null. */
     RKAU_ERROR_OUT_OF_MEMORY = 4,
     /** @brief The operating system could not write a file. */
-    RKAU_ERROR_FILE_WRITE = 5
+    RKAU_ERROR_FILE_WRITE = 5,
+    /** @brief The host file interface could not give a file. */
+    RKAU_ERROR_FILE_READ = 6,
+    /**
+     * @brief A file has an error, for example a TOML syntax error. The
+     * diagnostics callback gets the place and the cause.
+     */
+    RKAU_ERROR_INVALID_FILE = 7,
+    /** @brief No item has the name that the function looked for. */
+    RKAU_ERROR_NOT_FOUND = 8,
+    /**
+     * @brief A pool with a fixed size from rkau_context_desc is full, for
+     * example the pool of event instances.
+     */
+    RKAU_ERROR_POOL_FULL = 9,
+    /**
+     * @brief A handle names an event instance that ended. The function
+     * changes nothing.
+     */
+    RKAU_ERROR_STALE_HANDLE = 10
 };
 
 /* ------------------------------------------------------------------------

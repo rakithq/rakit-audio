@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <new> // IWYU pragma: keep (placement new in create())
+#include <type_traits>
 #include <utility>
 
 namespace rakit::audio {
@@ -40,6 +42,34 @@ class HostAllocator {
         const HostAllocator self = *this;
         object->~T();
         self.deallocate(object, sizeof(T), alignof(T), tag);
+    }
+
+    // Gets memory for `count` objects of T, with no objects made in it. T must
+    // be trivial, so that the memory can be used as an array of T at once.
+    // Gives the same errors as create().
+    template <class T>
+    [[nodiscard]] std::expected<T*, Error> allocate_array(std::size_t count,
+                                                          rkau_memory_tag tag) const noexcept {
+        static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
+        // A count that does not fit in size_t bytes cannot exist in memory.
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        void* memory = allocate(count * sizeof(T), alignof(T), tag);
+        if (memory == nullptr) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (reinterpret_cast<std::uintptr_t>(memory) % alignof(T) != 0) {
+            deallocate(memory, count * sizeof(T), alignof(T), tag);
+            return std::unexpected(Error::invalid_argument);
+        }
+        return static_cast<T*>(memory);
+    }
+
+    // Releases memory from allocate_array() with the same count and tag.
+    template <class T>
+    void deallocate_array(T* memory, std::size_t count, rkau_memory_tag tag) const noexcept {
+        deallocate(memory, count * sizeof(T), alignof(T), tag);
     }
 
   private:

@@ -43,6 +43,16 @@ rkau_result to_result(Error error) noexcept {
         return RKAU_ERROR_OUT_OF_MEMORY;
     case Error::file_write:
         return RKAU_ERROR_FILE_WRITE;
+    case Error::file_read:
+        return RKAU_ERROR_FILE_READ;
+    case Error::invalid_file:
+        return RKAU_ERROR_INVALID_FILE;
+    case Error::not_found:
+        return RKAU_ERROR_NOT_FOUND;
+    case Error::pool_full:
+        return RKAU_ERROR_POOL_FULL;
+    case Error::stale_handle:
+        return RKAU_ERROR_STALE_HANDLE;
     }
     std::unreachable();
 }
