@@ -36,6 +36,14 @@ jobs:
             cxx: clang++-19
             preset: ci-sanitize
             clang-tidy: true
+          # The thread sanitizer job builds and runs only the stress test of
+          # the two thread roles: the sanitizer runtime has its own operator
+          # new, which the counter of the other tests replaces too.
+          - name: Linux Clang (thread sanitizer)
+            os: ubuntu-24.04
+            cc: clang-19
+            cxx: clang++-19
+            preset: ci-tsan
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
@@ -46,6 +54,11 @@ jobs:
             cc: clang
             cxx: clang++
             preset: ci-sanitize
+          - name: macOS Apple Clang (thread sanitizer)
+            os: macos-15
+            cc: clang
+            cxx: clang++
+            preset: ci-tsan
           - name: Windows MSVC (address sanitizer)
             os: windows-2025
             cc: cl
@@ -84,6 +97,12 @@ jobs:
           cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           }
+
+      # The thread sanitizer of older Clang versions cannot map its memory
+      # with the high-entropy address space layout of new Linux kernels.
+      - name: Use fewer random address bits (thread sanitizer, Linux)
+        if: matrix.preset == 'ci-tsan' && runner.os == 'Linux'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
 
       - name: Show tools
         run: |
