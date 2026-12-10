@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace rakit::test {
@@ -178,6 +179,11 @@ bool matches_golden_wav(std::string_view folder, std::string_view name, const Wa
                         float tolerance) {
     const std::string golden_path = file_name(folder, name, ".wav");
     const std::string actual_path = file_name(folder, name, ".actual.wav");
+    const std::string diff_path = file_name(folder, name, ".diff.wav");
+    // Files of an earlier failed run would show an old failure as current.
+    std::error_code ignored;
+    std::filesystem::remove(to_path(actual_path), ignored);
+    std::filesystem::remove(to_path(diff_path), ignored);
     const std::optional<WavAudio> golden = read_wav(golden_path);
     const auto fail = [&](const std::string& cause) {
         std::printf("golden wav %s: %s\n", golden_path.c_str(), cause.c_str());
@@ -228,7 +234,6 @@ bool matches_golden_wav(std::string_view folder, std::string_view name, const Wa
                   "difference %g",
                   bad_count, static_cast<double>(tolerance), first_bad / channels,
                   first_bad % channels, static_cast<double>(largest));
-    const std::string diff_path = file_name(folder, name, ".diff.wav");
     fail(cause.data());
     if (write_wav(diff_path, diff)) {
         std::printf("  difference (actual minus golden) written to %s\n", diff_path.c_str());

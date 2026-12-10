@@ -49,8 +49,9 @@ bool write_wav(std::string_view path, const WavAudio& audio);
 // `tolerance`. On a difference, prints the cause and writes `actual` to
 // <folder>/<name>.actual.wav. When only the samples are different, it also
 // writes <folder>/<name>.diff.wav (actual minus golden), so that a person can
-// hear and see the difference. Gives true when they match. A missing golden
-// file is a difference.
+// hear and see the difference. It first removes these two files from an
+// earlier run. Gives true when they match. A missing golden file is a
+// difference.
 bool matches_golden_wav(std::string_view folder, std::string_view name, const WavAudio& actual,
                         float tolerance = default_wav_tolerance);
 

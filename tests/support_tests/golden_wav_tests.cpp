@@ -55,6 +55,19 @@ TEST_CASE("golden wav compare passes for a sine that matches the hand-made golde
     CHECK(!exists(RAKIT_AUDIO_GOLDEN_DIR, "sine_440_880_stereo.actual.wav"));
 }
 
+// A failed run leaves its files behind, and a later pass must not show them
+// as a current failure.
+TEST_CASE("golden wav compare removes old actual and diff wav files when it passes") {
+    const TemporaryFolder temporary("golden_wav_stale");
+    const std::string folder = copy_golden(temporary, "sine_440_880_stereo");
+    CHECK(!matches_golden_wav(folder, "sine_440_880_stereo", make_sine(0.5, 0.26)));
+    REQUIRE(exists(folder, "sine_440_880_stereo.actual.wav"));
+    REQUIRE(exists(folder, "sine_440_880_stereo.diff.wav"));
+    CHECK(matches_golden_wav(folder, "sine_440_880_stereo", make_sine(0.5, 0.25)));
+    CHECK(!exists(folder, "sine_440_880_stereo.actual.wav"));
+    CHECK(!exists(folder, "sine_440_880_stereo.diff.wav"));
+}
+
 TEST_CASE("golden wav compare fails for a changed sine and writes the actual and diff wav") {
     const TemporaryFolder temporary("golden_wav_changed");
     const std::string folder = copy_golden(temporary, "sine_440_880_stereo");
