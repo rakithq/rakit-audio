@@ -13,9 +13,11 @@
 
 namespace rakit::audio {
 
-// The slot of a name in a hash table with `mask` + 1 slots: FNV-1a, then the
-// SplitMix64 finalizer, so that similar names spread over all slots.
-[[nodiscard]] inline std::size_t name_slot(std::string_view name, std::size_t mask) noexcept {
+// The slot of a name in a hash table with `mask` + 1 slots: FNV-1a, then
+// `seed`, then the SplitMix64 finalizer, so that similar names spread over
+// all slots. The seed lets one table hold the names of many owners.
+[[nodiscard]] inline std::size_t name_slot(std::string_view name, std::size_t mask,
+                                           std::uint64_t seed = 0) noexcept {
     constexpr std::uint64_t fnv_offset = 0xCBF29CE484222325U;
     constexpr std::uint64_t fnv_prime = 0x100000001B3U;
     constexpr std::uint64_t mix_1 = 0xBF58476D1CE4E5B9U;
@@ -27,6 +29,7 @@ namespace rakit::audio {
     for (const char character : name) {
         hash = (hash ^ static_cast<unsigned char>(character)) * fnv_prime;
     }
+    hash ^= seed;
     hash = (hash ^ (hash >> shift_1)) * mix_1;
     hash = (hash ^ (hash >> shift_2)) * mix_2;
     hash ^= hash >> shift_3;
@@ -34,14 +37,16 @@ namespace rakit::audio {
 }
 
 // An index from names to the positions of a list, so that a search costs
-// the same for each name, also in a long list. It keeps only positions: the
-// owner of the list gives the name of a position with `name_of(position)`.
-class NameIndex {
+// the same for each name, also in a long list. It keeps only positions:
+// `name_of(position)` gives the name of a position in the list.
+template <class NameOf> class NameIndex {
   public:
+    // The result of a search that finds nothing. A search cannot fail, so it
+    // gives its value directly (coding-conventions.md, rule 4.5).
     static constexpr std::uint32_t not_found = 0xFFFFFFFFU;
 
-    NameIndex(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
-        : allocator_(allocator), tag_(tag) {}
+    NameIndex(const HostAllocator& allocator, rkau_memory_tag tag, NameOf name_of) noexcept
+        : allocator_(allocator), tag_(tag), name_of_(name_of) {}
     ~NameIndex() { release(); }
     NameIndex(const NameIndex&) = delete;
     NameIndex& operator=(const NameIndex&) = delete;
@@ -49,8 +54,7 @@ class NameIndex {
     NameIndex& operator=(NameIndex&&) = delete;
 
     // The position with `name`, or not_found.
-    template <class NameOf>
-    [[nodiscard]] std::uint32_t find(std::string_view name, NameOf name_of) const noexcept {
+    [[nodiscard]] std::uint32_t find(std::string_view name) const noexcept {
         if (slots_.empty()) {
             return not_found;
         }
@@ -59,7 +63,7 @@ class NameIndex {
             if (slot == empty_slot) {
                 return not_found;
             }
-            if (name_of(slot - 1) == name) {
+            if (name_of_(slot - 1) == name) {
                 return slot - 1;
             }
         }
@@ -67,9 +71,7 @@ class NameIndex {
 
     // Makes room for positions 0 to `count` - 1, so that insert() cannot
     // fail. The index keeps positions 0 to `used` - 1.
-    template <class NameOf>
-    std::expected<void, Error> reserve(std::size_t count, std::size_t used,
-                                       NameOf name_of) noexcept {
+    std::expected<void, Error> reserve(std::size_t count, std::size_t used) noexcept {
         // At most half of the slots are in use, so that a search ends soon.
         if (count * 2 <= slots_.size()) {
             return {};
@@ -86,14 +88,14 @@ class NameIndex {
         }
         release();
         slots_ = std::span(*memory, slot_count);
-        keep_first(used, name_of);
+        keep_first(used);
         return {};
     }
 
     // Adds `position`, which has a name that the index does not have yet.
     // Call reserve() first.
-    template <class NameOf> void insert(std::uint32_t position, NameOf name_of) noexcept {
-        std::size_t index = name_slot(name_of(position), mask());
+    void insert(std::uint32_t position) noexcept {
+        std::size_t index = name_slot(name_of_(position), mask());
         while (slots_[index] != empty_slot) {
             index = (index + 1) & mask();
         }
@@ -102,10 +104,10 @@ class NameIndex {
 
     // Keeps only positions 0 to `count` - 1, with no allocation, for a list
     // that lost the items after them.
-    template <class NameOf> void keep_first(std::size_t count, NameOf name_of) noexcept {
+    void keep_first(std::size_t count) noexcept {
         std::ranges::fill(slots_, empty_slot);
         for (std::size_t position = 0; position < count; ++position) {
-            insert(static_cast<std::uint32_t>(position), name_of);
+            insert(static_cast<std::uint32_t>(position));
         }
     }
 
@@ -124,6 +126,7 @@ class NameIndex {
 
     HostAllocator allocator_;
     rkau_memory_tag tag_;
+    NameOf name_of_;
     std::span<std::uint32_t> slots_;
 };
 

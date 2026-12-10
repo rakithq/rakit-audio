@@ -530,6 +530,7 @@ TEST_CASE("event file load loads a broken or missing sound file once for all its
     REQUIRE(context.ok());
     REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
     CHECK(host.files.loads("bad.wav") == 1);
+    CHECK(host.files.loads("gone.wav") == 1);
     // Each event gets the warning at its own sound path.
     CHECK(host.diagnostics.text() ==
           "warning events.toml:2:11 cannot use the sound file 'bad.wav': the file is not a WAV "
@@ -542,6 +543,26 @@ TEST_CASE("event file load loads a broken or missing sound file once for all its
     REQUIRE(rkau_event_play(context.get(), find(context.get(), "b"), &instance) == RKAU_OK);
     update(context.get());
     CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+}
+
+TEST_CASE("a later event file load asks the host again for a sound file that failed") {
+    TestHost host;
+    host.files.add("first.toml", "[events.a]\nsounds = ['late.wav']\n");
+    host.files.add("second.toml", "[events.b]\nsounds = ['late.wav']\n");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "first.toml") == RKAU_OK);
+    CHECK(host.diagnostics.text() ==
+          "warning first.toml:2:11 the host cannot give the sound file 'late.wav'\n");
+    // The file exists now, for example after the designer copied it.
+    host.files.add("late.wav", fixture("input_tone_16bit_mono.wav"));
+    REQUIRE(load(context.get(), "second.toml") == RKAU_OK);
+    CHECK(host.files.loads("late.wav") == 2);
+    CHECK(host.diagnostics.text() ==
+          "warning first.toml:2:11 the host cannot give the sound file 'late.wav'\n");
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "b"), nullptr) == RKAU_OK);
+    update(context.get());
+    CHECK(peak(render(context.get(), 480)) > 0.4F);
 }
 
 TEST_CASE("event file load gives the line and column of a TOML error and loads nothing") {
@@ -821,8 +842,8 @@ double seconds_to_load(rkau_context* context, const std::string& path) {
 
 // The checks for names that other files have and for sounds that are loaded
 // must not scan all loaded events and sounds: the 5th file of 16,000 events
-// once took 3.6 seconds. The time of a late load is compared with the time
-// of the first one on the same machine.
+// once took 3.6 seconds. The test compares the time of a late load with the
+// time of the first one on the same machine.
 TEST_CASE("event file load takes about the same time for each file of the same size") {
     TestHost host;
     constexpr int files = 6;

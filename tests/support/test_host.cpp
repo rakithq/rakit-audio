@@ -172,8 +172,10 @@ std::size_t MemoryFiles::loads(std::string_view path) const {
 rkau_result MemoryFiles::load(void* user_data, const char* path, std::size_t path_length,
                               const void** out_data, std::size_t* out_size) noexcept {
     auto* self = static_cast<MemoryFiles*>(user_data);
-    const auto file = self->files_.find(std::string_view(path, path_length));
+    const std::string_view name(path, path_length);
+    const auto file = self->files_.find(name);
     if (file == self->files_.end()) {
+        ++self->loads_[std::string(name)];
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     *out_data = file->second.data();

@@ -25,8 +25,6 @@ struct OwnedText {
     [[nodiscard]] std::string_view view() const noexcept { return {data, size}; }
 };
 
-// A decoded sound file. Its address never changes, so that the mixer can
-// keep a pointer to its samples while the game thread loads more files.
 // The ways a sound file can fail to load.
 enum class SoundProblem : std::uint8_t {
     none,
@@ -36,8 +34,10 @@ enum class SoundProblem : std::uint8_t {
     undecodable,
 };
 
-// A sound file. A file that failed stays too, so that each event that names
-// it gets the warning but the host loads it only once.
+// A sound file. Its address never changes, so that the mixer can keep a
+// pointer to its samples while the game thread loads more files. A file
+// that failed stays too, so that each event of one load that names it gets
+// the warning but the host gives it once. A later load asks the host again.
 struct Sound {
     codec::DecodedSound decoded;
     // The path that the host file interface got.
@@ -45,6 +45,8 @@ struct Sound {
     SoundProblem problem = SoundProblem::none;
     // Static text from the decoder, for an undecodable file.
     std::string_view reason;
+    // The load that last asked the host for the file.
+    std::uint32_t load_number = 0;
 };
 
 struct Event {
@@ -88,8 +90,8 @@ class EventStore {
     [[nodiscard]] std::expected<const Sound*, Error>
     find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
                        const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
-    [[nodiscard]] std::expected<Sound*, Error>
-    load_sound(std::string_view path, const rkau_file_interface& files) noexcept;
+    [[nodiscard]] std::expected<Sound, Error> read_sound(std::string_view path,
+                                                         const rkau_file_interface& files) noexcept;
     [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view path,
                                                          Sound&& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
@@ -97,19 +99,27 @@ class EventStore {
                const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
 
     // The name of an event and the path of a sound, for the indexes.
-    [[nodiscard]] auto event_name() const noexcept {
-        return [this](std::uint32_t position) noexcept { return events_[position].name.view(); };
-    }
-    [[nodiscard]] auto sound_path() const noexcept {
-        return [this](std::uint32_t position) noexcept { return sounds_[position]->path.view(); };
-    }
+    struct EventName {
+        const Array<Event>* events;
+        std::string_view operator()(std::uint32_t position) const noexcept {
+            return (*events)[position].name.view();
+        }
+    };
+    struct SoundPath {
+        const Array<Sound*>* sounds;
+        std::string_view operator()(std::uint32_t position) const noexcept {
+            return (*sounds)[position]->path.view();
+        }
+    };
 
     HostAllocator allocator_;
     Array<Sound*> sounds_;
     Array<Event> events_;
     Array<OwnedText> files_;
-    NameIndex event_names_;
-    NameIndex sound_paths_;
+    NameIndex<EventName> event_names_;
+    NameIndex<SoundPath> sound_paths_;
+    // Counts the loads, for Sound::load_number.
+    std::uint32_t load_count_ = 0;
 };
 
 } // namespace rakit::audio

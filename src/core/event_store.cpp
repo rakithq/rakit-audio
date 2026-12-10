@@ -73,8 +73,8 @@ std::size_t folder_length(std::string_view path) noexcept {
 EventStore::EventStore(const HostAllocator& allocator) noexcept
     : allocator_(allocator), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
       events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT),
-      event_names_(allocator, RKAU_MEMORY_TAG_EVENT),
-      sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT) {}
+      event_names_(allocator, RKAU_MEMORY_TAG_EVENT, EventName{.events = &events_}),
+      sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT, SoundPath{.sounds = &sounds_}) {}
 
 EventStore::~EventStore() {
     for (Sound* sound : sounds_.span()) {
@@ -94,6 +94,7 @@ std::expected<void, Error> EventStore::load(std::string_view path, const rkau_fi
     if (files.load == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
+    ++load_count_;
     for (const OwnedText& file : files_.span()) {
         if (file.view() == path) {
             return std::unexpected(Error::invalid_argument);
@@ -157,12 +158,12 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
         return reserved;
     }
     if (const std::expected<void, Error> reserved =
-            event_names_.reserve(events_.size() + definitions.size(), events_.size(), event_name());
+            event_names_.reserve(events_.size() + definitions.size(), events_.size());
         !reserved) {
         return reserved;
     }
     if (const std::expected<void, Error> reserved =
-            sound_paths_.reserve(sounds_.size() + definitions.size(), sounds_.size(), sound_path());
+            sound_paths_.reserve(sounds_.size() + definitions.size(), sounds_.size());
         !reserved) {
         return reserved;
     }
@@ -203,7 +204,7 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
             allocator_.destroy(sounds_[index], RKAU_MEMORY_TAG_SOUND);
         }
         sounds_.truncate(sounds_before);
-        sound_paths_.keep_first(sounds_before, sound_path());
+        sound_paths_.keep_first(sounds_before);
         if (file) {
             release_text(*file);
         }
@@ -212,7 +213,7 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
     const std::size_t events_before = events_.size();
     events_.append_within_capacity(added.span());
     for (std::size_t position = events_before; position < events_.size(); ++position) {
-        event_names_.insert(static_cast<std::uint32_t>(position), event_name());
+        event_names_.insert(static_cast<std::uint32_t>(position));
     }
     files_.push_back_within_capacity(*file);
     return {};
@@ -238,16 +239,31 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
     };
 
     Sound* sound = nullptr;
-    if (const std::uint32_t found = sound_paths_.find(path, sound_path());
-        found != NameIndex::not_found) {
+    if (const std::uint32_t found = sound_paths_.find(path);
+        found != decltype(sound_paths_)::not_found) {
         sound = sounds_[found];
-    } else {
-        const std::expected<Sound*, Error> loaded = load_sound(path, files);
-        if (!loaded) {
-            release_joined();
-            return std::unexpected(loaded.error());
+        // A file that failed in an earlier load: the host can have it now.
+        // No event and no voice uses a failed sound, so it can change.
+        if (sound->problem != SoundProblem::none && sound->load_number != load_count_) {
+            std::expected<Sound, Error> read = read_sound(path, files);
+            if (!read) {
+                release_joined();
+                return std::unexpected(read.error());
+            }
+            sound->decoded = std::move(read->decoded);
+            sound->problem = read->problem;
+            sound->reason = read->reason;
+            sound->load_number = load_count_;
         }
-        sound = *loaded;
+    } else {
+        std::expected<Sound, Error> read = read_sound(path, files);
+        const std::expected<Sound*, Error> added =
+            read ? add_sound(path, std::move(*read)) : std::unexpected(read.error());
+        if (!added) {
+            release_joined();
+            return std::unexpected(added.error());
+        }
+        sound = *added;
     }
     release_joined();
     if (sound->problem == SoundProblem::none) {
@@ -268,16 +284,17 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
     return nullptr;
 }
 
-std::expected<Sound*, Error> EventStore::load_sound(std::string_view path,
-                                                    const rkau_file_interface& files) noexcept {
+std::expected<Sound, Error> EventStore::read_sound(std::string_view path,
+                                                   const rkau_file_interface& files) noexcept {
     Sound sound;
+    sound.load_number = load_count_;
     std::expected<codec::DecodedSound, codec::WavFailure> decoded =
         std::unexpected(codec::WavFailure{});
     {
         HostFile file(files);
         if (!file.load(path)) {
             sound.problem = SoundProblem::unreadable;
-            return add_sound(path, std::move(sound));
+            return sound;
         }
         decoded = codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
     }
@@ -289,7 +306,7 @@ std::expected<Sound*, Error> EventStore::load_sound(std::string_view path,
     } else {
         return std::unexpected(decoded.error().error);
     }
-    return add_sound(path, std::move(sound));
+    return sound;
 }
 
 std::expected<Sound*, Error> EventStore::add_sound(std::string_view path, Sound&& sound) noexcept {
@@ -305,13 +322,13 @@ std::expected<Sound*, Error> EventStore::add_sound(std::string_view path, Sound&
         return made;
     }
     sounds_.push_back_within_capacity(*made);
-    sound_paths_.insert(static_cast<std::uint32_t>(sounds_.size() - 1), sound_path());
+    sound_paths_.insert(static_cast<std::uint32_t>(sounds_.size() - 1));
     return made;
 }
 
 std::expected<std::uint32_t, Error> EventStore::find(std::string_view name) const noexcept {
-    const std::uint32_t found = event_names_.find(name, event_name());
-    if (found == NameIndex::not_found) {
+    const std::uint32_t found = event_names_.find(name);
+    if (found == decltype(event_names_)::not_found) {
         return std::unexpected(Error::not_found);
     }
     return found + 1;

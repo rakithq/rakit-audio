@@ -5,6 +5,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/name_index.hpp"
 #include "core/utf8.hpp"
 #include "rakit_audio.h"
 
@@ -231,8 +232,8 @@ class TomlParser {
         return fail_at(position(), message);
     }
 
-    // The message builder is made here, not in the frame of the caller,
-    // because some callers are on the stack once for each nesting level.
+    // This function makes the message builder, not its caller, because some
+    // callers are on the stack once for each nesting level.
     RAKIT_AUDIO_NOINLINE std::unexpected<Error> fail_at(SourcePosition where,
                                                         std::string_view message) noexcept {
         return fail(where, MessageBuilder().append(message));
@@ -319,26 +320,12 @@ class TomlParser {
 
     [[nodiscard]] std::size_t slot_mask() const noexcept { return key_slots_.size() - 1; }
 
+    // The slot of a key of `table`: the address of the table is the seed, so
+    // that one hash table holds the keys of all tables.
     [[nodiscard]] std::size_t slot_of(const TomlValue* table,
                                       std::string_view name) const noexcept {
-        // FNV-1a over the key, then the address of the table, then the
-        // SplitMix64 finalizer, so that similar keys spread over all slots.
-        constexpr std::uint64_t fnv_offset = 0xCBF29CE484222325U;
-        constexpr std::uint64_t fnv_prime = 0x100000001B3U;
-        constexpr std::uint64_t mix_1 = 0xBF58476D1CE4E5B9U;
-        constexpr std::uint64_t mix_2 = 0x94D049BB133111EBU;
-        constexpr unsigned shift_1 = 30;
-        constexpr unsigned shift_2 = 27;
-        constexpr unsigned shift_3 = 31;
-        std::uint64_t hash = fnv_offset;
-        for (const char character : name) {
-            hash = (hash ^ static_cast<unsigned char>(character)) * fnv_prime;
-        }
-        hash ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(table));
-        hash = (hash ^ (hash >> shift_1)) * mix_1;
-        hash = (hash ^ (hash >> shift_2)) * mix_2;
-        hash ^= hash >> shift_3;
-        return static_cast<std::size_t>(hash) & slot_mask();
+        return name_slot(name, slot_mask(),
+                         static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(table)));
     }
 
     void insert_key(const KeySlot& key) noexcept {
