@@ -133,10 +133,6 @@ class DesktopFiles {
 
     [[nodiscard]] rkau_result load(std::string_view path, const void** out_data,
                                    std::size_t* out_size) const noexcept {
-        // An empty path would name the root folder itself.
-        if (path.empty()) {
-            return RKAU_ERROR_FILE_READ;
-        }
         if (root_size_ == 0 || is_absolute(path)) {
             return read_file(path, out_data, out_size);
         }
