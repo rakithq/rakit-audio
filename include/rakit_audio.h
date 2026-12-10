@@ -93,7 +93,26 @@ enum {
     /** @brief The host allocator returned null. */
     RKAU_ERROR_OUT_OF_MEMORY = 4,
     /** @brief The operating system could not write a file. */
-    RKAU_ERROR_FILE_WRITE = 5
+    RKAU_ERROR_FILE_WRITE = 5,
+    /** @brief The host file interface could not give a file. */
+    RKAU_ERROR_FILE_READ = 6,
+    /**
+     * @brief A file has an error, for example a TOML syntax error. The
+     * diagnostics callback gets the place and the cause.
+     */
+    RKAU_ERROR_INVALID_FILE = 7,
+    /** @brief No item has the name that the function looked for. */
+    RKAU_ERROR_NOT_FOUND = 8,
+    /**
+     * @brief A pool with a fixed size from rkau_context_desc is full, for
+     * example the pool of event instances.
+     */
+    RKAU_ERROR_POOL_FULL = 9,
+    /**
+     * @brief A handle names an event instance that ended. The function
+     * changes nothing.
+     */
+    RKAU_ERROR_STALE_HANDLE = 10
 };
 
 /* ------------------------------------------------------------------------
@@ -104,7 +123,21 @@ enum {
 typedef uint32_t rkau_memory_tag;
 enum {
     /** @brief The context object. */
-    RKAU_MEMORY_TAG_CONTEXT = 0
+    RKAU_MEMORY_TAG_CONTEXT = 0,
+    /**
+     * @brief The fixed-size pools of the context: voices, event instances
+     * and commands. Their sizes come from rkau_context_desc.
+     */
+    RKAU_MEMORY_TAG_POOL = 1,
+    /** @brief The events of loaded event files, with their names and paths. */
+    RKAU_MEMORY_TAG_EVENT = 2,
+    /** @brief The decoded samples of sound files. */
+    RKAU_MEMORY_TAG_SOUND = 3,
+    /**
+     * @brief Work memory of one call, for example of a file load. The library
+     * releases it before the call returns.
+     */
+    RKAU_MEMORY_TAG_TEMPORARY = 4
 };
 
 /**
@@ -211,7 +244,11 @@ typedef struct rkau_diagnostic {
 
 /**
  * @brief The host callback for warnings and errors in files. The library
- * calls it only on the game thread.
+ * calls it only on the game thread, during rkau_event_file_load.
+ *
+ * The callback can call the game thread functions of the context, except
+ * rkau_event_file_load and rkau_context_destroy: these give
+ * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
  */
@@ -241,6 +278,15 @@ typedef struct rkau_context rkau_context;
 #define RKAU_MIN_SAMPLE_RATE 8000u
 /** @brief The highest sample rate of a context, in frames per second. */
 #define RKAU_MAX_SAMPLE_RATE 192000u
+
+/** @brief The largest size of each pool in rkau_context_desc. */
+#define RKAU_MAX_POOL_SIZE 65536u
+/** @brief The number of voices when rkau_context_desc.max_voices is 0. */
+#define RKAU_DEFAULT_MAX_VOICES 64u
+/** @brief The number of instances when rkau_context_desc.max_instances is 0. */
+#define RKAU_DEFAULT_MAX_INSTANCES 256u
+/** @brief The queue room when rkau_context_desc.max_commands is 0. */
+#define RKAU_DEFAULT_MAX_COMMANDS 1024u
 
 /**
  * @brief The settings for a new context.
@@ -278,6 +324,24 @@ typedef struct rkau_context_desc {
      * diagnostics.
      */
     rkau_diagnostic_callback diagnostics;
+    /**
+     * @brief The most voices that play at one time, from 1 to
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_VOICES. A voice plays one
+     * sound file.
+     */
+    uint32_t max_voices;
+    /**
+     * @brief The most event instances that exist at one time, from 1 to
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_INSTANCES.
+     */
+    uint32_t max_instances;
+    /**
+     * @brief The room of the queue of changes from the game thread to the
+     * audio thread, from 1 to RKAU_MAX_POOL_SIZE. 0 gives
+     * RKAU_DEFAULT_MAX_COMMANDS. The library rounds it up to a power of two.
+     * Changes that do not fit wait for the next rkau_context_update.
+     */
+    uint32_t max_commands;
 } rkau_context_desc;
 
 /**
@@ -299,7 +363,9 @@ RKAU_API rkau_result rkau_context_create(const rkau_context_desc* desc, rkau_con
  * rkau_context_render for this context.
  *
  * @param context The context, or null. A null context does nothing.
- * @return RKAU_OK.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when the diagnostics
+ * callback of a load of this context calls it: the load still uses the
+ * context, so the function does nothing.
  */
 RKAU_API rkau_result rkau_context_destroy(rkau_context* context);
 
@@ -321,6 +387,106 @@ RKAU_API rkau_result rkau_context_destroy(rkau_context* context);
  */
 RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frames,
                                          uint32_t frame_count);
+
+/**
+ * @brief Moves the game logic of the context forward. Call it once for each
+ * frame of the game, on the game thread.
+ *
+ * It sends the plays and stops since the last update to the audio thread,
+ * and ends the event instances whose sound stopped. It allocates no memory.
+ *
+ * @param context The context.
+ * @param delta_seconds The game time since the last update, 0 or more. The
+ * host controls the time, so that it can pause the game logic.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seconds);
+
+/* ------------------------------------------------------------------------
+ * Events
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a sound event of a context. 0 is never an event id.
+ */
+typedef uint32_t rkau_event_id;
+
+/**
+ * @brief Names one event instance. 0 is never a handle. A handle of an
+ * instance that ended is stale: functions give RKAU_ERROR_STALE_HANDLE for it
+ * and change nothing.
+ */
+typedef uint64_t rkau_instance;
+
+/**
+ * @brief Loads an event file (TOML) and the sound files of its events
+ * through the file interface of the context.
+ *
+ * Each event is a table [events.NAME] with `sounds`, a list of paths
+ * relative to the folder of the event file, and an optional `bus`. A sound
+ * file is a WAV file with 16-bit or 24-bit PCM or 32-bit float samples, 1
+ * or 2 channels, and 1000 to 384000 frames per second. The diagnostics
+ * callback gets each warning and error. A missing or broken sound file, or
+ * an event with no sound path, is a warning: the event loads and plays no
+ * sound. On failure, the context does not change.
+ *
+ * @param context The context.
+ * @param path The path of the event file (UTF-8, `path_length` bytes, with
+ * no terminating zero), as the file interface takes it.
+ * @param path_length The length of `path` in bytes.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the context has
+ * no file interface, the path is loaded already, or the diagnostics callback
+ * of a load calls it), RKAU_ERROR_FILE_READ, RKAU_ERROR_INVALID_FILE or
+ * RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_API rkau_result rkau_event_file_load(rkau_context* context, const char* path,
+                                          size_t path_length);
+
+/**
+ * @brief Finds a sound event by its name. Call it once, not for each frame.
+ *
+ * @param context The context.
+ * @param name The name of the event (UTF-8, `name_length` bytes, with no
+ * terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_event Gets the id of the event, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND.
+ */
+RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, size_t name_length,
+                                     rkau_event_id* out_event);
+
+/**
+ * @brief Plays a new instance of a sound event. The sound starts at the
+ * next rkau_context_update.
+ *
+ * @param context The context.
+ * @param event An id from rkau_event_find.
+ * @param out_instance Gets the handle of the new instance, or 0 on failure.
+ * Can be null when the host does not need the handle (fire and forget).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_POOL_FULL
+ * (no free instance or voice).
+ */
+RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
+                                     rkau_instance* out_instance);
+
+/* ------------------------------------------------------------------------
+ * Event instances
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Stops an event instance with a fade out. The fade starts at the
+ * next rkau_context_update. A second stop starts a new fade from the volume
+ * at that time.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param fade_seconds The time of the fade, 0 or more. The volume goes down
+ * in a straight line to 0. 0 stops the instance at once.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
+ * RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
+                                        float fade_seconds);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,69 @@
+#include "rakit_audio.h"
+
+#include "capi/capi.hpp"
+#include "core/error.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <string_view>
+
+using rakit::audio::Error;
+using rakit::audio::capi::from_handle;
+using rakit::audio::capi::to_result;
+
+extern "C" rkau_result rkau_event_file_load(rkau_context* context, const char* path,
+                                            std::size_t path_length) {
+    if (context == nullptr || (path == nullptr && path_length > 0)) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> loaded =
+        from_handle(context)->load_event_file(std::string_view(path, path_length));
+    return loaded ? RKAU_OK : to_result(loaded.error());
+}
+
+extern "C" rkau_result rkau_event_find(rkau_context* context, const char* name,
+                                       std::size_t name_length, rkau_event_id* out_event) {
+    if (out_event == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    *out_event = 0;
+    if (context == nullptr || (name == nullptr && name_length > 0)) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint32_t, Error> event =
+        from_handle(context)->find_event(std::string_view(name, name_length));
+    if (!event) {
+        return to_result(event.error());
+    }
+    *out_event = *event;
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
+                                       rkau_instance* out_instance) {
+    if (out_instance != nullptr) {
+        *out_instance = 0;
+    }
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint64_t, Error> instance = from_handle(context)->play_event(event);
+    if (!instance) {
+        return to_result(instance.error());
+    }
+    if (out_instance != nullptr) {
+        *out_instance = *instance;
+    }
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
+                                          float fade_seconds) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> stopped =
+        from_handle(context)->stop_instance(instance, fade_seconds);
+    return stopped ? RKAU_OK : to_result(stopped.error());
+}

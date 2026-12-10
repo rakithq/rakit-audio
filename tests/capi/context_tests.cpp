@@ -3,6 +3,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 using rakit::test::TestContext;
@@ -184,6 +185,67 @@ TEST_CASE("context create gives out of memory when the allocator has no memory")
     auto* context = reinterpret_cast<rkau_context*>(&host);
     CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_OUT_OF_MEMORY);
     CHECK(context == nullptr);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("context create gives out of memory at each failed allocation and leaks nothing") {
+    for (std::size_t allowed = 0;; ++allowed) {
+        TestHost host;
+        host.allocator.fail_after(allowed);
+        const rkau_context_desc desc = host.context_desc();
+        rkau_context* context = nullptr;
+        const rkau_result result = rkau_context_create(&desc, &context);
+        rkau_context_destroy(context);
+        CHECK(host.allocator.live_allocations() == 0);
+        if (result == RKAU_OK) {
+            CHECK(allowed > 0);
+            break;
+        }
+        CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
+        CHECK(context == nullptr);
+    }
+}
+
+TEST_CASE("context create takes pool sizes up to the limit, and 0 gives the defaults") {
+    TestHost host;
+    rkau_context_desc desc = host.context_desc();
+    rkau_context* context = nullptr;
+    desc.max_voices = 1;
+    desc.max_instances = 1;
+    desc.max_commands = 1;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    rkau_context_destroy(context);
+    desc.max_voices = RKAU_MAX_POOL_SIZE;
+    desc.max_instances = RKAU_MAX_POOL_SIZE;
+    desc.max_commands = RKAU_MAX_POOL_SIZE;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    rkau_context_destroy(context);
+    const std::size_t large = host.allocator.peak_bytes(RKAU_MEMORY_TAG_POOL);
+    desc.max_voices = 0;
+    desc.max_instances = 0;
+    desc.max_commands = 0;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_POOL) > 0);
+    CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_POOL) < large / 16);
+    rkau_context_destroy(context);
+}
+
+TEST_CASE("context create rejects a pool size above the limit") {
+    TestHost host;
+    rkau_context* context = nullptr;
+    for (int field = 0; field < 3; ++field) {
+        rkau_context_desc desc = host.context_desc();
+        const std::uint32_t too_large = RKAU_MAX_POOL_SIZE + 1;
+        if (field == 0) {
+            desc.max_voices = too_large;
+        } else if (field == 1) {
+            desc.max_instances = too_large;
+        } else {
+            desc.max_commands = too_large;
+        }
+        CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_ARGUMENT);
+        CHECK(context == nullptr);
+    }
     CHECK(host.allocator.live_allocations() == 0);
 }
 

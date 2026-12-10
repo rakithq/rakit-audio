@@ -12,6 +12,11 @@ enum class Error : std::uint8_t {
     version_mismatch,
     out_of_memory,
     file_write,
+    file_read,
+    invalid_file,
+    not_found,
+    pool_full,
+    stale_handle,
 };
 
 } // namespace rakit::audio

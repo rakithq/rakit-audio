@@ -20,11 +20,27 @@ include(RakitBuild)
 option(RAKIT_AUDIO_BUILD_TESTS "Build the tests of Rakit Audio" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for development only)" OFF)
 
+# The core: all behavior, in C++, with the data module and the decoders.
+# Internal; tests at module seams use it.
+add_library(rakit_audio_core OBJECT
+    src/codec/wav.cpp
+    src/core/context.cpp
+    src/core/decimal.cpp
+    src/core/event_store.cpp
+    src/core/instance_pool.cpp
+    src/core/mixer.cpp
+    src/data/event_reader.cpp
+    src/data/toml.cpp)
+target_include_directories(rakit_audio_core PUBLIC include src)
+target_compile_definitions(rakit_audio_core PRIVATE
+    $<$<BOOL:${BUILD_SHARED_LIBS}>:RKAU_SHARED RKAU_BUILD>)
+
 # The public library: the stable C API over the core.
 add_library(rakit_audio
     src/capi/context.cpp
-    src/core/context.cpp
-    src/capi/version.cpp)
+    src/capi/event.cpp
+    src/capi/version.cpp
+    $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)
 target_include_directories(rakit_audio PRIVATE src)
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})

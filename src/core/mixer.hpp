@@ -1,0 +1,59 @@
+#pragma once
+
+#include "codec/wav.hpp"
+#include "core/command_queue.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <span>
+
+namespace rakit::audio {
+
+// The state of one voice. Only the audio thread reads or writes it.
+struct Voice {
+    const codec::DecodedSound* sound = nullptr;
+    // The play position in frames of the sound, as a 32.32 fixed-point
+    // number, and the step for each output frame.
+    std::uint64_t position = 0;
+    std::uint64_t step = 0;
+    float gain = 1.0F;
+    // A fade out: the gain at its start, its length and the frames left.
+    float fade_start = 1.0F;
+    std::uint32_t fade_frames = 0;
+    std::uint32_t fade_left = 0;
+    bool active = false;
+};
+
+// One voice and its "finished" flag, which the audio thread sets when the
+// voice stops and the game thread reads.
+struct VoiceSlot {
+    Voice voice;
+    std::atomic<bool> finished{false};
+};
+
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+// The mixer: plays voices into the output on the audio thread.
+class Mixer {
+  public:
+    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t sample_rate,
+          std::uint32_t channel_count) noexcept
+        : voices_(voices), commands_(&commands), sample_rate_(sample_rate),
+          channel_count_(channel_count) {}
+
+    // Applies the commands that came, then adds all voices to `block`, which
+    // has `frame_count` frames of silence.
+    void render_block(float* block, std::uint32_t frame_count) noexcept;
+
+  private:
+    void apply(const Command& command) noexcept;
+    void mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept;
+    static void finish(VoiceSlot& slot) noexcept;
+
+    std::span<VoiceSlot> voices_;
+    CommandQueue* commands_;
+    std::uint32_t sample_rate_;
+    std::uint32_t channel_count_;
+};
+
+} // namespace rakit::audio

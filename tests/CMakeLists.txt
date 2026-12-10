@@ -65,7 +65,7 @@ endif()
 
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
 # and a self-test shows that the check finds heap calls.
-rakit_add_heap_check(rakit_audio_heap_check TARGETS rakit_audio)
+rakit_add_heap_check(rakit_audio_heap_check TARGETS rakit_audio rakit_audio_core)
 add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
 rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
     EXPECT_HEAP_CALLS)
@@ -90,9 +90,21 @@ target_compile_definitions(rakit_audio_support_tests PRIVATE
 rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/context_tests.cpp
+        capi/event_tests.cpp
         capi/render_tests.cpp
         capi/version_tests.cpp
-    LIBRARIES rakit::audio rakit_audio_test_host rakit_test_new_counter)
+    LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter)
+target_compile_definitions(rakit_audio_capi_tests PRIVATE
+    RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+
+# The stress test of the two thread roles. CI runs it with ThreadSanitizer
+# too (the ci-tsan preset builds and runs only this test).
+find_package(Threads REQUIRED)
+rakit_add_test(rakit_audio_thread_tests
+    SOURCES capi/thread_tests.cpp
+    LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav Threads::Threads)
+target_compile_definitions(rakit_audio_thread_tests PRIVATE
+    RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_audio_desktop_tests
@@ -107,3 +119,15 @@ add_executable(rakit_audio_c_host capi/c_host.c)
 target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_desktop)
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
+
+# Module seams: the TOML parser, the event reader and the WAV decoder.
+rakit_add_test(rakit_audio_module_tests
+    SOURCES
+        codec/wav_tests.cpp
+        data/event_reader_tests.cpp
+        data/toml_tests.cpp
+    LIBRARIES rakit_audio_core rakit_audio_test_host)
+# Sanitizers and debug builds make stack frames much larger, so a test of
+# stack use needs to know.
+target_compile_definitions(rakit_audio_module_tests PRIVATE
+    RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)

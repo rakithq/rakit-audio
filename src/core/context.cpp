@@ -1,27 +1,170 @@
 #include "core/context.hpp"
 
+#include "core/command_queue.hpp"
+#include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
+#include "core/instance_pool.hpp"
+#include "core/mixer.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
+#include <string_view>
 
 namespace rakit::audio {
+namespace {
+
+// The pools of a context, made one by one. On failure, the destructor
+// releases the ones that it has.
+class PoolMaker {
+  public:
+    explicit PoolMaker(const HostAllocator& allocator) noexcept : allocator_(allocator) {}
+    ~PoolMaker() {
+        if (!kept_) {
+            release(allocator_, pools_);
+        }
+    }
+    PoolMaker(const PoolMaker&) = delete;
+    PoolMaker& operator=(const PoolMaker&) = delete;
+    PoolMaker(PoolMaker&&) = delete;
+    PoolMaker& operator=(PoolMaker&&) = delete;
+
+    std::expected<void, Error> make(const ContextSettings& settings) noexcept {
+        const std::expected<Instance*, Error> instances =
+            allocator_.create_array<Instance>(settings.max_instances, RKAU_MEMORY_TAG_POOL);
+        if (!instances) {
+            return std::unexpected(instances.error());
+        }
+        pools_.instances = std::span(*instances, settings.max_instances);
+        const std::expected<VoiceSlot*, Error> voices =
+            allocator_.create_array<VoiceSlot>(settings.max_voices, RKAU_MEMORY_TAG_POOL);
+        if (!voices) {
+            return std::unexpected(voices.error());
+        }
+        pools_.voices = std::span(*voices, settings.max_voices);
+        const std::expected<std::uint32_t*, Error> free_voices =
+            allocator_.allocate_array<std::uint32_t>(settings.max_voices, RKAU_MEMORY_TAG_POOL);
+        if (!free_voices) {
+            return std::unexpected(free_voices.error());
+        }
+        pools_.free_voices = std::span(*free_voices, settings.max_voices);
+        // The queue needs a power of two (CommandQueue).
+        const std::uint32_t command_count = std::bit_ceil(settings.max_commands);
+        const std::expected<Command*, Error> commands =
+            allocator_.create_array<Command>(command_count, RKAU_MEMORY_TAG_POOL);
+        if (!commands) {
+            return std::unexpected(commands.error());
+        }
+        pools_.commands = std::span(*commands, command_count);
+        return {};
+    }
+
+    // Gives the pools to the caller, who releases them.
+    ContextPools keep() noexcept {
+        kept_ = true;
+        return pools_;
+    }
+
+    static void release(const HostAllocator& allocator, const ContextPools& pools) noexcept {
+        if (pools.instances.data() != nullptr) {
+            allocator.deallocate_array(pools.instances.data(), pools.instances.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.voices.data() != nullptr) {
+            allocator.deallocate_array(pools.voices.data(), pools.voices.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.free_voices.data() != nullptr) {
+            allocator.deallocate_array(pools.free_voices.data(), pools.free_voices.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.commands.data() != nullptr) {
+            allocator.deallocate_array(pools.commands.data(), pools.commands.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+    }
+
+  private:
+    HostAllocator allocator_;
+    ContextPools pools_;
+    bool kept_ = false;
+};
+
+} // namespace
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
                                                const ContextSettings& settings) noexcept {
-    return allocator.create<Context>(RKAU_MEMORY_TAG_CONTEXT, allocator, settings);
+    PoolMaker maker(allocator);
+    if (const std::expected<void, Error> made = maker.make(settings); !made) {
+        return std::unexpected(made.error());
+    }
+    const std::expected<Context*, Error> context =
+        allocator.create<Context>(RKAU_MEMORY_TAG_CONTEXT, allocator, settings, maker.keep());
+    if (!context) {
+        // The context did not take the pools.
+        PoolMaker::release(allocator, maker.keep());
+    }
+    return context;
 }
 
 void Context::destroy(Context* context) noexcept {
     context->allocator_.destroy(context, RKAU_MEMORY_TAG_CONTEXT);
 }
 
-void Context::render(float* out_frames, std::uint32_t frame_count) const noexcept {
+Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
+                 const ContextPools& pools) noexcept
+    : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
+      mixer_(pools.voices, commands_, settings.sample_rate, settings.channel_count),
+      instances_(pools.instances, pools.voices, pools.free_voices, commands_), events_(allocator) {}
+
+Context::~Context() {
+    PoolMaker::release(allocator_, pools_);
+}
+
+std::expected<void, Error> Context::load_event_file(std::string_view path) noexcept {
+    // A load from inside the diagnostics callback of a load would change the
+    // lists that the outer load reserved room in.
+    if (loading_) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    loading_ = true;
+    diagnostics_file_ = path;
+    const std::expected<void, Error> loaded =
+        events_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
+    diagnostics_file_ = {};
+    loading_ = false;
+    return loaded;
+}
+
+std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
+    const std::expected<const Event*, Error> found = events_.event(event);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    const Sound* sound = (*found)->sound;
+    return instances_.play(sound == nullptr ? nullptr : &sound->decoded);
+}
+
+std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
+                                                  float fade_seconds) noexcept {
+    if (!std::isfinite(fade_seconds) || fade_seconds < 0.0F) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    // Frames rounded to the nearest one, at most the largest count.
+    constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
+    const double frames = std::round(static_cast<double>(fade_seconds) * settings_.sample_rate);
+    return instances_.stop(instance, static_cast<std::uint32_t>(std::min(frames, max_frames)));
+}
+
+void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
     // The mixer works in blocks of a fixed size, so that its work memory has a
     // fixed size too. Block by block, the sample count of one call can never
     // be too large for size_t, also when size_t has 32 bits.
@@ -30,11 +173,33 @@ void Context::render(float* out_frames, std::uint32_t frame_count) const noexcep
     while (frame_count > 0) {
         const std::uint32_t frames = std::min(frame_count, block_frames);
         const std::span<float> block(out_frames, frames * channels);
-        // Nothing plays yet, so the output is silence.
         std::ranges::fill(block, 0.0F);
+        mixer_.render_block(block.data(), frames);
         out_frames += block.size();
         frame_count -= frames;
     }
+}
+
+void Context::report(void* user_data, const Diagnostic& diagnostic) noexcept {
+    const auto* self = static_cast<const Context*>(user_data);
+    const rkau_diagnostic_callback& callback = self->settings_.diagnostics;
+    if (callback.report == nullptr) {
+        return;
+    }
+    const rkau_diagnostic host_diagnostic{
+        .struct_size = sizeof(rkau_diagnostic),
+        // A cast, because MSVC rejects the narrowing from the type of a C
+        // enum constant in a braced initializer.
+        .severity = static_cast<rkau_severity>(
+            diagnostic.severity == Severity::error ? RKAU_SEVERITY_ERROR : RKAU_SEVERITY_WARNING),
+        .file = self->diagnostics_file_.data(),
+        .file_length = self->diagnostics_file_.size(),
+        .line = diagnostic.position.line,
+        .column = diagnostic.position.column,
+        .message = diagnostic.message.data(),
+        .message_length = diagnostic.message.size(),
+    };
+    callback.report(callback.user_data, &host_diagnostic);
 }
 
 } // namespace rakit::audio

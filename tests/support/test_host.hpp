@@ -98,7 +98,8 @@ class MemoryFiles {
     [[nodiscard]] std::size_t live_files() const noexcept { return live_files_; }
     // Releases that did not match a load (wrong data or size).
     [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
-    // The loads of the file at `path` so far.
+    // The loads of the file at `path` so far, also the ones that failed
+    // because the file is missing.
     [[nodiscard]] std::size_t loads(std::string_view path) const;
 
   private:
@@ -108,6 +109,9 @@ class MemoryFiles {
 
     std::map<std::string, std::string, std::less<>> files_;
     std::map<std::string, std::size_t, std::less<>> loads_;
+    // The data and size of each load that has no release yet, so that the
+    // check of a release needs no scan of all files.
+    std::multimap<const void*, std::size_t> live_loads_;
     std::size_t live_files_ = 0;
     std::size_t errors_ = 0;
 };

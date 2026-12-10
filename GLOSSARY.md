@@ -10,6 +10,10 @@ Rakit Audio plays and mixes game sound. Sound designers describe sound events an
 A named sound action that the game starts, for example "footstep". An event file says which sounds play and how.
 _Avoid_: Cue, sound, effect
 
+**Event file**:
+A TOML file with one or more sound events, each in a table `[events.NAME]`. The paths of its sounds are relative to its folder.
+_Avoid_: Sound bank, event bank
+
 **Event instance**:
 One playing copy of a sound event.
 _Avoid_: Sound instance, playback
