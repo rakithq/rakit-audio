@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <numbers>
 #include <span>
 
 namespace rakit::audio {
@@ -27,11 +26,13 @@ Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept :
     // Bristow-Johnson) with Q = 1 / sqrt(2). 1 - cos(w) is written as
     // 2 sin(w / 2)^2, which keeps its precision at a low cutoff.
     constexpr double half = 0.5;
-    const double angle = 2.0 * std::numbers::pi * cutoff_hz / sample_rate;
+    // The core does not use <numbers> (coding-conventions.md, section 3.2).
+    const double half_turn = std::acos(-1.0);
+    const double angle = 2.0 * half_turn * cutoff_hz / sample_rate;
     const double half_sine = std::sin(angle * half);
     const double one_minus_cosine = 2.0 * half_sine * half_sine;
     const double cosine = 1.0 - one_minus_cosine;
-    const double alpha = std::sin(angle) / std::numbers::sqrt2;
+    const double alpha = std::sin(angle) * std::sqrt(half);
     // All coefficients are divided by the first feedback coefficient.
     const double scale = 1.0 / (1.0 + alpha);
     if (kind == FilterKind::low_pass) {

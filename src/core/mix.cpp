@@ -7,9 +7,9 @@
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
-#include "core/host_file.hpp"
 #include "data/mix_reader.hpp"
 #include "data/toml.hpp"
+#include "data/toml_file.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -39,23 +39,10 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
     if (loaded_ || files.load == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
-    std::expected<data::TomlDocument, data::TomlFailure> document =
-        std::unexpected(data::TomlFailure{});
-    {
-        HostFile file(files);
-        if (!file.load(path)) {
-            sink.report(Severity::error, SourcePosition{.line = 0, .column = 0},
-                        "the host cannot give the file");
-            return std::unexpected(Error::file_read);
-        }
-        document = data::TomlDocument::parse(file.bytes(), allocator_, RKAU_MEMORY_TAG_TEMPORARY);
-    }
+    const std::expected<data::TomlDocument, Error> document =
+        data::load_toml_file(path, files, allocator_, sink);
     if (!document) {
-        if (document.error().error == Error::invalid_file) {
-            sink.report(Severity::error, document.error().position,
-                        document.error().message.view());
-        }
-        return std::unexpected(document.error().error);
+        return std::unexpected(document.error());
     }
     data::MixDefinition definition(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
     if (const std::expected<void, Error> read =

@@ -139,13 +139,10 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
     // the sum of all its children when its turn comes.
     for (std::size_t index = buses_.size(); index-- > 1;) {
         BusState& bus = buses_[index];
-        if (!bus.has_input && bus.high_pass.is_silent() && bus.low_pass.is_silent()) {
-            // Silence in, silence out. The volume ramp still moves on.
-            const std::uint32_t frames = std::min(frame_count, bus.gain_ramp_left);
-            bus.gain_ramp_left -= frames;
-            bus.gain = bus.gain_ramp_left == 0
-                           ? bus.target_gain
-                           : bus.gain + (bus.gain_step * static_cast<float>(frames));
+        // Silence in, silence out. A bus in a volume ramp works on, so that
+        // the ramp moves on.
+        if (!bus.has_input && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
+            bus.gain_ramp_left == 0) {
             continue;
         }
         const auto bus_index = static_cast<std::uint32_t>(index);

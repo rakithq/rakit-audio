@@ -1,18 +1,21 @@
 // Tests of the built-in effects module: samples and settings in, samples out.
 #include "core/effects.hpp"
 #include "rakit_test.hpp"
+#include "tone_measure.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <span>
 #include <vector>
 
 using rakit::audio::Filter;
 using rakit::audio::FilterKind;
 using rakit::audio::Limiter;
 using rakit::audio::LimiterSettings;
+using rakit::test::decibels;
 
 namespace {
 
@@ -31,33 +34,15 @@ std::vector<float> sine(double frequency, double amplitude, std::size_t frames,
 }
 
 // The amplitude of the `frequency` part of the last `frames` frames of
-// `samples` (a whole number of periods), from its sine and cosine parts.
+// `samples`, a whole number of periods.
 double amplitude_at(const std::vector<float>& samples, double frequency, std::size_t frames,
                     double rate = sample_rate) {
-    double sine_part = 0.0;
-    double cosine_part = 0.0;
-    const std::size_t first = samples.size() - frames;
-    for (std::size_t frame = first; frame < samples.size(); ++frame) {
-        const double angle = 2.0 * std::numbers::pi * frequency * static_cast<double>(frame) / rate;
-        sine_part += static_cast<double>(samples[frame]) * std::sin(angle);
-        cosine_part += static_cast<double>(samples[frame]) * std::cos(angle);
-    }
-    return 2.0 * std::hypot(sine_part, cosine_part) / static_cast<double>(frames);
+    const std::span<const float> last = std::span(samples).last(frames);
+    return rakit::test::amplitude_of(last, frequency, samples.size() - frames, rate);
 }
 
-double decibels(double gain) {
-    return 20.0 * std::log10(gain);
-}
-
-// The gain of the 2-pole Butterworth low-pass filter after the bilinear
-// transform with a prewarped cutoff: 1 / sqrt(1 + (tan(pi f / fs) /
-// tan(pi fc / fs))^4). The high-pass filter has the ratio the other way.
 double butterworth_gain(FilterKind kind, double frequency, double cutoff, double rate) {
-    const double warped = std::tan(std::numbers::pi * frequency / rate);
-    const double warped_cutoff = std::tan(std::numbers::pi * cutoff / rate);
-    const double ratio =
-        kind == FilterKind::low_pass ? warped / warped_cutoff : warped_cutoff / warped;
-    return 1.0 / std::sqrt(1.0 + std::pow(ratio, 4.0));
+    return rakit::test::butterworth_gain(kind == FilterKind::low_pass, frequency, cutoff, rate);
 }
 
 // The gain in dB of a filter for a tone of `frequency`, measured after one
