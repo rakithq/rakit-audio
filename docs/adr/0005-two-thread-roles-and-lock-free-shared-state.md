@@ -40,15 +40,15 @@ game thread, the audio device and its callback thread.
    the game thread loses nothing: the game thread keeps each change that
    does not fit and sends it at the next `rkau_context_update` (amended
    2026-12-10, with the first command queue).
+4. The host must not call `rkau_context_destroy` while `rkau_context_render`
+   runs. The host stops its audio callback first.
+5. This replaces rule 7.3 of docs/c-api-rules.md in this repository. Other
+   Rakit libraries keep the family rule.
 6. The "finished" value of a voice slot is the number of the start command
    of the sound that stopped, not a flag. The game thread can then give a
    voice that still plays to a new instance (a voice steal): a late stop
    of the old sound cannot end the new instance (amended 2026-12-11, with
    priorities and instance limits).
-4. The host must not call `rkau_context_destroy` while `rkau_context_render`
-   runs. The host stops its audio callback first.
-5. This replaces rule 7.3 of docs/c-api-rules.md in this repository. Other
-   Rakit libraries keep the family rule.
 
 ## Consequences
 
