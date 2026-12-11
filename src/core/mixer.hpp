@@ -70,8 +70,8 @@ class Mixer {
   private:
     void apply(const Command& command) noexcept;
     void mix(VoiceSlot& slot, const VoiceTarget& target) const noexcept;
-    template <std::uint32_t Channels>
-    void mix_channels(VoiceSlot& slot, const VoiceTarget& target) const noexcept;
+    template <std::uint32_t Channels, bool PauseRamp>
+    void mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept;
     static void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;

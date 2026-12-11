@@ -82,15 +82,25 @@ void Mixer::apply(const Command& command) noexcept {
 void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) const noexcept {
     // One loop for each channel count, so that the compiler knows the
     // layout of the frames.
+    // A loop for each channel count and for a pause ramp or none, so that
+    // the compiler knows the layout of the frames, and the loop of a bus
+    // that plays does no ramp work.
+    const bool ramp = target.pause_step != 0.0F;
     if (slot.voice.sound->channel_count() == 2) {
-        mix_channels<2>(slot, target);
+        if (ramp) {
+            mix_channels<2, true>(slot, target);
+        } else {
+            mix_channels<2, false>(slot, target);
+        }
+    } else if (ramp) {
+        mix_channels<1, true>(slot, target);
     } else {
-        mix_channels<1>(slot, target);
+        mix_channels<1, false>(slot, target);
     }
 }
 
-template <std::uint32_t Channels>
-void Mixer::mix_channels(VoiceSlot& slot, const VoiceTarget& target) const noexcept {
+template <std::uint32_t Channels, bool PauseRamp>
+void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
     Voice& voice = slot.voice;
     const codec::DecodedSound& sound = *voice.sound;
     const SoundFrames frames{
@@ -103,7 +113,11 @@ void Mixer::mix_channels(VoiceSlot& slot, const VoiceTarget& target) const noexc
         finish(slot);
         return;
     }
-    for (std::uint32_t frame = 0; frame < target.frames; ++frame) {
+    // Locals, so that the writes to the buffer cannot change them.
+    float* const buffer = target.buffer;
+    const std::uint32_t frame_count = target.frames;
+    const std::size_t channel_count = channel_count_;
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
             --voice.ramp_left;
@@ -113,11 +127,14 @@ void Mixer::mix_channels(VoiceSlot& slot, const VoiceTarget& target) const noexc
         }
         const StereoFrame value = resample_channels<Channels>(frames, voice.position, voice.loop);
         const float pause =
-            std::min(target.pause_start + (target.pause_step * static_cast<float>(frame)), 1.0F);
+            PauseRamp
+                ? std::min(target.pause_start + (target.pause_step * static_cast<float>(frame)),
+                           1.0F)
+                : 1.0F;
         const float gain = voice.gain * voice.fade * pause;
         // Mono and stereo sounds go to front left and front right, the first
         // two channels of each output layout.
-        float* out = target.buffer + (std::size_t{frame} * channel_count_);
+        float* out = buffer + (std::size_t{frame} * channel_count);
         out[0] += value.left * gain;
         out[1] += value.right * gain;
         voice.position += voice.step;
