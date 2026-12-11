@@ -9,10 +9,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -241,6 +243,128 @@ TEST_CASE("thread stress: voice steals, instance limits and notifications while 
     // Each instance gave exactly one ended notification.
     CHECK(wrong_notifications(ended, played) == 0);
     CHECK(ended.size() == played.size());
+    rkau_context_destroy(context);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+namespace {
+
+// Loads mix.toml and finds its buses. Gives the count of results that are
+// not allowed.
+std::size_t load_mix(rkau_context* context, std::vector<rkau_bus_id>& buses) {
+    std::size_t unexpected_results = 0;
+    if (rkau_mix_load(context, "mix.toml", 8) != RKAU_OK) {
+        ++unexpected_results;
+    }
+    for (const std::string_view name : {"game", "steps", "music"}) {
+        rkau_bus_id bus = 0;
+        if (rkau_bus_find(context, name.data(), name.size(), &bus) != RKAU_OK) {
+            ++unexpected_results;
+        }
+        buses.push_back(bus);
+    }
+    return unexpected_results;
+}
+
+// The game thread of the mix test: loads the mix in the middle, plays on
+// three buses, pauses and resumes them, and updates, for at least 4000 steps
+// and until the audio thread rendered 2000 blocks. Gives the count of
+// results that are not allowed.
+std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>& blocks) {
+    std::size_t unexpected_results = 0;
+    std::vector<rkau_event_id> events(3);
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        const std::string name = "e" + std::to_string(index);
+        if (rkau_event_find(context, name.data(), name.size(), &events[index]) != RKAU_OK) {
+            ++unexpected_results;
+        }
+    }
+    std::vector<rkau_bus_id> buses;
+    for (std::size_t step = 0; step < 4000 || blocks.load(std::memory_order_relaxed) < 2000;
+         ++step) {
+        if (step == 500) {
+            unexpected_results += load_mix(context, buses);
+        }
+        const rkau_result played = rkau_event_play(context, events[step % 3], nullptr);
+        if (played != RKAU_OK && played != RKAU_ERROR_POOL_FULL) {
+            ++unexpected_results;
+        }
+        if (!buses.empty() && step % 7 == 0) {
+            const rkau_bus_id bus = buses[(step / 7) % buses.size()];
+            if (rkau_bus_set_paused(context, bus, static_cast<std::uint32_t>((step / 3) % 2)) !=
+                RKAU_OK) {
+                ++unexpected_results;
+            }
+        }
+        if (rkau_context_update(context, 1.0F / 120.0F) != RKAU_OK) {
+            ++unexpected_results;
+        }
+        if (step % 64 == 0) {
+            std::this_thread::yield();
+        }
+    }
+    // Resume all, so that each instance can end.
+    for (const rkau_bus_id bus : buses) {
+        rkau_bus_set_paused(context, bus, 0);
+    }
+    rkau_context_update(context, 0.0F);
+    return unexpected_results;
+}
+
+} // namespace
+
+TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while rendering") {
+    TestHost host;
+    const std::optional<std::string> tone = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
+    REQUIRE(tone.has_value());
+    host.files.add("events.toml", "[events.e0]\nsounds = ['tone.wav']\nbus = 'steps'\n"
+                                  "[events.e1]\nsounds = ['tone.wav']\nbus = 'music'\n"
+                                  "[events.e2]\nsounds = ['tone.wav']\nbus = 'game'\n");
+    host.files.add("mix.toml", "[bus.game]\nhigh_pass_hz = 100\n"
+                               "[bus.steps]\nparent = 'game'\nlow_pass_hz = 2000\n"
+                               "[bus.music]\nvolume_db = -6\n"
+                               "[bus.master.limiter]\nceiling_db = -3\n");
+    host.files.add("tone.wav", *tone);
+    rkau_context_desc desc = host.context_desc();
+    desc.max_voices = 16;
+    desc.max_instances = 32;
+    desc.max_commands = 8;
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    const std::size_t unexpected_results = play_and_pause(context, blocks);
+    // The sounds are 0.25 seconds long: wait until all instances ended.
+    bool all_ended = false;
+    for (int round = 0; round < 30000 && !all_ended; ++round) {
+        rkau_context_update(context, 0.0F);
+        rkau_instance instance = 0;
+        rkau_event_id event = 0;
+        rkau_event_find(context, "e0", 2, &event);
+        // With all instances ended, all 16 voices are free.
+        std::vector<rkau_instance> probes;
+        while (rkau_event_play(context, event, &instance) == RKAU_OK) {
+            probes.push_back(instance);
+        }
+        all_ended = probes.size() == 16;
+        for (const rkau_instance probe : probes) {
+            rkau_instance_stop(context, probe, 0.0F);
+        }
+        rkau_context_update(context, 0.0F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
     rkau_context_destroy(context);
     CHECK(host.allocator.live_allocations() == 0);
 }

@@ -85,6 +85,13 @@ int main(void) {
         fprintf(stderr, "a handle of 0 is not rejected\n");
         return 1;
     }
+    rkau_bus_id master = 0;
+    if (rkau_bus_find(context, "master", 6, &master) != RKAU_OK || master == 0 ||
+        rkau_bus_set_paused(context, master, 1) != RKAU_OK ||
+        rkau_mix_load(context, "mix.toml", 8) != RKAU_ERROR_INVALID_ARGUMENT) {
+        fprintf(stderr, "the master bus does not work without a mix\n");
+        return 1;
+    }
     if (rkau_context_update(context, 0.0f) != RKAU_OK || notifications != 0) {
         fprintf(stderr, "an update with no instances gave a notification\n");
         return 1;

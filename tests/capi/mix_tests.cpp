@@ -716,3 +716,65 @@ TEST_CASE("mix pause of master before the mix load stays after it") {
     const std::vector<float> left = context.render_left(4800);
     CHECK(std::abs(decibels(amplitude_at(left, 1000.0, ramp_frames) / 0.5) + 6.0) < 0.01);
 }
+
+namespace {
+
+// A host whose callbacks call the C API: the diagnostics callback of a load
+// and the notification callback of an update.
+struct ReentrantHost {
+    TestHost host;
+    rkau_context* context = nullptr;
+    std::vector<rkau_result> results;
+
+    static void report(void* user_data, const rkau_diagnostic* /*diagnostic*/) {
+        auto& self = *static_cast<ReentrantHost*>(user_data);
+        self.results.push_back(rkau_mix_load(self.context, "mix.toml", 8));
+        self.results.push_back(rkau_context_destroy(self.context));
+        rkau_bus_id bus = 0;
+        self.results.push_back(rkau_bus_find(self.context, "master", 6, &bus));
+        self.results.push_back(rkau_bus_set_paused(self.context, bus, 1));
+    }
+
+    static void notify(void* user_data, const rkau_notification* /*notification*/) {
+        auto& self = *static_cast<ReentrantHost*>(user_data);
+        self.results.push_back(rkau_mix_load(self.context, "mix.toml", 8));
+        self.results.push_back(rkau_bus_set_paused(self.context, 1, 0));
+    }
+};
+
+} // namespace
+
+TEST_CASE("mix load from a callback of a load or an update gives an error and does nothing") {
+    ReentrantHost reentrant;
+    reentrant.host.files.add("mix.toml", "[bus.music]\nunknown = 1\n");
+    reentrant.host.files.add("events.toml", "[events.short]\nsounds = ['short.wav']\nsize = 1\n");
+    reentrant.host.files.add("short.wav", tone_wav(1000.0, 0.5, 64));
+    rkau_context_desc desc = reentrant.host.context_desc();
+    desc.diagnostics =
+        rkau_diagnostic_callback{.user_data = &reentrant, .report = &ReentrantHost::report};
+    desc.notifications =
+        rkau_notification_callback{.user_data = &reentrant, .notify = &ReentrantHost::notify};
+    REQUIRE(rkau_context_create(&desc, &reentrant.context) == RKAU_OK);
+    // The warning of the event file calls the callback.
+    REQUIRE(rkau_event_file_load(reentrant.context, "events.toml", 11) == RKAU_OK);
+    // The warning of the mix file calls it too: a mix load from it gives an
+    // error, and the outer load still works.
+    REQUIRE(rkau_mix_load(reentrant.context, "mix.toml", 8) == RKAU_OK);
+    CHECK((reentrant.results ==
+           std::vector<rkau_result>{RKAU_ERROR_INVALID_ARGUMENT, RKAU_ERROR_INVALID_ARGUMENT,
+                                    RKAU_OK, RKAU_OK, RKAU_ERROR_INVALID_ARGUMENT,
+                                    RKAU_ERROR_INVALID_ARGUMENT, RKAU_OK, RKAU_OK}));
+    rkau_bus_id music = 0;
+    CHECK(rkau_bus_find(reentrant.context, "music", 5, &music) == RKAU_OK);
+    reentrant.results.clear();
+    rkau_event_id event = 0;
+    REQUIRE(rkau_event_find(reentrant.context, "short", 5, &event) == RKAU_OK);
+    REQUIRE(rkau_event_play(reentrant.context, event, nullptr) == RKAU_OK);
+    rkau_context_update(reentrant.context, 0.0F);
+    std::vector<float> output(std::size_t{256} * 2);
+    rkau_context_render(reentrant.context, output.data(), 256);
+    rkau_context_update(reentrant.context, 0.0F);
+    CHECK((reentrant.results == std::vector<rkau_result>{RKAU_ERROR_INVALID_ARGUMENT, RKAU_OK}));
+    rkau_context_destroy(reentrant.context);
+    CHECK(reentrant.host.allocator.live_allocations() == 0);
+}
