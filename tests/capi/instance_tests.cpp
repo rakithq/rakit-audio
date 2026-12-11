@@ -855,3 +855,30 @@ TEST_CASE("instance limit with no fade out and no free voice keeps a lower prior
     context.update();
     CHECK(context.render(10)[5] == 0.75F);
 }
+
+TEST_CASE("an instance in a slot of a stopped instance starts at full volume for a voice steal") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.loud]\nsounds = ['half.wav']\npriority = 0\n"
+                         "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
+                         "volume_db = -6.0206\n"
+                         "[events.high]\nsounds = ['half.wav']\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance old = context.play("loud");
+    context.update();
+    REQUIRE(rkau_instance_stop(context.get(), old, 0.0F) == RKAU_OK);
+    context.update();
+    static_cast<void>(context.render(10));
+    context.update();
+    REQUIRE(context.state(old) == RKAU_INSTANCE_STATE_ENDED);
+    // The new loud instance takes the free slot of the old one.
+    const rkau_instance loud = context.play("loud");
+    REQUIRE((loud & 0xFFFFFFFFU) == (old & 0xFFFFFFFFU));
+    const rkau_instance soft = context.play("soft");
+    context.update();
+    context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_PLAYING);
+}
