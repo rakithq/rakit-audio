@@ -16,6 +16,7 @@
 #include <vector>
 
 using rakit::test::matches_golden_wav;
+using rakit::test::TestContext;
 using rakit::test::TestHost;
 using rakit::test::WavAudio;
 using rakit::test::WavEncoding;
@@ -47,27 +48,12 @@ void add_level_variants(TestHost& host) {
     }
 }
 
-// A context of `host` with `seed`.
-class SeededContext {
-  public:
-    SeededContext(TestHost& host, std::uint64_t seed) {
-        rkau_context_desc desc = host.context_desc();
-        desc.random_seed = seed;
-        result_ = rkau_context_create(&desc, &context_);
-    }
-    ~SeededContext() { rkau_context_destroy(context_); }
-    SeededContext(const SeededContext&) = delete;
-    SeededContext& operator=(const SeededContext&) = delete;
-    SeededContext(SeededContext&&) = delete;
-    SeededContext& operator=(SeededContext&&) = delete;
-
-    [[nodiscard]] bool ok() const noexcept { return result_ == RKAU_OK && context_ != nullptr; }
-    [[nodiscard]] rkau_context* get() const noexcept { return context_; }
-
-  private:
-    rkau_context* context_ = nullptr;
-    rkau_result result_ = RKAU_ERROR_INVALID_ARGUMENT;
-};
+// The description of `host` with `seed`.
+rkau_context_desc seeded(TestHost& host, std::uint64_t seed) {
+    rkau_context_desc desc = host.context_desc();
+    desc.random_seed = seed;
+    return desc;
+}
 
 rkau_event_id load_event(rkau_context* context, TestHost& host, std::string_view toml,
                          std::string_view name) {
@@ -136,7 +122,7 @@ constexpr std::string_view four_variants = "sounds = ['v0.wav', 'v1.wav', 'v2.wa
 TEST_CASE("variant pick random with a fixed seed gives the expected order") {
     TestHost host;
     add_level_variants(host);
-    const SeededContext context(host, 12345);
+    const TestContext context(seeded(host, 12345));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host, "[events.step]\n" + std::string(four_variants), "step");
@@ -150,7 +136,7 @@ TEST_CASE("variant pick random with a fixed seed gives the expected order") {
 TEST_CASE("variant pick random_no_repeat with a fixed seed gives the expected order") {
     TestHost host;
     add_level_variants(host);
-    const SeededContext context(host, 12345);
+    const TestContext context(seeded(host, 12345));
     REQUIRE(context.ok());
     const rkau_event_id event = load_event(
         context.get(), host,
@@ -168,7 +154,7 @@ TEST_CASE("variant pick random_no_repeat never plays the same variant twice in a
          }) {
         TestHost host;
         add_level_variants(host);
-        const SeededContext context(host, 99);
+        const TestContext context(seeded(host, 99));
         REQUIRE(context.ok());
         const rkau_event_id event =
             load_event(context.get(), host,
@@ -186,7 +172,7 @@ TEST_CASE("variant pick random_no_repeat never plays the same variant twice in a
 TEST_CASE("variant pick random_no_repeat with one variant plays that variant") {
     TestHost host;
     add_level_variants(host);
-    const SeededContext context(host, 1);
+    const TestContext context(seeded(host, 1));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host,
@@ -198,7 +184,7 @@ TEST_CASE("variant pick random_no_repeat with one variant plays that variant") {
 TEST_CASE("variant pick sequence plays the variants in file order, then again") {
     TestHost host;
     add_level_variants(host);
-    const SeededContext context(host, 5);
+    const TestContext context(seeded(host, 5));
     REQUIRE(context.ok());
     const rkau_event_id event = load_event(
         context.get(), host,
@@ -211,7 +197,7 @@ TEST_CASE("variant pick with seed 0 uses a fixed default seed, and other seeds d
     const auto order_with_seed = [](std::uint64_t seed) {
         TestHost host;
         add_level_variants(host);
-        const SeededContext context(host, seed);
+        const TestContext context(seeded(host, seed));
         const rkau_event_id event =
             load_event(context.get(), host, "[events.step]\n" + std::string(four_variants), "step");
         return pick_order(context.get(), event, 12);
@@ -223,7 +209,7 @@ TEST_CASE("variant pick with seed 0 uses a fixed default seed, and other seeds d
 TEST_CASE("variant pick leaves out a variant whose sound file is missing") {
     TestHost host;
     add_level_variants(host);
-    const SeededContext context(host, 5);
+    const TestContext context(seeded(host, 5));
     REQUIRE(context.ok());
     const rkau_event_id event = load_event(
         context.get(), host,
@@ -251,7 +237,7 @@ TEST_CASE("event play of a 44.1 kHz file at 48 kHz resamples it as the golden, a
          }) {
         TestHost host;
         host.files.add("tone.wav", fixture("input_tone_44k_float_mono.wav"));
-        const SeededContext context(host, 0);
+        const TestContext context(seeded(host, 0));
         REQUIRE(context.ok());
         const rkau_event_id event =
             load_event(context.get(), host,
@@ -270,7 +256,7 @@ TEST_CASE("event play with random variants, volume and pitch and a fixed seed re
         const std::string name = "step_" + std::to_string(index) + ".wav";
         host.files.add(name, fixture("input_step_" + std::to_string(index) + "_44k.wav"));
     }
-    const SeededContext context(host, 2024);
+    const TestContext context(seeded(host, 2024));
     REQUIRE(context.ok());
     const rkau_event_id event = load_event(context.get(), host,
                                            "[events.step]\n"
@@ -298,7 +284,7 @@ TEST_CASE("event play with random variants, volume and pitch and a fixed seed re
 TEST_CASE("event play keeps the random volume inside its range and draws a new one each time") {
     TestHost host;
     host.files.add("half.wav", level_wav(0.5));
-    const SeededContext context(host, 31);
+    const TestContext context(seeded(host, 31));
     REQUIRE(context.ok());
     const rkau_event_id event = load_event(
         context.get(), host, "[events.a]\nsounds = ['half.wav']\nvolume_db = [-12, -3]\n", "a");
@@ -323,7 +309,7 @@ TEST_CASE("event play keeps the random volume inside its range and draws a new o
 TEST_CASE("event play keeps the random pitch inside its range and draws a new one each time") {
     TestHost host;
     host.files.add("half.wav", level_wav(0.5));
-    const SeededContext context(host, 31);
+    const TestContext context(seeded(host, 31));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host,
@@ -381,7 +367,7 @@ float largest_step(const WavAudio& audio) {
 TEST_CASE("event fade_in raises the volume in a straight line from silence") {
     TestHost host;
     host.files.add("half.wav", level_wav(0.5, 4800));
-    const SeededContext context(host, 0);
+    const TestContext context(seeded(host, 0));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host, "[events.a]\nsounds = ['half.wav']\nfade_in = 0.01\n", "a");
@@ -398,7 +384,7 @@ TEST_CASE("event fade_in raises the volume in a straight line from silence") {
 TEST_CASE("instance stop with RKAU_FADE_EVENT uses the fade_out of the event") {
     TestHost host;
     host.files.add("half.wav", level_wav(0.5, 4800));
-    const SeededContext context(host, 0);
+    const TestContext context(seeded(host, 0));
     REQUIRE(context.ok());
     const rkau_event_id event = load_event(
         context.get(), host, "[events.a]\nsounds = ['half.wav']\nfade_out = 0.005\n", "a");
@@ -424,7 +410,7 @@ TEST_CASE("instance stop with RKAU_FADE_EVENT uses the fade_out of the event") {
 TEST_CASE("instance stop with RKAU_FADE_EVENT and no fade_out stops at once") {
     TestHost host;
     host.files.add("half.wav", level_wav(0.5, 4800));
-    const SeededContext context(host, 0);
+    const TestContext context(seeded(host, 0));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host, "[events.a]\nsounds = ['half.wav']\n", "a");
@@ -440,7 +426,7 @@ TEST_CASE("event loop plays the variant again with no gap until a stop") {
     // 10 periods of 1000 Hz in 480 frames, so the loop joins smoothly.
     host.files.add("tone.wav", rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32},
                                                      rakit::test::sine(480, 1, 1000.0, 0.5)));
-    const SeededContext context(host, 0);
+    const TestContext context(seeded(host, 0));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host, "[events.a]\nsounds = ['tone.wav']\nloop = true\n", "a");
@@ -467,7 +453,7 @@ TEST_CASE("event loop of a resampled variant has no click where it joins") {
     host.files.add("tone.wav", rakit::test::make_wav(
                                    WavSpec{.encoding = WavEncoding::float32, .sample_rate = 44100},
                                    rakit::test::sine(4410, 1, 1000.0, 0.5, 44100)));
-    const SeededContext context(host, 0);
+    const TestContext context(seeded(host, 0));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host,
@@ -484,7 +470,7 @@ TEST_CASE("event loop of a resampled variant has no click where it joins") {
 TEST_CASE("a stop that comes before the first frame of a fade in fades from silence") {
     TestHost host;
     host.files.add("half.wav", level_wav(0.5, 4800));
-    const SeededContext context(host, 0);
+    const TestContext context(seeded(host, 0));
     REQUIRE(context.ok());
     const rkau_event_id event =
         load_event(context.get(), host, "[events.a]\nsounds = ['half.wav']\nfade_in = 1\n", "a");
@@ -497,4 +483,21 @@ TEST_CASE("a stop that comes before the first frame of a fade in fades from sile
     const WavAudio audio = render(context.get(), 480);
     CHECK(std::fabs(audio.samples[0]) < 1e-6F);
     CHECK(std::fabs(audio.samples[std::size_t{2} * 240]) < 1e-6F);
+}
+
+TEST_CASE("event loop of a sound shorter than one step of the play position keeps playing") {
+    TestHost host;
+    // 2 frames; at +24 semitones one step is 4 frames.
+    host.files.add("pair.wav", rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32},
+                                                     std::vector<double>{0.5, 0.25}));
+    const TestContext context(seeded(host, 0));
+    REQUIRE(context.ok());
+    const rkau_event_id event =
+        load_event(context.get(), host,
+                   "[events.a]\nsounds = ['pair.wav']\nloop = true\npitch_semitones = 24\n", "a");
+    const WavAudio audio = play_and_render(context.get(), event, 100);
+    // Each step lands on frame 0 of the loop again.
+    for (std::size_t frame = 0; frame < 100; frame += 33) {
+        CHECK(audio.samples[frame * 2] == 0.5F);
+    }
 }

@@ -6,6 +6,7 @@
 #include "core/event_settings.hpp"
 #include "core/event_store.hpp"
 #include "core/random.hpp"
+#include "core/resampler.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -82,11 +83,10 @@ inline float gain_of_db(double volume_db) noexcept {
 inline std::uint64_t position_step(std::uint32_t sound_rate, std::uint32_t output_rate,
                                    double pitch_semitones) noexcept {
     constexpr double semitones_per_octave = 12.0;
-    constexpr int fraction_bits = 32;
     const double ratio = std::exp2(pitch_semitones / semitones_per_octave);
     return static_cast<std::uint64_t>(std::floor(
         std::ldexp(static_cast<double>(sound_rate) / static_cast<double>(output_rate) * ratio,
-                   fraction_bits)));
+                   static_cast<int>(position_fraction_bits))));
 }
 
 } // namespace rakit::audio

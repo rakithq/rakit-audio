@@ -1,6 +1,5 @@
 #pragma once
 
-#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
@@ -12,17 +11,6 @@
 #include <span>
 
 namespace rakit::audio {
-
-// How the voice of a new instance plays its sound.
-struct VoiceStart {
-    const codec::DecodedSound* sound = nullptr;
-    // The step of the play position for each output frame, as a 32.32
-    // fixed-point number of frames of the sound.
-    std::uint64_t step = 0;
-    float gain = 1.0F;
-    std::uint32_t fade_in_frames = 0;
-    bool loop = false;
-};
 
 // The rules of an event for a new instance: its priority and its instance
 // limit.
@@ -78,8 +66,9 @@ struct Instance {
     InstanceStart start;
     // Counts the plays, so that a lower number is an older instance.
     std::uint64_t play_number = 0;
-    // The game time when the start command went, and when the last stop
-    // came, with the fade volume and the fade time of that stop.
+    // The game time when the start command went, and when the command of
+    // the last stop went, with the fade volume at that stop and its fade
+    // time.
     double start_time = 0.0;
     double stop_time = 0.0;
     float stop_envelope = 1.0F;

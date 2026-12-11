@@ -113,9 +113,9 @@ bool number_value(const TomlValue& value, double& out) noexcept {
 // `highest`. A number gives a fixed value: min and max are equal.
 void read_range(const TomlValue& value, double lowest, double highest, std::string_view range_text,
                 ValueRange& out, Reporter& reporter) noexcept {
-    const auto form_error = [&] noexcept {
-        reporter.error(value.position, MessageBuilder().append("'").append(value.key).append(
-                                           "' must be a number or a list of two numbers"));
+    const auto form_error = [&](const TomlValue& item) noexcept {
+        reporter.error(item.position, MessageBuilder().append("'").append(value.key).append(
+                                          "' must be a number or a list of two numbers"));
     };
     const auto check_limits = [&](const TomlValue& item, double number) noexcept {
         if (std::isnan(number) || number < lowest || number > highest) {
@@ -138,20 +138,17 @@ void read_range(const TomlValue& value, double lowest, double highest, std::stri
     const TomlValue* first = value.first_child;
     const TomlValue* second = first == nullptr ? nullptr : first->next;
     if (value.type != TomlType::array || second == nullptr || second->next != nullptr) {
-        form_error();
+        form_error(value);
         return;
     }
     double min = 0.0;
     double max = 0.0;
     if (!number_value(*first, min)) {
-        reporter.error(first->position, MessageBuilder().append("'").append(value.key).append(
-                                            "' must be a number or a list of two numbers"));
+        form_error(*first);
         return;
     }
     if (!number_value(*second, max)) {
-        reporter.error(second->position, MessageBuilder().append("'").append(value.key).append(
-                                             "' must be a number or a list of two "
-                                             "numbers"));
+        form_error(*second);
         return;
     }
     if (!check_limits(*first, min) || !check_limits(*second, max)) {

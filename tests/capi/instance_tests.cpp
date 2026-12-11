@@ -474,8 +474,8 @@ TEST_CASE("instance limit stop_quietest stops the instance that the game knows a
     LimitContext context(host, "[events.swell]\nsounds = ['half.wav']\nmax_instances = 2\n"
                                "at_limit = 'stop_quietest'\nfade_in = 1\n");
     REQUIRE(context.ok());
-    // The game time moves 0.5 seconds, then 0.25: the fade in of the first
-    // instance is at 0.75 and the one of the second at 0.25.
+    // The first instance starts at the update at 0.5 seconds of game time,
+    // the second at 0.75: at 0.75 their fades in are at 0.25 and 0.
     const rkau_instance first = context.play("swell");
     context.update(0.5F);
     const rkau_instance second = context.play("swell");
@@ -694,7 +694,7 @@ TEST_CASE("instance get_state rejects a handle of a slot generation that play ne
 }
 
 TEST_CASE("the voice steal counts the fade out of a stopping instance in game time") {
-    const auto stolen_after = [](float before_stop, float after_stop) {
+    const auto stolen_after = [](float stop_update, float later_update) {
         TestHost host;
         LimitContext context(host,
                              "[events.loud]\nsounds = ['half.wav']\npriority = 0\nfade_out = 1\n"
@@ -704,15 +704,59 @@ TEST_CASE("the voice steal counts the fade out of a stopping instance in game ti
                              2);
         const rkau_instance loud = context.play("loud");
         context.play("soft");
-        context.update(before_stop);
+        context.update();
         rkau_instance_stop(context.get(), loud, RKAU_FADE_EVENT);
-        context.update(after_stop);
+        // The fade starts when this update sends the stop to the mixer.
+        context.update(stop_update);
+        context.update(later_update);
         context.play("high");
         return context.state(loud) == RKAU_INSTANCE_STATE_ENDED ? "loud" : "soft";
     };
-    // A fade of 1 second at 0.75 seconds is at 0.25: quieter than the soft
-    // instance at 0.5.
-    CHECK(std::string_view(stolen_after(0.0F, 0.75F)) == "loud");
-    // At 0.25 seconds it is at 0.75: louder.
+    // A fade of 1 second, 0.75 seconds after the update that sent it, is at
+    // 0.25: quieter than the soft instance at 0.5.
+    CHECK(std::string_view(stolen_after(0.5F, 0.75F)) == "loud");
+    // 0.25 seconds after that update it is at 0.75: louder.
     CHECK(std::string_view(stolen_after(0.5F, 0.25F)) == "soft");
+}
+
+TEST_CASE("the voice steal counts a stop with no fade as silent before the next update") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.loud]\nsounds = ['half.wav']\npriority = 0\n"
+                         "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
+                         "volume_db = -6.0206\n"
+                         "[events.high]\nsounds = ['half.wav']\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance loud = context.play("loud");
+    const rkau_instance soft = context.play("soft");
+    context.update();
+    REQUIRE(rkau_instance_stop(context.get(), loud, 0.0F) == RKAU_OK);
+    context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_PLAYING);
+}
+
+TEST_CASE("instance limit with no free voice takes a lower priority voice and fades the victim") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.step]\nsounds = ['half.wav']\nmax_instances = 1\n"
+                         "at_limit = 'stop_oldest'\nfade_out = 0.005\n"
+                         "[events.ambience]\nsounds = ['quarter.wav']\npriority = 0\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance ambience = context.play("ambience");
+    const rkau_instance first = context.play("step");
+    context.update();
+    const rkau_instance second = context.play("step");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(ambience) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(first) == RKAU_INSTANCE_STATE_STOPPING);
+    CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
+    context.update();
+    // The old step fades out over 240 frames next to the new one.
+    const std::vector<float> left = context.render(480);
+    CHECK(std::fabs(left[0] - (0.5F + (0.5F * 239.0F / 240.0F))) < 1e-6F);
+    CHECK(left[400] == 0.5F);
 }

@@ -26,19 +26,20 @@ void Mixer::apply(const Command& command) noexcept {
     VoiceSlot& slot = voices_[command.voice];
     Voice& voice = slot.voice;
     if (command.type == CommandType::start) {
-        const bool fades_in = command.fade_frames > 0;
+        const VoiceStart& start = command.start;
+        const bool fades_in = start.fade_in_frames > 0;
         voice = Voice{
-            .sound = command.sound,
+            .sound = start.sound,
             .position = 0,
-            .step = command.step,
-            .gain = command.gain,
+            .step = start.step,
+            .gain = start.gain,
             .envelope = fades_in ? 0.0F : 1.0F,
             .ramp_start = 0.0F,
             .ramp_end = 1.0F,
-            .ramp_frames = command.fade_frames,
-            .ramp_left = command.fade_frames,
+            .ramp_frames = start.fade_in_frames,
+            .ramp_left = start.fade_in_frames,
             .stopping = false,
-            .loop = command.loop,
+            .loop = start.loop,
             .start_number = command.start_number,
             .active = true,
         };
