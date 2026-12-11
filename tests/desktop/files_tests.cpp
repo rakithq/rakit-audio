@@ -71,6 +71,33 @@ Loaded load(const rkau_file_interface& files, std::string_view path) {
     return loaded;
 }
 
+// Makes a folder the working directory until the end of the scope.
+class WorkingDirectory {
+  public:
+    explicit WorkingDirectory(const std::filesystem::path& folder) {
+        std::error_code error;
+        earlier_ = std::filesystem::current_path(error);
+        if (!error) {
+            std::filesystem::current_path(folder, error);
+            ok_ = !error;
+        }
+    }
+    ~WorkingDirectory() {
+        std::error_code ignored;
+        std::filesystem::current_path(earlier_, ignored);
+    }
+    WorkingDirectory(const WorkingDirectory&) = delete;
+    WorkingDirectory& operator=(const WorkingDirectory&) = delete;
+    WorkingDirectory(WorkingDirectory&&) = delete;
+    WorkingDirectory& operator=(WorkingDirectory&&) = delete;
+
+    [[nodiscard]] bool ok() const noexcept { return ok_; }
+
+  private:
+    std::filesystem::path earlier_;
+    bool ok_ = false;
+};
+
 // The bytes of an input_*.wav file of the golden folder.
 std::string fixture(std::string_view name) {
     const std::optional<std::string> bytes =
@@ -115,18 +142,16 @@ TEST_CASE("desktop files load an absolute path without the root folder") {
 }
 
 TEST_CASE("desktop files with no root folder load a path relative to the working directory") {
+    // The test goes into the folder, because a relative path from the
+    // working directory to a temporary folder on another drive (Windows) does
+    // not exist.
     const TemporaryFolder folder("files_cwd");
     std::ignore = folder.write(u8"b.txt", "working directory");
-    std::error_code error;
-    const std::filesystem::path relative = std::filesystem::relative(
-        rakit::test::utf8_path(folder.path()) / "b.txt", std::filesystem::current_path(), error);
-    REQUIRE(!error);
-    REQUIRE(relative.is_relative());
-    const std::u8string utf8 = relative.generic_u8string();
+    const WorkingDirectory working_directory(rakit::test::utf8_path(folder.path()));
+    REQUIRE(working_directory.ok());
     const DesktopFiles files;
     REQUIRE(files.ok());
-    CHECK(load(files.interface(), std::string(utf8.begin(), utf8.end())).bytes ==
-          "working directory");
+    CHECK(load(files.interface(), "b.txt").bytes == "working directory");
 }
 
 TEST_CASE("desktop files load an empty file and a file larger than one read block") {
