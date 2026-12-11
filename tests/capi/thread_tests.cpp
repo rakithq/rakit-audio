@@ -226,7 +226,7 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     desc.max_instances = 16;
     desc.max_commands = 8;
     desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    desc.stream_blocks_ahead = 2;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     rkau_context* context = nullptr;
     REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
     REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);

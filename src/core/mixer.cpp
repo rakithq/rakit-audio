@@ -3,6 +3,7 @@
 #include "core/command_queue.hpp"
 #include "core/voice_source.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -145,7 +146,7 @@ void Mixer::mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,
         return;
     }
     if (state == SourceState::starved) {
-        starve(voice);
+        starve(slot, frame_count);
         return;
     }
     voice.starved = false;
@@ -183,17 +184,28 @@ void Mixer::mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,
                 return;
             }
             if (moved == SourceState::starved) {
-                starve(voice);
+                starve(slot, frame_count - frame - 1);
                 return;
             }
         }
     }
 }
 
-void Mixer::starve(Voice& voice) noexcept {
+void Mixer::starve(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
+    Voice& voice = slot.voice;
     if (!voice.starved) {
         voice.starved = true;
         underruns_.fetch_add(1, std::memory_order_relaxed);
+    }
+    // A fade out goes on in the silence, so that a stop ends the voice in
+    // its time also while the stream waits.
+    if (voice.fade_frames > 0) {
+        voice.fade_left -= std::min(voice.fade_left, silent_frames);
+        voice.gain = voice.fade_start * static_cast<float>(voice.fade_left) /
+                     static_cast<float>(voice.fade_frames);
+        if (voice.fade_left == 0) {
+            finish(slot);
+        }
     }
 }
 

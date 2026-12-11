@@ -62,8 +62,9 @@ class Mixer {
     template <class Cursor>
     void mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,
                     std::uint32_t frame_count) noexcept;
-    // Counts a late stream block once for each time that a voice starves.
-    void starve(Voice& voice) noexcept;
+    // Counts a late stream block once for each time that a voice starves,
+    // and moves its fade over the `silent_frames` that it does not play.
+    void starve(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
     static void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;

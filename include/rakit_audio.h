@@ -215,8 +215,11 @@ typedef struct rkau_stream_request rkau_stream_request;
  * they play.
  *
  * The library calls these functions only on the game thread, during
- * rkau_event_file_load, rkau_context_update and rkau_context_destroy. The
- * host does each read on
+ * rkau_event_file_load, rkau_context_update and rkau_context_destroy. They
+ * can call the game thread functions of the context, except
+ * rkau_context_destroy and rkau_context_update (and rkau_event_file_load
+ * during a load): these give RKAU_ERROR_INVALID_ARGUMENT and do nothing.
+ * The host does each read on
  * any thread it chooses, and then calls rkau_stream_read_complete, also
  * from any thread. It can also complete a read inside `read`.
  *
@@ -375,7 +378,7 @@ typedef struct rkau_context rkau_context;
 /** @brief The blocks when rkau_context_desc.stream_blocks_ahead is 0. */
 #define RKAU_DEFAULT_STREAM_BLOCKS_AHEAD 4u
 /** @brief The smallest rkau_context_desc.stream_blocks_ahead. */
-#define RKAU_MIN_STREAM_BLOCKS_AHEAD 2u
+#define RKAU_MIN_STREAM_BLOCKS_AHEAD 3u
 /** @brief The largest rkau_context_desc.stream_blocks_ahead. */
 #define RKAU_MAX_STREAM_BLOCKS_AHEAD 64u
 /** @brief The number of decoders when rkau_context_desc.max_decoders is 0. */
@@ -461,10 +464,16 @@ typedef struct rkau_context_desc {
      */
     uint32_t stream_block_size;
     /**
-     * @brief The reads that each stream has in front of its play position,
-     * from RKAU_MIN_STREAM_BLOCKS_AHEAD to RKAU_MAX_STREAM_BLOCKS_AHEAD. 0
-     * gives RKAU_DEFAULT_STREAM_BLOCKS_AHEAD. When a read is not complete in
-     * time, the stream plays silence until it is.
+     * @brief The blocks of the ring of each stream, from
+     * RKAU_MIN_STREAM_BLOCKS_AHEAD to RKAU_MAX_STREAM_BLOCKS_AHEAD. 0 gives
+     * RKAU_DEFAULT_STREAM_BLOCKS_AHEAD. The library asks for the next block
+     * only in rkau_context_update, so the blocks after the play position
+     * must hold the frames that the audio thread renders until the next
+     * update and the host completes the read: a block should hold more
+     * frames than that time. Each pass of a looped stream ends with a
+     * shorter block, and a looped file that is shorter than one block takes
+     * one block for each pass. When a read is not complete in time, the
+     * stream plays silence until it is.
      */
     uint32_t stream_blocks_ahead;
     /**
@@ -503,8 +512,8 @@ RKAU_API rkau_result rkau_context_create(const rkau_context_desc* desc, rkau_con
  * stream reads that it took. It closes the open streams.
  *
  * @param context The context, or null. A null context does nothing.
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when the diagnostics
- * callback of a load of this context calls it (the load still uses the
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when a callback of the
+ * host calls it during a call of this context (the call still uses the
  * context) or a stream read is not complete (the host can still write into
  * the memory of the context): then the function does nothing.
  */
@@ -541,7 +550,8 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * @param context The context.
  * @param delta_seconds The game time since the last update, 0 or more. The
  * host controls the time, so that it can pause the game logic.
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when a stream
+ * callback of an update or a destroy calls it).
  */
 RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seconds);
 

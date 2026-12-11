@@ -152,9 +152,11 @@ extern "C" rkau_result rkau_context_destroy(rkau_context* context) {
     if (context == nullptr) {
         return RKAU_OK;
     }
-    // The load that calls the diagnostics callback still uses the context,
-    // and the host can still write a stream read into its memory.
-    if (from_handle(context)->is_loading() || from_handle(context)->has_pending_reads()) {
+    // A load, an update or a destroy that calls a host callback still uses
+    // the context, and the host can still write a stream read into its
+    // memory.
+    const Context* core = from_handle(context);
+    if (core->is_loading() || core->is_busy() || core->has_pending_reads()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     Context::destroy(from_handle(context));
@@ -171,7 +173,8 @@ extern "C" rkau_result rkau_context_render(rkau_context* context, float* out_fra
 }
 
 extern "C" rkau_result rkau_context_update(rkau_context* context, float delta_seconds) {
-    if (context == nullptr || !std::isfinite(delta_seconds) || delta_seconds < 0.0F) {
+    if (context == nullptr || !std::isfinite(delta_seconds) || delta_seconds < 0.0F ||
+        from_handle(context)->is_busy()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     from_handle(context)->update();

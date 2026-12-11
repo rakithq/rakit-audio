@@ -88,9 +88,14 @@ class Context {
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
+    // True during update() and destroy(), which call the host stream
+    // interface: its callbacks cannot update or destroy the context then.
+    [[nodiscard]] bool is_busy() const noexcept { return busy_; }
     void update() noexcept {
+        busy_ = true;
         sources_.update();
         instances_.update();
+        busy_ = false;
     }
 
     // Fills `out_frames` with the next `frame_count` frames of the output:
@@ -112,6 +117,7 @@ class Context {
     // The path of the file that the diagnostics are about, during a load.
     std::string_view diagnostics_file_;
     bool loading_ = false;
+    bool busy_ = false;
 };
 
 } // namespace rakit::audio

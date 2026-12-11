@@ -217,6 +217,8 @@ std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
 }
 
 void Context::destroy(Context* context) noexcept {
+    // The destructor closes the open streams through the host.
+    context->busy_ = true;
     context->allocator_.destroy(context, RKAU_MEMORY_TAG_CONTEXT);
 }
 

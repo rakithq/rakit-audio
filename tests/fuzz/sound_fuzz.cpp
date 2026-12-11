@@ -128,7 +128,7 @@ bool check_context(std::string_view bytes) {
     rkau_context_desc desc = host.context_desc();
     desc.max_decoders = 4;
     desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    desc.stream_blocks_ahead = 2;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     rkau_context* context = nullptr;
     if (rkau_context_create(&desc, &context) != RKAU_OK) {
         return false;

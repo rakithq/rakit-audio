@@ -124,7 +124,7 @@ std::vector<float> play_and_render(StreamHost& stream_host, std::string_view eve
 } // namespace
 
 TEST_CASE("a stream with small blocks plays the same samples as the compressed sound") {
-    for (const std::uint32_t blocks : {2U, 3U}) {
+    for (const std::uint32_t blocks : {RKAU_MIN_STREAM_BLOCKS_AHEAD, 4U}) {
         StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
         streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
         streamed.desc.stream_blocks_ahead = blocks;
@@ -145,7 +145,7 @@ TEST_CASE("a stream with small blocks plays the same samples as the compressed s
 TEST_CASE("a looped stream with small blocks plays the same samples as the compressed sound") {
     StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "loop = true");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    streamed.desc.stream_blocks_ahead = 2;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
     StreamHost memory("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "loop = true");
     REQUIRE(memory.start());
@@ -187,6 +187,41 @@ TEST_CASE("a wav stream plays the same samples as the decoded sound, also across
     }
 }
 
+// Each pass through a looped file ends with a short block. The smallest
+// ring must still have the first block of the next pass read in time, also
+// for PCM at a high data rate (24-bit stereo at 48 kHz: 682 frames in 4 KiB).
+TEST_CASE("a looped wav stream with the smallest ring loops with no gap and no underrun") {
+    std::vector<double> values;
+    values.reserve(std::size_t{2} * 12345);
+    for (int index = 0; index < 2 * 12345; ++index) {
+        values.push_back(0.4 * std::sin(index * 0.003));
+    }
+    const std::string wav = rakit::test::make_wav(
+        rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::pcm24, .channel_count = 2},
+        values);
+    StreamHost streamed("a.wav", wav, "loop = true");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    REQUIRE(streamed.start());
+    StreamHost memory("a.wav", wav, "loop = true");
+    REQUIRE(memory.start());
+    // 480 frames for each update: 100 game frames per second.
+    streamed.play("stream");
+    memory.play("memory");
+    for (int step = 0; step < 300; ++step) {
+        streamed.update();
+        memory.update();
+        const std::vector<float> stream = render(streamed.context, 480);
+        const std::vector<float> decoded = render(memory.context, 480);
+        // The host reads at once, so both start at the first update.
+        if (max_difference(stream, decoded) > tolerance) {
+            CHECK(max_difference(stream, decoded) <= tolerance);
+            break;
+        }
+    }
+    CHECK(underruns(streamed.context) == 0);
+}
+
 TEST_CASE("a stream starts only when its first blocks are read") {
     StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
     streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
@@ -212,7 +247,7 @@ TEST_CASE("a stream starts only when its first blocks are read") {
 TEST_CASE("a late stream block plays silence, counts an underrun, and the stream goes on") {
     StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    streamed.desc.stream_blocks_ahead = 2;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
     REQUIRE(streamed.start());
     StreamHost memory("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
@@ -224,9 +259,9 @@ TEST_CASE("a late stream block plays silence, counts an underrun, and the stream
     std::size_t silent_blocks = 0;
     for (int step = 0; step < 400; ++step) {
         streamed.update();
-        // The disk completes each read, except the reads of steps 20 to 79:
+        // The disk completes each read, except the reads of steps 20 to 149:
         // the stream runs out of blocks.
-        if (step < 20 || step >= 80) {
+        if (step < 20 || step >= 150) {
             streamed.host.streams.complete_reads();
         }
         const std::vector<float> block = render(streamed.context, 1024);
@@ -324,7 +359,7 @@ TEST_CASE("stream read complete rejects a null request and a second completion")
 TEST_CASE("a failed stream read stops the sound of the stream") {
     StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    streamed.desc.stream_blocks_ahead = 2;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
     const rkau_instance instance = streamed.play("stream");
     streamed.update();
@@ -342,7 +377,7 @@ TEST_CASE("a failed stream read stops the sound of the stream") {
 TEST_CASE("a stream read with fewer bytes than asked stops the sound of the stream") {
     StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    streamed.desc.stream_blocks_ahead = 2;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
     const rkau_instance instance = streamed.play("stream");
     streamed.update();
@@ -440,5 +475,139 @@ TEST_CASE("a vorbis stream that needs more decoder memory plays nothing and clos
     CHECK(peak(render(streamed.context, 1024)) == 0.0F);
     streamed.update();
     CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    CHECK(streamed.host.streams.open_streams() == 0);
+}
+
+namespace {
+
+// A stream host whose callbacks call rkau_context_destroy and
+// rkau_context_update on the context that calls them, and keep the results.
+struct ReentrantStreams {
+    rkau_context* context = nullptr;
+    std::string file;
+    std::vector<rkau_result> destroy_in_open;
+    std::vector<rkau_result> destroy_in_close;
+    std::vector<rkau_result> update_in_read;
+
+    static rkau_result open(void* user_data, const char* /*path*/, std::size_t /*path_length*/,
+                            void** out_stream, std::uint64_t* out_size) noexcept {
+        auto* self = static_cast<ReentrantStreams*>(user_data);
+        self->destroy_in_open.push_back(rkau_context_destroy(self->context));
+        *out_stream = self;
+        *out_size = self->file.size();
+        return RKAU_OK;
+    }
+    static rkau_result read(void* user_data, void* /*stream*/, std::uint64_t offset, void* buffer,
+                            std::size_t size, rkau_stream_request* request) noexcept {
+        auto* self = static_cast<ReentrantStreams*>(user_data);
+        self->update_in_read.push_back(rkau_context_update(self->context, 0.0F));
+        std::copy_n(self->file.data() + offset, size, static_cast<char*>(buffer));
+        rkau_stream_read_complete(request, RKAU_OK, size);
+        return RKAU_OK;
+    }
+    static void close(void* user_data, void* /*stream*/) noexcept {
+        auto* self = static_cast<ReentrantStreams*>(user_data);
+        self->destroy_in_close.push_back(rkau_context_destroy(self->context));
+    }
+};
+
+} // namespace
+
+// The stream callbacks run inside rkau_event_file_load,
+// rkau_context_update and rkau_context_destroy, which still use the
+// context.
+namespace {
+
+// Makes the context of `streams` with its stream interface, loads an event
+// file with a stream event, and gives the id of the event, or 0.
+rkau_event_id start_reentrant(TestHost& host, ReentrantStreams& streams) {
+    streams.file = fixture("input_vorbis_loop_stereo.ogg");
+    host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");
+    rkau_context_desc desc = host.context_desc();
+    desc.streams = rkau_stream_interface{
+        .user_data = &streams,
+        .open = &ReentrantStreams::open,
+        .read = &ReentrantStreams::read,
+        .close = &ReentrantStreams::close,
+    };
+    rkau_event_id event_id = 0;
+    if (rkau_context_create(&desc, &streams.context) != RKAU_OK ||
+        rkau_event_file_load(streams.context, "events.toml", 11) != RKAU_OK ||
+        rkau_event_find(streams.context, "s", 1, &event_id) != RKAU_OK) {
+        return 0;
+    }
+    return event_id;
+}
+
+bool all_refused(const std::vector<rkau_result>& results) {
+    return std::ranges::all_of(
+        results, [](rkau_result result) { return result == RKAU_ERROR_INVALID_ARGUMENT; });
+}
+
+} // namespace
+
+// The stream callbacks run inside rkau_event_file_load,
+// rkau_context_update and rkau_context_destroy, which still use the
+// context.
+TEST_CASE("a stream callback cannot destroy the context or update it again") {
+    TestHost host;
+    ReentrantStreams streams;
+    const rkau_event_id event_id = start_reentrant(host, streams);
+    REQUIRE(event_id != 0);
+    REQUIRE(rkau_event_play(streams.context, event_id, nullptr) == RKAU_OK);
+    // The load opens and closes the stream once, the update opens it again
+    // and reads it, and the play ends after its sound.
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    render(streams.context, 13000);
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    CHECK(streams.destroy_in_open.size() == 2);
+    CHECK(streams.destroy_in_close.size() == 2);
+    CHECK(!streams.update_in_read.empty());
+    CHECK(all_refused(streams.destroy_in_open));
+    CHECK(all_refused(streams.destroy_in_close));
+    CHECK(all_refused(streams.update_in_read));
+    CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
+}
+
+TEST_CASE("a stream callback cannot destroy the context inside its destroy") {
+    TestHost host;
+    ReentrantStreams streams;
+    const rkau_event_id event_id = start_reentrant(host, streams);
+    REQUIRE(event_id != 0);
+    // A stream that is open at the destroy closes inside it.
+    REQUIRE(rkau_event_play(streams.context, event_id, nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
+    REQUIRE(streams.destroy_in_close.size() == 2);
+    CHECK(all_refused(streams.destroy_in_close));
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("a stop with a fade ends a starved stream after the fade time") {
+    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    streamed.update();
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    // The disk stops: the stream runs out of blocks.
+    for (int step = 0; step < 100 && underruns(streamed.context) == 0; ++step) {
+        streamed.update();
+        render(streamed.context, 1024);
+    }
+    REQUIRE(underruns(streamed.context) == 1);
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.1F) == RKAU_OK);
+    streamed.update();
+    // 0.1 seconds are 4800 frames: the fade ends in silence.
+    CHECK(peak(render(streamed.context, 4800)) == 0.0F);
+    streamed.update();
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    // The decoder and the stream wait only for the reads of the host.
+    CHECK(streamed.host.streams.open_streams() == 1);
+    streamed.host.streams.complete_reads();
+    streamed.update();
     CHECK(streamed.host.streams.open_streams() == 0);
 }
