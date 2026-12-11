@@ -5,7 +5,9 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/output_format.hpp"
+#include "core/stream_ring.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -56,6 +58,11 @@ std::uint32_t pool_size(std::uint32_t size, std::uint32_t default_size) noexcept
     return size == 0 ? default_size : size;
 }
 
+// True when `value` is 0 (the default) or from `low` to `high`.
+bool in_range(std::uint32_t value, std::uint32_t low, std::uint32_t high) noexcept {
+    return value == 0 || (value >= low && value <= high);
+}
+
 // Checks a host description and makes a context from it.
 std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noexcept {
     if (desc == nullptr) {
@@ -77,8 +84,24 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
     if (settings->allocator.allocate == nullptr || settings->allocator.deallocate == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
-    // A file interface needs both functions, or none.
+    // A file interface needs both functions, or none, and a stream
+    // interface all three, or none.
     if ((settings->files.load == nullptr) != (settings->files.release == nullptr)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const rkau_stream_interface& streams = settings->streams;
+    if ((streams.open == nullptr) != (streams.read == nullptr) ||
+        (streams.open == nullptr) != (streams.close == nullptr)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    if (!in_range(settings->max_streams, 1, RKAU_MAX_POOL_SIZE) ||
+        !in_range(settings->stream_block_size, RKAU_MIN_STREAM_BLOCK_SIZE,
+                  RKAU_MAX_STREAM_BLOCK_SIZE) ||
+        !in_range(settings->stream_blocks_ahead, RKAU_MIN_STREAM_BLOCKS_AHEAD,
+                  RKAU_MAX_STREAM_BLOCKS_AHEAD) ||
+        !in_range(settings->max_decoders, 1, RKAU_MAX_POOL_SIZE) ||
+        !in_range(settings->decoder_memory_size, RKAU_MIN_DECODER_MEMORY_SIZE,
+                  RKAU_MAX_DECODER_MEMORY_SIZE)) {
         return std::unexpected(Error::invalid_argument);
     }
     if (!is_supported_sample_rate(settings->sample_rate) ||
@@ -97,6 +120,15 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_commands = pool_size(settings->max_commands, RKAU_DEFAULT_MAX_COMMANDS),
             .files = settings->files,
             .diagnostics = settings->diagnostics,
+            .streams = streams,
+            .max_streams = pool_size(settings->max_streams, RKAU_DEFAULT_MAX_STREAMS),
+            .stream_block_size =
+                pool_size(settings->stream_block_size, RKAU_DEFAULT_STREAM_BLOCK_SIZE),
+            .stream_ring_blocks =
+                pool_size(settings->stream_blocks_ahead, RKAU_DEFAULT_STREAM_BLOCKS_AHEAD) + 1,
+            .max_decoders = pool_size(settings->max_decoders, RKAU_DEFAULT_MAX_DECODERS),
+            .decoder_memory_size =
+                pool_size(settings->decoder_memory_size, RKAU_DEFAULT_DECODER_MEMORY_SIZE),
         });
 }
 
@@ -120,8 +152,11 @@ extern "C" rkau_result rkau_context_destroy(rkau_context* context) {
     if (context == nullptr) {
         return RKAU_OK;
     }
-    // The load that calls the diagnostics callback still uses the context.
-    if (from_handle(context)->is_loading()) {
+    // A load, an update or a destroy that calls a host callback still uses
+    // the context, and the host can still write a stream read into its
+    // memory.
+    const Context* core = from_handle(context);
+    if (core->is_loading() || core->is_busy() || core->has_pending_reads()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     Context::destroy(from_handle(context));
@@ -138,9 +173,23 @@ extern "C" rkau_result rkau_context_render(rkau_context* context, float* out_fra
 }
 
 extern "C" rkau_result rkau_context_update(rkau_context* context, float delta_seconds) {
-    if (context == nullptr || !std::isfinite(delta_seconds) || delta_seconds < 0.0F) {
+    if (context == nullptr || !std::isfinite(delta_seconds) || delta_seconds < 0.0F ||
+        from_handle(context)->is_busy()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     from_handle(context)->update();
     return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_stream_read_complete(rkau_stream_request* request, rkau_result result,
+                                                 std::size_t size) {
+    if (request == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    // The request is the state of a block of a stream ring
+    // (SourcePool::send_reads).
+    auto* state = reinterpret_cast<std::atomic<std::uint64_t>*>(request);
+    const std::expected<void, Error> completed =
+        rakit::audio::complete_stream_read(*state, result == RKAU_OK, size);
+    return completed ? RKAU_OK : to_result(completed.error());
 }

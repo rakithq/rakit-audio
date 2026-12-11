@@ -1,5 +1,8 @@
-// Stress test of the two thread roles: a game thread plays, stops and
-// updates while an audio thread renders. CI runs it with ThreadSanitizer.
+// Stress test of the thread roles: a game thread plays, stops and updates
+// while an audio thread renders, and a third thread completes stream reads.
+// CI runs it with ThreadSanitizer.
+#include "capi/capi.hpp"
+#include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -15,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+using rakit::test::MemoryStreams;
 using rakit::test::TestHost;
 
 namespace {
@@ -96,6 +100,71 @@ bool stop_and_wait(rkau_context* context, const std::vector<rkau_instance>& inst
     return false;
 }
 
+// The game thread of the stream stress test: plays the events `once` and
+// `loop` in turns, stops some, and updates, until the audio thread rendered
+// enough blocks. Gives the count of results that are not allowed.
+std::size_t play_and_stop_streams(rkau_context* context, rkau_event_id once, rkau_event_id loop,
+                                  const std::atomic<std::size_t>& blocks,
+                                  std::vector<rkau_instance>& recent) {
+    std::size_t unexpected_results = 0;
+    for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
+         ++step) {
+        rkau_instance instance = 0;
+        const rkau_result played = rkau_event_play(context, step % 2 == 0 ? once : loop, &instance);
+        if (played == RKAU_OK) {
+            recent[step % recent.size()] = instance;
+        } else if (played != RKAU_ERROR_POOL_FULL) {
+            ++unexpected_results;
+        }
+        if (step % 7 == 0) {
+            const rkau_result stopped =
+                rkau_instance_stop(context, recent[(step / 7) % recent.size()], 0.001F);
+            if (stopped != RKAU_OK && stopped != RKAU_ERROR_STALE_HANDLE &&
+                stopped != RKAU_ERROR_INVALID_ARGUMENT) {
+                ++unexpected_results;
+            }
+        }
+        if (rkau_context_update(context, 1.0F / 60.0F) != RKAU_OK) {
+            ++unexpected_results;
+        }
+        if (step % 16 == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    }
+    return unexpected_results;
+}
+
+// Updates until the host completed its last stream reads and the context
+// could be destroyed. Gives false when that did not happen in time.
+bool destroy_when_reads_are_done(rkau_context* context) {
+    // Up to 30 seconds, for a slow sanitizer job on a busy machine.
+    for (int round = 0; round < 30000; ++round) {
+        rkau_context_update(context, 0.0F);
+        if (rkau_context_destroy(context) == RKAU_OK) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+// Renders `count` blocks of 256 frames at the pace of a device at 48,000
+// frames per second, counts the blocks with sound, then sets `done`.
+void render_at_device_pace(rkau_context* context, int count, std::atomic<std::size_t>& loud_blocks,
+                           std::atomic<bool>& done) {
+    std::vector<float> block(std::size_t{256} * 2);
+    auto next = std::chrono::steady_clock::now();
+    for (int index = 0; index < count; ++index) {
+        rkau_context_render(context, block.data(), 256);
+        if (rakit::test::peak(block) > 0.05F) {
+            loud_blocks.fetch_add(1, std::memory_order_relaxed);
+        }
+        next += std::chrono::microseconds(5333);
+        std::this_thread::sleep_until(next);
+    }
+    done.store(true, std::memory_order_release);
+}
+
 } // namespace
 
 TEST_CASE("thread stress: the game thread plays and stops while the audio thread renders") {
@@ -133,5 +202,97 @@ TEST_CASE("thread stress: the game thread plays and stops while the audio thread
     CHECK(blocks.load() > 0);
     CHECK(all_ended);
     rkau_context_destroy(context);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("thread stress: streams play, loop and stop while a third thread completes reads") {
+    TestHost host;
+    const std::string music = rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg");
+    REQUIRE(!music.empty());
+    host.files.add("events.toml", "[events.once]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "[events.loop]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "loop = true\n");
+    host.streams.add("music.ogg", music);
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
+    rkau_context_desc desc = host.context_desc();
+    // Small blocks and few streams, so that reads, full pools and late
+    // blocks happen often.
+    desc.max_streams = 4;
+    desc.max_voices = 8;
+    desc.max_instances = 16;
+    desc.max_commands = 8;
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id once = 0;
+    rkau_event_id loop = 0;
+    REQUIRE(rkau_event_find(context, "once", 4, &once) == RKAU_OK);
+    REQUIRE(rkau_event_find(context, "loop", 4, &loop) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    std::vector<rkau_instance> recent(4);
+    const std::size_t unexpected_results =
+        play_and_stop_streams(context, once, loop, blocks, recent);
+    const bool all_ended = stop_and_wait(context, recent);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    // The host completes its last reads, then the context can go.
+    const bool destroyed = destroy_when_reads_are_done(context);
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
+    CHECK(destroyed);
+    CHECK(host.streams.total_reads() > 0);
+    CHECK(host.streams.open_streams() == 0);
+    CHECK(host.streams.errors() == 0);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+// The audio thread renders at the pace of a device, the game thread updates
+// at its own pace, and the host completes reads on its own thread.
+TEST_CASE("streamed music at normal timing has no underrun") {
+    TestHost host;
+    const std::string music = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+    REQUIRE(!music.empty());
+    host.files.add("events.toml", "[events.music]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "loop = true\n");
+    host.streams.add("music.ogg", music);
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
+    const rkau_context_desc desc = host.context_desc();
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id music_event = 0;
+    REQUIRE(rkau_event_find(context, "music", 5, &music_event) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context, music_event, &instance) == RKAU_OK);
+    // The music starts when its first block is read.
+    for (int round = 0; round < 5000 && host.streams.total_reads() == 0; ++round) {
+        rkau_context_update(context, 0.0F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> loud_blocks{0};
+    // 1.5 seconds of audio: six loops of the file.
+    std::thread audio(render_at_device_pace, context, 281, std::ref(loud_blocks), std::ref(stop));
+    while (!stop.load(std::memory_order_acquire)) {
+        rkau_context_update(context, 1.0F / 60.0F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    audio.join();
+
+    CHECK(rakit::audio::capi::from_handle(context)->stream_underruns() == 0);
+    CHECK(loud_blocks.load() > 200);
+    rkau_instance_stop(context, instance, 0.0F);
+    CHECK(destroy_when_reads_are_done(context));
+    CHECK(host.streams.open_streams() == 0);
     CHECK(host.allocator.live_allocations() == 0);
 }

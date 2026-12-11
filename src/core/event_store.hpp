@@ -6,6 +6,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/name_index.hpp"
+#include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "rakit_audio.h"
 
@@ -34,32 +35,56 @@ enum class SoundProblem : std::uint8_t {
     undecodable,
 };
 
-// A sound file. Its address never changes, so that the mixer can keep a
-// pointer to its samples while the game thread loads more files. A file
-// that failed stays too, so that each event of one load that names it gets
-// the warning but the host gives it once. A later load asks the host again.
+// A sound file in one load mode. Its address never changes, so that the
+// mixer can keep a pointer to its data while the game thread loads more
+// files. A file that failed stays too, so that each event of one load that
+// names it gets the warning but the host gives it once. A later load asks
+// the host again.
 struct Sound {
+    // The samples of the decoded mode, and of a WAV file in the compressed
+    // mode.
     codec::DecodedSound decoded;
-    // The path that the host file interface got.
-    OwnedText path;
+    // The bytes of a Vorbis file in the compressed mode, from the host file
+    // interface. The host gets them back when the context is destroyed.
+    std::string_view file;
+    // The load mode (one character, see mode_key()) and then the path that
+    // the host got: the key of the sound, so that one file in two modes is
+    // two sounds.
+    OwnedText key;
+    // What a play of the sound uses. It points into this sound.
+    SoundData data;
     SoundProblem problem = SoundProblem::none;
     // Static text from the decoder, for an undecodable file.
     std::string_view reason;
     // The load that last asked the host for the file.
     std::uint32_t load_number = 0;
+
+    // The path without the mode.
+    [[nodiscard]] std::string_view path() const noexcept {
+        return key.size == 0 ? std::string_view() : key.view().substr(1);
+    }
 };
 
 struct Event {
     OwnedText name;
     // Null when the sound file of the event could not be used.
     const Sound* sound = nullptr;
+    bool loop = false;
+};
+
+// The host interfaces and settings that the loads of sounds use.
+struct SoundSettings {
+    rkau_file_interface files{};
+    rkau_stream_interface streams{};
+    // The work memory of a Vorbis decoder (rkau_context_desc).
+    std::size_t decoder_memory_size = 0;
 };
 
 // The loaded event files: their events and the sounds that the events use.
 // Only the game thread uses it.
 class EventStore {
   public:
-    explicit EventStore(const HostAllocator& allocator) noexcept;
+    EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept;
     ~EventStore();
     EventStore(const EventStore&) = delete;
     EventStore& operator=(const EventStore&) = delete;
@@ -67,13 +92,13 @@ class EventStore {
     EventStore& operator=(EventStore&&) = delete;
 
     // Loads the event file at `path` and the sound files of its events
-    // through `files`. It gives each warning and error about the file to
-    // `sink`. On failure, nothing changes. Gives Error::invalid_argument
-    // when the path is loaded already, Error::file_read when the host cannot
-    // give the file, Error::invalid_file when the file has an error, and
+    // through the host interfaces. It gives each warning and error about the
+    // file to `sink`. On failure, nothing changes. Gives
+    // Error::invalid_argument when the path is loaded already or there is
+    // no file interface, Error::file_read when the host cannot give the
+    // file, Error::invalid_file when the file has an error, and
     // Error::out_of_memory.
     [[nodiscard]] std::expected<void, Error> load(std::string_view path,
-                                                  const rkau_file_interface& files,
                                                   const DiagnosticSink& sink) noexcept;
 
     // The id of the event with `name`: its index plus 1, so that 0 is never
@@ -89,17 +114,26 @@ class EventStore {
     void release_text(OwnedText& text) const noexcept;
     [[nodiscard]] std::expected<const Sound*, Error>
     find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
-                       const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
-    [[nodiscard]] std::expected<Sound, Error> read_sound(std::string_view path,
-                                                         const rkau_file_interface& files) noexcept;
+                       const DiagnosticSink& sink) noexcept;
+    // Reads the sound with `key` (mode and path) into `sound`, which has no
+    // file yet. A file that the host cannot give or the decoder does not
+    // take sets the problem of the sound; only Error::out_of_memory fails.
+    [[nodiscard]] std::expected<void, Error> read_sound(std::string_view key,
+                                                        Sound& sound) noexcept;
+    [[nodiscard]] std::expected<void, Error>
+    read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    // Gives the memory and the host file of a sound back, and leaves a
+    // failed sound with its key.
+    void clear_sound(Sound& sound) const noexcept;
+    void destroy_sound(Sound* sound) noexcept;
     // Removes the events and sounds that a failed load added, and undoes its
     // reads of older sounds.
     void undo_load(std::span<Event> added, std::size_t sounds_before) noexcept;
-    [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view path,
+    [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view key,
                                                          Sound&& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
-               const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
+               const DiagnosticSink& sink) noexcept;
 
     // The name of an event and the path of a sound, for the indexes.
     struct EventName {
@@ -111,11 +145,12 @@ class EventStore {
     struct SoundPath {
         const Array<Sound*>* sounds;
         std::string_view operator()(std::uint32_t position) const noexcept {
-            return (*sounds)[position]->path.view();
+            return (*sounds)[position]->key.view();
         }
     };
 
     HostAllocator allocator_;
+    SoundSettings settings_;
     Array<Sound*> sounds_;
     Array<Event> events_;
     Array<OwnedText> files_;

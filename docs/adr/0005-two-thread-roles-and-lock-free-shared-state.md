@@ -27,7 +27,10 @@ game thread, the audio device and its callback thread.
    - **Audio thread:** only `rkau_context_render`, from one other thread at a
      time. It can run at the same time as calls on the game thread.
    - **Any thread:** only `rkau_stream_read_complete`, which the host calls
-     when an asynchronous stream read is done. It only sets one atomic value.
+     when an asynchronous stream read is done. It only sets one atomic value:
+     the state of the block of the read, with one compare and swap, so that
+     a second completion of the same read gives an error until the block
+     gets a new read. The host completes each read once.
 2. The game thread and the audio thread share only fixed-size, lock-free
    state: a command queue from the game thread to the audio thread (one
    producer, one consumer), a marker notification queue from the audio
@@ -41,7 +44,11 @@ game thread, the audio device and its callback thread.
    does not fit and sends it at the next `rkau_context_update` (amended
    2026-12-10, with the first command queue).
 4. The host must not call `rkau_context_destroy` while `rkau_context_render`
-   runs. The host stops its audio callback first.
+   runs. The host stops its audio callback first. The host also completes
+   each stream read that it took before the destroy, because its I/O
+   thread writes into the stream ring: `rkau_context_destroy` gives
+   `RKAU_ERROR_INVALID_ARGUMENT` and does nothing while a read is pending
+   (amended 2026-12-11, with the first streams).
 5. This replaces rule 7.3 of docs/c-api-rules.md in this repository. Other
    Rakit libraries keep the family rule.
 

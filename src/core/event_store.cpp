@@ -1,10 +1,12 @@
 #include "core/event_store.hpp"
 
+#include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
@@ -54,12 +56,61 @@ class HostFile {
         return {static_cast<const char*>(data_), size_};
     }
 
+    // Keeps the bytes after the end of the scope. The caller gives them back
+    // with release_host_file().
+    void keep() noexcept { loaded_ = false; }
+
   private:
     const rkau_file_interface* files_;
     const void* data_ = nullptr;
     std::size_t size_ = 0;
     bool loaded_ = false;
 };
+
+void release_host_file(const rkau_file_interface& files, std::string_view bytes) noexcept {
+    files.release(files.user_data, bytes.data(), bytes.size());
+}
+
+// The first character of the key of a sound in each load mode.
+char mode_key(data::LoadMode mode) noexcept {
+    switch (mode) {
+    case data::LoadMode::compressed:
+        return 'c';
+    case data::LoadMode::decoded:
+        return 'd';
+    case data::LoadMode::stream:
+        return 's';
+    }
+    return 'c';
+}
+
+data::LoadMode mode_of_key(std::string_view key) noexcept {
+    switch (key.empty() ? 'c' : key.front()) {
+    case 'd':
+        return data::LoadMode::decoded;
+    case 's':
+        return data::LoadMode::stream;
+    default:
+        return data::LoadMode::compressed;
+    }
+}
+
+// Sets the data of a play of `sound`, which points into the sound, after
+// the sound got its final address or its samples.
+void link_data(Sound& sound) noexcept {
+    SoundData data;
+    if (!sound.file.empty()) {
+        data.kind = SourceKind::vorbis;
+        data.file = sound.file;
+    } else if (mode_of_key(sound.key.view()) == data::LoadMode::stream) {
+        data.kind = SourceKind::stream;
+        data.path = sound.path();
+    } else {
+        data.kind = SourceKind::decoded;
+        data.decoded = &sound.decoded;
+    }
+    sound.data = data;
+}
 
 // The length of the folder part of `path`, with its last separator: the
 // part that the sound paths of an event file are relative to.
@@ -70,16 +121,15 @@ std::size_t folder_length(std::string_view path) noexcept {
 
 } // namespace
 
-EventStore::EventStore(const HostAllocator& allocator) noexcept
-    : allocator_(allocator), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
+EventStore::EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept
+    : allocator_(allocator), settings_(settings), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
       events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT),
       event_names_(allocator, RKAU_MEMORY_TAG_EVENT, EventName{.events = &events_}),
       sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT, SoundPath{.sounds = &sounds_}) {}
 
 EventStore::~EventStore() {
     for (Sound* sound : sounds_.span()) {
-        release_text(sound->path);
-        allocator_.destroy(sound, RKAU_MEMORY_TAG_SOUND);
+        destroy_sound(sound);
     }
     for (Event& event : events_.span()) {
         release_text(event.name);
@@ -89,8 +139,9 @@ EventStore::~EventStore() {
     }
 }
 
-std::expected<void, Error> EventStore::load(std::string_view path, const rkau_file_interface& files,
+std::expected<void, Error> EventStore::load(std::string_view path,
                                             const DiagnosticSink& sink) noexcept {
+    const rkau_file_interface& files = settings_.files;
     if (files.load == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
@@ -139,12 +190,12 @@ std::expected<void, Error> EventStore::load(std::string_view path, const rkau_fi
     if (duplicate) {
         return std::unexpected(Error::invalid_file);
     }
-    return add_events(path, definitions.span(), files, sink);
+    return add_events(path, definitions.span(), sink);
 }
 
 std::expected<void, Error>
 EventStore::add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
-                       const rkau_file_interface& files, const DiagnosticSink& sink) noexcept {
+                       const DiagnosticSink& sink) noexcept {
     // Room for all new items first, so that the adds at the end cannot fail.
     if (const std::expected<void, Error> reserved = events_.reserve_more(definitions.size());
         !reserved) {
@@ -184,7 +235,7 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
         const Sound* sound = nullptr;
         if (!definition.sound.empty()) {
             const std::expected<const Sound*, Error> found =
-                find_or_load_sound(path, definition, files, sink);
+                find_or_load_sound(path, definition, sink);
             if (!found) {
                 release_text(*name);
                 result = std::unexpected(found.error());
@@ -192,7 +243,8 @@ EventStore::add_events(std::string_view path, std::span<const data::EventDefinit
             }
             sound = *found;
         }
-        added.push_back_within_capacity(Event{.name = *name, .sound = sound});
+        added.push_back_within_capacity(
+            Event{.name = *name, .sound = sound, .loop = definition.loop});
     }
     if (!result) {
         undo_load(added.span(), sounds_before);
@@ -216,18 +268,14 @@ void EventStore::undo_load(std::span<Event> added, std::size_t sounds_before) no
         release_text(event.name);
     }
     for (std::size_t index = sounds_before; index < sounds_.size(); ++index) {
-        release_text(sounds_[index]->path);
-        allocator_.destroy(sounds_[index], RKAU_MEMORY_TAG_SOUND);
+        destroy_sound(sounds_[index]);
     }
     sounds_.truncate(sounds_before);
     // An older sound that this load read again goes back to a failed sound
     // with no samples, so that the next load asks the host again.
     for (Sound* sound : sounds_.span()) {
         if (sound->load_number == load_count_) {
-            Sound failed;
-            failed.path = sound->path;
-            failed.problem = SoundProblem::unreadable;
-            *sound = std::move(failed);
+            clear_sound(*sound);
         }
     }
     sound_paths_.keep_first(sounds_before);
@@ -235,43 +283,55 @@ void EventStore::undo_load(std::span<Event> added, std::size_t sounds_before) no
 
 std::expected<const Sound*, Error>
 EventStore::find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
-                               const rkau_file_interface& files,
                                const DiagnosticSink& sink) noexcept {
-    // The sound path is relative to the folder of the event file.
+    data::LoadMode mode = definition.load;
+    if (mode == data::LoadMode::stream && settings_.streams.open == nullptr) {
+        sink.report(Severity::warning, definition.sound_position,
+                    "the load mode 'stream' needs a stream interface; the sound loads with "
+                    "the mode 'compressed'");
+        mode = data::LoadMode::compressed;
+    }
+    // The key is the mode, then the sound path relative to the folder of
+    // the event file.
     const std::string_view folder = event_file.substr(0, folder_length(event_file));
-    const std::size_t size = folder.size() + definition.sound.size();
+    const std::size_t size = 1 + folder.size() + definition.sound.size();
     const std::expected<char*, Error> joined =
         allocator_.allocate_array<char>(size, RKAU_MEMORY_TAG_TEMPORARY);
     if (!joined) {
         return std::unexpected(joined.error());
     }
-    std::memcpy(*joined, folder.data(), folder.size());
-    std::memcpy(*joined + folder.size(), definition.sound.data(), definition.sound.size());
-    const std::string_view path(*joined, size);
+    (*joined)[0] = mode_key(mode);
+    std::memcpy(*joined + 1, folder.data(), folder.size());
+    std::memcpy(*joined + 1 + folder.size(), definition.sound.data(), definition.sound.size());
+    const std::string_view key(*joined, size);
     const auto release_joined = [&] noexcept {
         allocator_.deallocate_array(*joined, size, RKAU_MEMORY_TAG_TEMPORARY);
     };
 
     Sound* sound = nullptr;
-    if (const std::uint32_t found = sound_paths_.find(path);
+    if (const std::uint32_t found = sound_paths_.find(key);
         found != decltype(sound_paths_)::not_found) {
         sound = sounds_[found];
         // A file that failed in an earlier load: the host can have it now.
         // No event and no voice uses a failed sound, so it can change.
         if (sound->problem != SoundProblem::none && sound->load_number != load_count_) {
-            std::expected<Sound, Error> read = read_sound(path, files);
+            const std::expected<void, Error> read = read_sound(key, *sound);
+            link_data(*sound);
             if (!read) {
                 release_joined();
                 return std::unexpected(read.error());
             }
-            read->path = sound->path;
-            *sound = std::move(*read);
         }
     } else {
-        std::expected<Sound, Error> read = read_sound(path, files);
-        const std::expected<Sound*, Error> added =
-            read ? add_sound(path, std::move(*read)) : std::unexpected(read.error());
+        Sound read;
+        std::expected<Sound*, Error> added = std::unexpected(Error::out_of_memory);
+        if (const std::expected<void, Error> result = read_sound(key, read); result) {
+            added = add_sound(key, std::move(read));
+        } else {
+            added = std::unexpected(result.error());
+        }
         if (!added) {
+            clear_sound(read);
             release_joined();
             return std::unexpected(added.error());
         }
@@ -283,12 +343,10 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
     }
     MessageBuilder message;
     if (sound->problem == SoundProblem::unreadable) {
-        message.append("the host cannot give the sound file '")
-            .append(sound->path.view())
-            .append("'");
+        message.append("the host cannot give the sound file '").append(sound->path()).append("'");
     } else {
         message.append("cannot use the sound file '")
-            .append(sound->path.view())
+            .append(sound->path())
             .append("': ")
             .append(sound->reason);
     }
@@ -296,20 +354,42 @@ EventStore::find_or_load_sound(std::string_view event_file, const data::EventDef
     return nullptr;
 }
 
-std::expected<Sound, Error> EventStore::read_sound(std::string_view path,
-                                                   const rkau_file_interface& files) noexcept {
-    Sound sound;
+std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& sound) noexcept {
+    clear_sound(sound);
+    sound.problem = SoundProblem::none;
+    sound.reason = {};
     sound.load_number = load_count_;
-    std::expected<codec::DecodedSound, codec::WavFailure> decoded =
-        std::unexpected(codec::WavFailure{});
-    {
-        HostFile file(files);
-        if (!file.load(path)) {
+    const std::string_view path = key.substr(1);
+    const data::LoadMode mode = mode_of_key(key);
+    if (mode == data::LoadMode::stream) {
+        // Stream reads are asynchronous, so the load only checks that the
+        // host can open the file. The first play reads its header.
+        const rkau_stream_interface& streams = settings_.streams;
+        void* stream = nullptr;
+        std::uint64_t file_size = 0;
+        if (streams.open(streams.user_data, path.data(), path.size(), &stream, &file_size) !=
+            RKAU_OK) {
             sound.problem = SoundProblem::unreadable;
-            return sound;
+            return {};
         }
-        decoded = codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
+        streams.close(streams.user_data, stream);
+        return {};
     }
+    HostFile file(settings_.files);
+    if (!file.load(path)) {
+        sound.problem = SoundProblem::unreadable;
+        return {};
+    }
+    if (codec::is_ogg(file.bytes())) {
+        const std::expected<void, Error> read = read_vorbis(file.bytes(), mode, sound);
+        if (read && !sound.file.empty()) {
+            // The compressed mode keeps the bytes of the host.
+            file.keep();
+        }
+        return read;
+    }
+    std::expected<codec::DecodedSound, codec::WavFailure> decoded =
+        codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
     if (decoded) {
         sound.decoded = std::move(*decoded);
     } else if (decoded.error().error == Error::invalid_file) {
@@ -318,21 +398,77 @@ std::expected<Sound, Error> EventStore::read_sound(std::string_view path,
     } else {
         return std::unexpected(decoded.error().error);
     }
-    return sound;
+    return {};
 }
 
-std::expected<Sound*, Error> EventStore::add_sound(std::string_view path, Sound&& sound) noexcept {
-    std::expected<OwnedText, Error> owned_path = copy_text(path);
-    if (!owned_path) {
-        return std::unexpected(owned_path.error());
+std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data::LoadMode mode,
+                                                   Sound& sound) noexcept {
+    // Work memory of the same size as one slot of the decoder pool, so that
+    // a file that loads also plays.
+    const std::size_t units = codec::vorbis_memory_units(settings_.decoder_memory_size);
+    const std::expected<codec::VorbisMemoryUnit*, Error> memory =
+        allocator_.allocate_array<codec::VorbisMemoryUnit>(units, RKAU_MEMORY_TAG_TEMPORARY);
+    if (!memory) {
+        return std::unexpected(memory.error());
     }
-    sound.path = *owned_path;
+    const std::span<std::byte> work(reinterpret_cast<std::byte*>(*memory),
+                                    units * sizeof(codec::VorbisMemoryUnit));
+    std::expected<void, Error> result;
+    if (mode == data::LoadMode::decoded) {
+        std::expected<codec::DecodedSound, codec::VorbisFailure> decoded =
+            codec::decode_vorbis(bytes, work, allocator_, RKAU_MEMORY_TAG_SOUND);
+        if (decoded) {
+            sound.decoded = std::move(*decoded);
+        } else if (decoded.error().error == Error::invalid_file) {
+            sound.problem = SoundProblem::undecodable;
+            sound.reason = decoded.error().message;
+        } else {
+            result = std::unexpected(decoded.error().error);
+        }
+    } else {
+        const std::expected<codec::VorbisDecoder, codec::VorbisFailure> decoder =
+            codec::VorbisDecoder::open(work, bytes);
+        if (decoder) {
+            sound.file = bytes;
+        } else {
+            sound.problem = SoundProblem::undecodable;
+            sound.reason = decoder.error().message;
+        }
+    }
+    allocator_.deallocate_array(*memory, units, RKAU_MEMORY_TAG_TEMPORARY);
+    return result;
+}
+
+void EventStore::clear_sound(Sound& sound) const noexcept {
+    if (!sound.file.empty()) {
+        release_host_file(settings_.files, sound.file);
+    }
+    Sound failed;
+    failed.key = sound.key;
+    failed.problem = SoundProblem::unreadable;
+    sound = std::move(failed);
+    link_data(sound);
+}
+
+void EventStore::destroy_sound(Sound* sound) noexcept {
+    clear_sound(*sound);
+    release_text(sound->key);
+    allocator_.destroy(sound, RKAU_MEMORY_TAG_SOUND);
+}
+
+std::expected<Sound*, Error> EventStore::add_sound(std::string_view key, Sound&& sound) noexcept {
+    std::expected<OwnedText, Error> owned_key = copy_text(key);
+    if (!owned_key) {
+        return std::unexpected(owned_key.error());
+    }
     const std::expected<Sound*, Error> made =
         allocator_.create<Sound>(RKAU_MEMORY_TAG_SOUND, std::move(sound));
     if (!made) {
-        release_text(*owned_path);
+        release_text(*owned_key);
         return made;
     }
+    (*made)->key = *owned_key;
+    link_data(**made);
     sounds_.push_back_within_capacity(*made);
     sound_paths_.insert(static_cast<std::uint32_t>(sounds_.size() - 1));
     return made;
