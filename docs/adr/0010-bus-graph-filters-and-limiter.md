@@ -73,8 +73,8 @@ the same position.
    paused bus, also during its ramp out, waits with the voice at its first
    frame until the resume. The bus filters keep
    running, so their tails die away. A stop of a voice that does not play
-   because of a pause ends the voice at once, also when a resume comes in
-   the same update; a voice that fades out for a stop ends at the end of its
+   because of a pause ends the voice at once, also when the bus resumes in
+   an update before the next render; a voice that fades out for a stop ends at the end of its
    fade or of the ramp out of its bus, which comes first.
 6. A change of the volume of a bus ramps in a straight line over R frames.
    Volumes change only when the graph changes now: the master bus of the

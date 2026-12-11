@@ -834,6 +834,29 @@ TEST_CASE("mix stop of a paused voice ends it at once, also with a resume in the
     CHECK(state == RKAU_INSTANCE_STATE_ENDED);
 }
 
+TEST_CASE("mix stop of a voice on a stopped master ends it at once in the update of the mix load") {
+    MixContext context;
+    REQUIRE(context.load_events("[events.step]\nsounds = ['ramp.wav']\n") == RKAU_OK);
+    const rkau_instance step = context.play("step");
+    REQUIRE(step != 0);
+    context.update();
+    context.skip(1000);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 1) == RKAU_OK);
+    context.update();
+    context.skip(ramp_frames + 10);
+    // The mix, the resume and the stop go to the audio thread together.
+    REQUIRE(context.load_mix("[bus.music]\n") == RKAU_OK);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 0) == RKAU_OK);
+    REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
+    context.update();
+    const std::vector<float> after = context.render(4800);
+    CHECK(std::ranges::all_of(after, [](float sample) { return sample == 0.0F; }));
+    context.update();
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}
+
 TEST_CASE("mix stop of an instance that waits for the resume of its bus ends it at once") {
     MixContext context;
     REQUIRE(context.load_mix(game_and_menu_mix) == RKAU_OK);
