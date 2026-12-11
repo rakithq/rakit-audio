@@ -211,6 +211,7 @@ static int run(SDL_Renderer* renderer, Sample* sample, int automatic) {
     uint64_t last = start;
     size_t next_step = 0;
     int running = 1;
+    int finished = 0;
     while (running) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -233,7 +234,8 @@ static int run(SDL_Renderer* renderer, Sample* sample, int automatic) {
                 ++next_step;
             }
             if (elapsed_ms >= AUTO_END_MS) {
-                return 1;
+                finished = 1;
+                running = 0;
             }
         }
         /* The plays and stops reach the audio thread at the update. */
@@ -244,7 +246,7 @@ static int run(SDL_Renderer* renderer, Sample* sample, int automatic) {
         draw(renderer, sample);
         SDL_Delay(10);
     }
-    return 0;
+    return finished;
 }
 
 int main(int argc, char** argv) {

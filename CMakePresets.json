@@ -135,7 +135,7 @@
       "name": "ci-samples",
       "inherits": "base",
       "configurePreset": "ci-samples",
-      "filter": { "include": { "name": "^(rakit_audio_sdl3_tests|tiny_auto)$" } }
+      "filter": { "include": { "name": "^(rakit_audio_sdl3_tests|tiny_auto.*)$" } }
     }
   ],
   "workflowPresets": [
