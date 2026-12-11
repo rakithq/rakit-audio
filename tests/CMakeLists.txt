@@ -139,3 +139,23 @@ rakit_add_test(rakit_audio_module_tests
 target_compile_definitions(rakit_audio_module_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
     RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)
+
+# The fuzz test of the decoders: broken files from the fixtures, with a fixed
+# seed (docs/adr/0008-stb-vorbis-for-ogg-vorbis.md).
+add_library(rakit_audio_sound_fuzz STATIC fuzz/sound_fuzz.cpp)
+target_include_directories(rakit_audio_sound_fuzz PUBLIC fuzz)
+target_link_libraries(rakit_audio_sound_fuzz PUBLIC rakit_audio_core rakit_audio_test_host)
+rakit_add_test(rakit_audio_fuzz_tests
+    SOURCES fuzz/fuzz_tests.cpp
+    LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav)
+target_compile_definitions(rakit_audio_fuzz_tests PRIVATE
+    RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
+    RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)
+
+# The libFuzzer program of the same check (RAKIT_AUDIO_BUILD_FUZZER).
+if(RAKIT_AUDIO_BUILD_FUZZER)
+    add_executable(rakit_audio_fuzzer fuzz/libfuzzer_main.cpp)
+    target_link_libraries(rakit_audio_fuzzer PRIVATE rakit_audio_sound_fuzz)
+    target_compile_options(rakit_audio_fuzzer PRIVATE -fsanitize=fuzzer)
+    target_link_options(rakit_audio_fuzzer PRIVATE -fsanitize=fuzzer)
+endif()
