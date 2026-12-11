@@ -36,14 +36,17 @@ bool BusGraph::is_paused(std::uint32_t bus) const noexcept {
 }
 
 bool BusGraph::is_stopped(std::uint32_t bus) const noexcept {
-    const std::uint32_t index = bus < buses_.size() ? bus : 0;
-    return buses_[index].pause_level == 0 && is_paused(index);
+    // The state of the last block, not the pause flags: a resume that came
+    // after it does not make its voices play yet.
+    const BusState& state = buses_[bus < buses_.size() ? bus : 0];
+    return state.pause_level == 0 && state.block_paused;
 }
 
 void BusGraph::take_master_state(const BusGraph& old) noexcept {
     const BusState& old_master = old.buses_[0];
     BusState& master = buses_[0];
     master.paused = old_master.paused;
+    master.block_paused = old_master.block_paused;
     master.pause_level = old_master.pause_level;
     master.gain = old_master.gain;
     if (master.gain != master.target_gain) {

@@ -86,8 +86,8 @@ class BusGraph {
     // not have gives the master bus.
     [[nodiscard]] bool is_paused(std::uint32_t bus) const noexcept;
 
-    // True when the voices of `bus` do not play: the bus or a parent is
-    // paused and the ramp out ended.
+    // True when the voices of `bus` did not play in the last block: the bus
+    // or a parent was paused and the ramp out had ended.
     [[nodiscard]] bool is_stopped(std::uint32_t bus) const noexcept;
 
     // Takes the pause and the volume of the master bus of the graph that this
