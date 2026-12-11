@@ -80,13 +80,18 @@ if(RAKIT_AUDIO_BUILD_SDL3 OR RAKIT_AUDIO_BUILD_SAMPLES)
     rakit_configure_library(rakit_audio_sdl3 PREFIX RKAU_SDL3 VERSION ${PROJECT_VERSION})
     target_link_libraries(rakit_audio_sdl3 PUBLIC rakit_audio PRIVATE SDL3::SDL3)
 
-    # On Windows, a program finds a shared SDL3 next to itself: copy it there.
-    #   rakit_audio_copy_sdl3_library(<target>)
+    # On Windows, a program finds a shared SDL3 next to itself: copy it there,
+    # or into another folder of a copy of the program.
+    #   rakit_audio_copy_sdl3_library(<target> [DESTINATION <folder>])
     function(rakit_audio_copy_sdl3_library target)
+        cmake_parse_arguments(PARSE_ARGV 1 arg "" "DESTINATION" "")
+        if(NOT arg_DESTINATION)
+            set(arg_DESTINATION "$<TARGET_FILE_DIR:${target}>")
+        endif()
         if(WIN32 AND TARGET SDL3::SDL3-shared)
             add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "$<TARGET_FILE:SDL3::SDL3-shared>" "$<TARGET_FILE_DIR:${target}>"
+                    "$<TARGET_FILE:SDL3::SDL3-shared>" "${arg_DESTINATION}"
                 VERBATIM)
         endif()
     endfunction()
