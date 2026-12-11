@@ -65,6 +65,15 @@ struct Event {
     // played, and the next one of a sequence.
     std::uint32_t last_variant = no_variant;
     std::uint32_t next_variant = 0;
+    // The bus name from the event file, empty for the master bus, and
+    // where the name is in that file.
+    OwnedText bus_name;
+    SourcePosition bus_position{};
+    // The index of the event file in the files of the store.
+    std::uint32_t file = 0;
+    // The index of the bus in the bus graph, which the context sets from the
+    // bus name.
+    std::uint32_t bus = 0;
 };
 
 // The loaded event files: their events and the sounds that the events use.
@@ -96,6 +105,14 @@ class EventStore {
     // find() never gave.
     [[nodiscard]] std::expected<Event*, Error> event(std::uint32_t event_id) noexcept;
 
+    // All events, in load order.
+    [[nodiscard]] std::span<Event> events() noexcept { return events_.span(); }
+
+    // The path of the event file of `event`.
+    [[nodiscard]] std::string_view file_path(const Event& event) const noexcept {
+        return files_[event.file].view();
+    }
+
     // The sounds of the variants of `event`, in file order.
     [[nodiscard]] std::span<const Sound* const> variants(const Event& event) const noexcept {
         return variants_.span().subspan(event.first_variant, event.variant_count);
@@ -109,6 +126,11 @@ class EventStore {
                        const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
     [[nodiscard]] std::expected<Sound, Error> read_sound(std::string_view path,
                                                          const rkau_file_interface& files) noexcept;
+    // A new event of `definition` with its own copies of its names. Its
+    // first variant is the next item of the variant list, and its file is
+    // the next item of the file list.
+    [[nodiscard]] std::expected<Event, Error>
+    make_event(const data::EventDefinition& definition) const noexcept;
     // Removes the events, variants and sounds that a failed load added, and
     // undoes its reads of older sounds.
     void undo_load(std::span<Event> added, std::size_t variants_before,

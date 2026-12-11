@@ -8,6 +8,8 @@
 
 namespace rakit::audio {
 
+class BusGraph;
+
 // How the voice of a new instance plays its sound.
 struct VoiceStart {
     const codec::DecodedSound* sound = nullptr;
@@ -17,6 +19,8 @@ struct VoiceStart {
     float gain = 1.0F;
     std::uint32_t fade_in_frames = 0;
     bool loop = false;
+    // The index of the bus of the voice in the bus graph.
+    std::uint32_t bus = 0;
 };
 
 enum class CommandType : std::uint8_t {
@@ -25,6 +29,10 @@ enum class CommandType : std::uint8_t {
     start,
     // Fade `voice` out over `fade_frames` frames, then stop it.
     stop,
+    // Use the buses of `graph` from now on, in place of the buses before.
+    set_bus_graph,
+    // Pause or resume the bus with the index `bus`.
+    set_bus_paused,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -37,6 +45,11 @@ struct Command {
     VoiceStart start;
     // Stop: the frames of the fade out.
     std::uint32_t fade_frames = 0;
+    // Set bus graph: the new graph. The audio thread owns it from now on.
+    BusGraph* graph = nullptr;
+    // Set bus paused: the bus and its new pause.
+    std::uint32_t bus = 0;
+    bool paused = false;
 };
 
 // A fixed-size queue of commands from one producer (the game thread) to one

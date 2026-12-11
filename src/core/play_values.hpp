@@ -70,13 +70,6 @@ inline PlayValues draw_play_values(Event& event, Random& random) noexcept {
     return values;
 }
 
-// The linear gain of a volume in decibels.
-inline float gain_of_db(double volume_db) noexcept {
-    constexpr double decibels_per_tenfold = 20.0;
-    constexpr double tenfold = 10.0;
-    return static_cast<float>(std::pow(tenfold, volume_db / decibels_per_tenfold));
-}
-
 // The step of the play position for each output frame, as a 32.32
 // fixed-point number of frames of the sound: the rate of the sound over the
 // output rate, times the pitch ratio, rounded down.

@@ -18,9 +18,6 @@
 namespace rakit::audio::data {
 namespace {
 
-// The bus that all events use until the mix file exists.
-constexpr std::string_view master_bus = "master";
-
 // Reads `sounds`, a list of paths, and adds each path to `variants` as a
 // variant of `event`. An empty path is only a warning, and so is a list with
 // no usable path: the event loads and plays no sound, as with a missing
@@ -62,15 +59,15 @@ std::expected<void, Error> read_sounds(const TomlValue& sounds, EventDefinition&
     return {};
 }
 
-void read_bus(const TomlValue& bus, Reporter& reporter) noexcept {
+// Reads the bus name of an event. The context finds the bus when it knows
+// the mix.
+void read_bus(const TomlValue& bus, EventDefinition& event, Reporter& reporter) noexcept {
     if (bus.type != TomlType::string) {
         reporter.error(bus.position, MessageBuilder().append("'bus' must be a string"));
-    } else if (bus.string != master_bus) {
-        reporter.warning(bus.position, MessageBuilder()
-                                           .append("unknown bus '")
-                                           .append(bus.string)
-                                           .append("'; the event plays on the master bus"));
+        return;
     }
+    event.bus = bus.string;
+    event.bus_position = bus.position;
 }
 
 // Reads a number or a list [min, max] of two numbers from `lowest` to
@@ -249,7 +246,7 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
                 return read;
             }
         } else if (key->key == "bus") {
-            read_bus(*key, reporter);
+            read_bus(*key, event, reporter);
         } else if (!read_setting(*key, event.settings, reporter)) {
             reporter.unknown_key(*key);
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "codec/wav.hpp"
+#include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 
 #include <atomic>
@@ -28,6 +29,8 @@ struct Voice {
     bool stopping = false;
     bool loop = false;
     std::uint32_t start_number = 0;
+    // The index of the bus of the voice in the bus graph.
+    std::uint32_t bus = 0;
     bool active = false;
 };
 
@@ -42,26 +45,42 @@ struct VoiceSlot {
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 
-// The mixer: plays voices into the output on the audio thread.
+// The mixer: plays voices into the buses and the output on the audio
+// thread.
 class Mixer {
   public:
-    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t channel_count) noexcept
-        : voices_(voices), commands_(&commands), channel_count_(channel_count) {}
+    // `ramp_frames` is the length of the bus ramps, 1 or more.
+    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t channel_count,
+          std::uint32_t ramp_frames) noexcept
+        : voices_(voices), commands_(&commands), channel_count_(channel_count),
+          default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
+          graph_(&default_graph_) {}
+    ~Mixer() = default;
+    // The default graph points to a member.
+    Mixer(const Mixer&) = delete;
+    Mixer& operator=(const Mixer&) = delete;
+    Mixer(Mixer&&) = delete;
+    Mixer& operator=(Mixer&&) = delete;
 
-    // Applies the commands that came, then adds all voices to `block`, which
-    // has `frame_count` frames of silence.
+    // Applies the commands that came, then mixes all voices through the
+    // buses into `block`, which has `frame_count` frames of silence, at most
+    // block_frames.
     void render_block(float* block, std::uint32_t frame_count) noexcept;
 
   private:
     void apply(const Command& command) noexcept;
-    void mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept;
+    void mix(VoiceSlot& slot, const VoiceTarget& target) const noexcept;
     template <std::uint32_t Channels>
-    void mix_channels(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept;
+    void mix_channels(VoiceSlot& slot, const VoiceTarget& target) const noexcept;
     static void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
     std::uint32_t channel_count_;
+    // The buses before a mix loads: only the master bus, with no effects.
+    BusState default_master_;
+    BusGraph default_graph_;
+    BusGraph* graph_;
 };
 
 } // namespace rakit::audio

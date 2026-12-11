@@ -34,6 +34,10 @@ struct EventDefinition {
     std::uint32_t first_variant = 0;
     std::uint32_t variant_count = 0;
     EventSettings settings;
+    // The name of the bus of the event, or empty for the master bus, and
+    // where the name is.
+    std::string_view bus;
+    SourcePosition bus_position{};
 };
 
 // The events of an event file and the variants of all its events.

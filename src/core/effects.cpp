@@ -1,5 +1,7 @@
 #include "core/effects.hpp"
 
+#include "core/decibels.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,8 +17,6 @@ namespace {
 // float sample of an output can carry, so it becomes zero.
 constexpr double silent_state = 1e-20;
 
-constexpr double decibels_per_tenfold = 20.0;
-constexpr double tenfold = 10.0;
 constexpr double milliseconds_per_second = 1000.0;
 
 } // namespace
@@ -82,7 +82,7 @@ bool Filter::is_silent() const noexcept {
 
 Limiter::Limiter(const LimiterSettings& settings, double sample_rate,
                  std::uint32_t channel_count) noexcept
-    : ceiling_(static_cast<float>(std::pow(tenfold, settings.ceiling_db / decibels_per_tenfold))),
+    : ceiling_(gain_of_db(settings.ceiling_db)),
       release_(std::exp(-1.0 / (settings.release_ms / milliseconds_per_second * sample_rate))),
       channel_count_(channel_count),
       lookahead_(std::clamp(

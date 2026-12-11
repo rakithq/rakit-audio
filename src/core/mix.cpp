@@ -1,0 +1,243 @@
+#include "core/mix.hpp"
+
+#include "core/bus_graph.hpp"
+#include "core/command_queue.hpp"
+#include "core/decibels.hpp"
+#include "core/diagnostics.hpp"
+#include "core/effects.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/host_file.hpp"
+#include "data/mix_reader.hpp"
+#include "data/toml.hpp"
+#include "rakit_audio.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <span>
+#include <string_view>
+
+namespace rakit::audio {
+
+Mix::Mix(const HostAllocator& allocator, std::uint32_t sample_rate,
+         std::uint32_t channel_count) noexcept
+    : allocator_(allocator), sample_rate_(sample_rate), channel_count_(channel_count),
+      ramp_frames_(std::max(std::uint32_t{1}, static_cast<std::uint32_t>(
+                                                  std::lround(bus_ramp_seconds * sample_rate)))),
+      names_(allocator, RKAU_MEMORY_TAG_MIX, BusName{.memory = &memory_}) {}
+
+Mix::~Mix() {
+    release(memory_);
+}
+
+std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_interface& files,
+                                     const DiagnosticSink& sink) noexcept {
+    if (loaded_ || files.load == nullptr) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    std::expected<data::TomlDocument, data::TomlFailure> document =
+        std::unexpected(data::TomlFailure{});
+    {
+        HostFile file(files);
+        if (!file.load(path)) {
+            sink.report(Severity::error, SourcePosition{.line = 0, .column = 0},
+                        "the host cannot give the file");
+            return std::unexpected(Error::file_read);
+        }
+        document = data::TomlDocument::parse(file.bytes(), allocator_, RKAU_MEMORY_TAG_TEMPORARY);
+    }
+    if (!document) {
+        if (document.error().error == Error::invalid_file) {
+            sink.report(Severity::error, document.error().position,
+                        document.error().message.view());
+        }
+        return std::unexpected(document.error().error);
+    }
+    data::MixDefinition definition(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
+    if (const std::expected<void, Error> read =
+            data::read_mix_file(document->root(), sample_rate_, sink, definition);
+        !read) {
+        return read;
+    }
+    MixMemory memory;
+    std::expected<void, Error> made = make(definition, memory);
+    if (made) {
+        made = names_.reserve(memory.bus_count, 0);
+    }
+    if (!made) {
+        release(memory);
+        return made;
+    }
+    memory_ = memory;
+    bus_count_ = static_cast<std::uint32_t>(memory.bus_count);
+    for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
+        names_.insert(bus);
+    }
+    graph_ = BusGraph(std::span(memory.buses, memory.bus_count),
+                      std::span(memory.buffers, memory.buffer_size), memory.limiter, channel_count_,
+                      ramp_frames_);
+    loaded_ = true;
+    graph_waits_ = true;
+    return {};
+}
+
+std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
+                                     MixMemory& memory) const noexcept {
+    const std::span<const data::BusDefinition> buses = definition.buses.span();
+    const std::expected<BusState*, Error> states =
+        allocator_.create_array<BusState>(buses.size(), RKAU_MEMORY_TAG_MIX);
+    if (!states) {
+        return std::unexpected(states.error());
+    }
+    memory.buses = *states;
+    memory.bus_count = buses.size();
+    if (buses.size() > 1) {
+        const std::size_t size = (buses.size() - 1) * block_frames * channel_count_;
+        const std::expected<float*, Error> buffers =
+            allocator_.allocate_array<float>(size, RKAU_MEMORY_TAG_MIX);
+        if (!buffers) {
+            return std::unexpected(buffers.error());
+        }
+        memory.buffers = *buffers;
+        memory.buffer_size = size;
+    }
+    if (definition.has_limiter) {
+        const std::expected<Limiter*, Error> limiter = allocator_.create<Limiter>(
+            RKAU_MEMORY_TAG_MIX, definition.limiter, sample_rate_, channel_count_);
+        if (!limiter) {
+            return std::unexpected(limiter.error());
+        }
+        memory.limiter = *limiter;
+    }
+    std::size_t names_size = 0;
+    for (const data::BusDefinition& bus : buses) {
+        names_size += bus.name.size();
+    }
+    const std::expected<std::uint32_t*, Error> offsets =
+        allocator_.allocate_array<std::uint32_t>(buses.size() + 1, RKAU_MEMORY_TAG_MIX);
+    if (!offsets) {
+        return std::unexpected(offsets.error());
+    }
+    memory.name_offsets = *offsets;
+    // A name list of 0 bytes needs no memory, but no bus has an empty name.
+    const std::expected<char*, Error> names =
+        allocator_.allocate_array<char>(names_size, RKAU_MEMORY_TAG_MIX);
+    if (!names) {
+        return std::unexpected(names.error());
+    }
+    memory.names = *names;
+    memory.names_size = names_size;
+    std::uint32_t offset = 0;
+    for (std::size_t index = 0; index < buses.size(); ++index) {
+        const data::BusDefinition& bus = buses[index];
+        memory.name_offsets[index] = offset;
+        std::memcpy(memory.names + offset, bus.name.data(), bus.name.size());
+        offset += static_cast<std::uint32_t>(bus.name.size());
+        BusState& state = memory.buses[index];
+        state.parent =
+            bus.parent == data::BusDefinition::no_parent ? BusState::no_parent : bus.parent;
+        if (bus.high_pass_hz > 0.0) {
+            state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
+        }
+        if (bus.low_pass_hz > 0.0) {
+            state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_);
+        }
+        state.gain = gain_of_db(bus.volume_db);
+        state.target_gain = state.gain;
+    }
+    memory.name_offsets[buses.size()] = offset;
+    return {};
+}
+
+void Mix::release(MixMemory& memory) const noexcept {
+    if (memory.buses != nullptr) {
+        allocator_.deallocate_array(memory.buses, memory.bus_count, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.buffers != nullptr) {
+        allocator_.deallocate_array(memory.buffers, memory.buffer_size, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.limiter != nullptr) {
+        allocator_.destroy(memory.limiter, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.name_offsets != nullptr) {
+        allocator_.deallocate_array(memory.name_offsets, memory.bus_count + 1, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.names != nullptr) {
+        allocator_.deallocate_array(memory.names, memory.names_size, RKAU_MEMORY_TAG_MIX);
+    }
+    memory = MixMemory{};
+}
+
+std::uint32_t Mix::bus_index(std::string_view name) const noexcept {
+    if (!loaded_) {
+        return name == data::master_bus_name ? 0 : no_bus;
+    }
+    const std::uint32_t found = names_.find(name);
+    return found == decltype(names_)::not_found ? no_bus : found;
+}
+
+std::expected<std::uint32_t, Error> Mix::find(std::string_view name) const noexcept {
+    const std::uint32_t index = bus_index(name);
+    if (index == no_bus) {
+        return std::unexpected(Error::not_found);
+    }
+    return index + 1;
+}
+
+std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) noexcept {
+    if (bus_id == 0 || bus_id > bus_count_) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::span<bool> wanted(wanted_paused_);
+    wanted[bus_id - 1] = paused;
+    pauses_changed_ = true;
+    return {};
+}
+
+bool Mix::send_commands(CommandQueue& commands) noexcept {
+    if (graph_waits_) {
+        if (!commands.push(Command{
+                .type = CommandType::set_bus_graph,
+                .voice = 0,
+                .start_number = 0,
+                .start = VoiceStart(),
+                .fade_frames = 0,
+                .graph = &graph_,
+                .bus = 0,
+                .paused = false,
+            })) {
+            return false;
+        }
+        graph_waits_ = false;
+    }
+    if (pauses_changed_) {
+        const std::span<const bool> wanted(wanted_paused_.data(), bus_count_);
+        const std::span<bool> sent(sent_paused_.data(), bus_count_);
+        for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
+            if (wanted[bus] == sent[bus]) {
+                continue;
+            }
+            if (!commands.push(Command{
+                    .type = CommandType::set_bus_paused,
+                    .voice = 0,
+                    .start_number = 0,
+                    .start = VoiceStart(),
+                    .fade_frames = 0,
+                    .graph = nullptr,
+                    .bus = bus,
+                    .paused = wanted[bus],
+                })) {
+                return false;
+            }
+            sent[bus] = wanted[bus];
+        }
+        pauses_changed_ = false;
+    }
+    return true;
+}
+
+} // namespace rakit::audio

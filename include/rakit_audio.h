@@ -145,7 +145,12 @@ enum {
      * @brief Work memory of one call, for example of a file load. The library
      * releases it before the call returns.
      */
-    RKAU_MEMORY_TAG_TEMPORARY = 4
+    RKAU_MEMORY_TAG_TEMPORARY = 4,
+    /**
+     * @brief The buses of the mix file, with their names, filters, limiter
+     * and work memory.
+     */
+    RKAU_MEMORY_TAG_MIX = 6
 };
 
 /**
@@ -252,10 +257,11 @@ typedef struct rkau_diagnostic {
 
 /**
  * @brief The host callback for warnings and errors in files. The library
- * calls it only on the game thread, during rkau_event_file_load.
+ * calls it only on the game thread, during rkau_event_file_load and
+ * rkau_mix_load.
  *
  * The callback can call the game thread functions of the context, except
- * rkau_event_file_load and rkau_context_destroy: these give
+ * rkau_event_file_load, rkau_mix_load and rkau_context_destroy: these give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
@@ -318,8 +324,8 @@ typedef struct rkau_notification {
  *
  * The callback can call rkau_event_play, rkau_instance_stop,
  * rkau_instance_get_state and the other game thread functions of the
- * context, except rkau_context_update, rkau_event_file_load and
- * rkau_context_destroy: these give RKAU_ERROR_INVALID_ARGUMENT and do
+ * context, except rkau_context_update, rkau_event_file_load, rkau_mix_load
+ * and rkau_context_destroy: these give RKAU_ERROR_INVALID_ARGUMENT and do
  * nothing. A play in the callback starts at the next rkau_context_update.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
@@ -524,7 +530,11 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   is free, that instance gives its voice to the new instance and ends at
  *   once if `fade_out` is 0, or if no instance with a lower priority has a
  *   voice.
- * - `bus`: only "master" in this version.
+ * - `bus`: the name of a bus of the mix file (rkau_mix_load). The default
+ *   is "master". An event whose bus is not in the mix plays on the master
+ *   bus, with a warning: at rkau_mix_load for an event that loaded before
+ *   the mix, and at this load after it. Before a mix loads, the event plays
+ *   on the master bus with no warning.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
  * samples, 1 or 2 channels, and 1000 to 384000 frames per second. The
@@ -643,6 +653,95 @@ enum {
  */
 RKAU_API rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
                                              rkau_instance_state* out_state);
+
+/* ------------------------------------------------------------------------
+ * Mix
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a bus of a context. 0 is never a bus id.
+ */
+typedef uint32_t rkau_bus_id;
+
+/**
+ * @brief Loads the mix file (TOML) of the context through its file
+ * interface: the bus tree, the volume and filters of each bus, and the
+ * limiter of the master bus. A context has one mix: a second load gives
+ * RKAU_ERROR_INVALID_ARGUMENT. Without a mix, the context has only the
+ * master bus, with no effects.
+ *
+ * Each bus is a table [bus.NAME] with these keys, all optional:
+ *
+ * - `parent`: the name of the parent bus. The default is "master". The
+ *   master bus always exists and has no parent; a table [bus.master] can
+ *   set its other keys.
+ * - `volume_db`: from -96 to 24. The default is 0.
+ * - `low_pass_hz`, `high_pass_hz`: the cutoff of a 12 dB per octave
+ *   Butterworth filter, from 10 Hz to 0.45 times the sample rate. No key
+ *   gives no filter.
+ *
+ * The master bus can have a limiter, a table [bus.master.limiter] with
+ * `ceiling_db` (from -60 to 0, the default is -1) and `release_ms` (from 1
+ * to 10000, the default is 100). The limiter keeps each sample of the
+ * output at or under the ceiling, with the same gain for all channels. It
+ * looks 1.5 ms ahead, so it delays the output by 1.5 ms.
+ *
+ * A mix has at most 256 buses, the master bus included, and at most 16
+ * levels. An unknown parent bus, a loop of parents, a limiter on another bus
+ * and a known key with a wrong type or value are errors: the diagnostics
+ * callback gets each one with its file, line and column, and the context
+ * does not change. An unknown key is a warning.
+ *
+ * Volume changes, pauses and resumes of a bus ramp over 5 ms, so that they
+ * do not click. Instances that play when the mix loads stay on the master
+ * bus; new instances play on the bus of their event. Load the mix before
+ * the events play: a limiter that starts while the output plays starts with
+ * 1.5 ms of silence.
+ *
+ * @param context The context.
+ * @param path The path of the mix file (UTF-8, `path_length` bytes, with no
+ * terminating zero), as the file interface takes it.
+ * @param path_length The length of `path` in bytes.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the context has
+ * no file interface, a mix is loaded already, or a callback of a load or an
+ * update calls it), RKAU_ERROR_FILE_READ, RKAU_ERROR_INVALID_FILE or
+ * RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_API rkau_result rkau_mix_load(rkau_context* context, const char* path, size_t path_length);
+
+/**
+ * @brief Finds a bus by its name. Call it once, not for each frame. The
+ * master bus has an id also when no mix is loaded, and keeps it after the
+ * load.
+ *
+ * @param context The context.
+ * @param name The name of the bus (UTF-8, `name_length` bytes, with no
+ * terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_bus Gets the id of the bus, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND.
+ */
+RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size_t name_length,
+                                   rkau_bus_id* out_bus);
+
+/**
+ * @brief Pauses or resumes a bus and all buses below it. The change starts
+ * at the next rkau_context_update.
+ *
+ * The voices of a paused bus fade out over 5 ms, then stop and keep their
+ * play position; after a resume, they fade in over 5 ms and play on from
+ * that position. New instances on a paused bus start paused. The state of
+ * the instances stays RKAU_INSTANCE_STATE_PLAYING. The filters of the buses
+ * keep running, so that their sound dies away. A stop of an instance on a
+ * paused bus ends it at once.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find.
+ * @param paused 1 to pause, 0 to resume.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that
+ * rkau_bus_find never gave, and for `paused` other than 0 and 1).
+ */
+RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus, uint32_t paused);
 
 #ifdef __cplusplus
 }
