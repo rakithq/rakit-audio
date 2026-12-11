@@ -520,9 +520,10 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   count.
  * - `at_limit`: what a play at the limit does: "skip" (the default: the
  *   play gives RKAU_ERROR_INSTANCE_LIMIT), "stop_oldest" or
- *   "stop_quietest" (that instance fades out with `fade_out`; when no voice
- *   is free and `fade_out` is 0 or no instance with a lower priority has a
- *   voice, it gives its voice to the new instance and ends at once).
+ *   "stop_quietest" (that instance fades out with `fade_out`). When no voice
+ *   is free, that instance gives its voice to the new instance and ends at
+ *   once if `fade_out` is 0, or if no instance with a lower priority has a
+ *   voice.
  * - `bus`: only "master" in this version.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
@@ -567,8 +568,9 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * instance as `at_limit` says. When no voice is free, the new instance
  * takes the voice of the playing instance with the lowest priority below
  * its own, the quietest of those, then the oldest. That instance ends at
- * once, with no fade. A play that fails changes nothing and draws no random
- * value.
+ * once, with no fade. At the instance limit, the instance that the limit
+ * stops can give its voice first (see `at_limit` in rkau_event_file_load). A play that fails
+ * changes nothing and draws no random value.
  *
  * @param context The context.
  * @param event An id from rkau_event_find.

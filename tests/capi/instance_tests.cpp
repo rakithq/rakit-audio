@@ -802,8 +802,8 @@ TEST_CASE("the voice steal follows a fade out that the host restarts at each upd
         context.update(1.0F / 60.0F);
         static_cast<void>(context.render(800));
     }
-    // Each fade loses 1/60 of the volume: 0.98^60 is about 0.36 of 1, below
-    // the soft instance at 0.5.
+    // Each fade loses 1/60 of the volume: (59/60)^59 is about 0.37 of 1,
+    // below the soft instance at 0.5.
     context.play("high");
     REQUIRE(context.last() == RKAU_OK);
     CHECK(context.state(loud) == RKAU_INSTANCE_STATE_ENDED);
@@ -811,28 +811,30 @@ TEST_CASE("the voice steal follows a fade out that the host restarts at each upd
 }
 
 TEST_CASE("the voice steal counts the fade in up to the update that sends a stop") {
-    TestHost host;
-    LimitContext context(host,
-                         "[events.swell]\nsounds = ['half.wav']\npriority = 0\n"
-                         "fade_in = 1\nfade_out = 1\n"
-                         "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
-                         "volume_db = -6.0206\n"
-                         "[events.high]\nsounds = ['half.wav']\n",
-                         2);
-    REQUIRE(context.ok());
-    const rkau_instance swell = context.play("swell");
-    const rkau_instance soft = context.play("soft");
-    context.update();
-    context.update(0.25F);
-    REQUIRE(rkau_instance_stop(context.get(), swell, RKAU_FADE_EVENT) == RKAU_OK);
-    // The fade in goes on to 0.75 until this update sends the stop; 0.1
-    // seconds later the fade out is at 0.75 x 0.9 = 0.675, above 0.5.
-    context.update(0.5F);
-    context.update(0.1F);
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.state(swell) == RKAU_INSTANCE_STATE_STOPPING);
+    // The fade in goes on to 0.75 until the update that sends the stop; 0.1
+    // seconds later the fade out is at 0.75 x 0.9 = 0.675: above a soft
+    // instance at 0.5, below one at 0.7.
+    const auto stolen_with_soft_at = [](const char* soft_db) {
+        TestHost host;
+        LimitContext context(host,
+                             std::string("[events.swell]\nsounds = ['half.wav']\npriority = 0\n"
+                                         "fade_in = 1\nfade_out = 1\n"
+                                         "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
+                                         "volume_db = ") +
+                                 soft_db + "\n[events.high]\nsounds = ['half.wav']\n",
+                             2);
+        const rkau_instance swell = context.play("swell");
+        context.play("soft");
+        context.update();
+        context.update(0.25F);
+        rkau_instance_stop(context.get(), swell, RKAU_FADE_EVENT);
+        context.update(0.5F);
+        context.update(0.1F);
+        context.play("high");
+        return context.state(swell) == RKAU_INSTANCE_STATE_ENDED ? "swell" : "soft";
+    };
+    CHECK(std::string_view(stolen_with_soft_at("-6.0206")) == "soft");
+    CHECK(std::string_view(stolen_with_soft_at("-3.098")) == "swell");
 }
 
 TEST_CASE("instance limit with no fade out and no free voice keeps a lower priority voice") {

@@ -33,7 +33,7 @@ void Mixer::apply(const Command& command) noexcept {
             .position = 0,
             .step = start.step,
             .gain = start.gain,
-            .envelope = fades_in ? 0.0F : 1.0F,
+            .fade = fades_in ? 0.0F : 1.0F,
             .ramp_start = 0.0F,
             .ramp_end = 1.0F,
             .ramp_frames = start.fade_in_frames,
@@ -52,7 +52,7 @@ void Mixer::apply(const Command& command) noexcept {
         finish(slot);
         return;
     }
-    voice.ramp_start = voice.envelope;
+    voice.ramp_start = voice.fade;
     voice.ramp_end = 0.0F;
     voice.ramp_frames = command.fade_frames;
     voice.ramp_left = command.fade_frames;
@@ -87,12 +87,12 @@ void Mixer::mix_channels(VoiceSlot& slot, float* block, std::uint32_t frame_coun
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
             --voice.ramp_left;
-            voice.envelope = voice.ramp_end + ((voice.ramp_start - voice.ramp_end) *
-                                               static_cast<float>(voice.ramp_left) /
-                                               static_cast<float>(voice.ramp_frames));
+            voice.fade = voice.ramp_end + ((voice.ramp_start - voice.ramp_end) *
+                                           static_cast<float>(voice.ramp_left) /
+                                           static_cast<float>(voice.ramp_frames));
         }
         const StereoFrame value = resample_channels<Channels>(frames, voice.position, voice.loop);
-        const float gain = voice.gain * voice.envelope;
+        const float gain = voice.gain * voice.fade;
         // Mono and stereo sounds go to front left and front right, the first
         // two channels of each output layout.
         float* out = block + (std::size_t{frame} * channel_count_);

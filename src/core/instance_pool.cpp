@@ -78,10 +78,10 @@ std::expected<InstancePool::PlayPlan, Error> InstancePool::plan(const PlayRules&
         return std::unexpected(Error::pool_full);
     }
     if (needs_voice && free_voice_count_ == 0) {
-        // When the instance that the limit stops has a fade out, a voice
-        // of a lower priority comes first, so that the fade can play.
-        // Otherwise, or with no such voice, that instance gives its voice
-        // at once, with no fade.
+        // A voice of a lower priority comes first when the limit stops no
+        // instance with a voice, or when that instance has a fade out, so
+        // that the fade can play. When that instance has no fade out, or no
+        // lower priority has a voice, it gives its voice at once.
         const bool victim_has_voice =
             plan.limit_victim != no_index && instances_[plan.limit_victim].voice != no_index;
         if (!victim_has_voice || instances_[plan.limit_victim].start.fade_out_frames > 0) {
@@ -121,7 +121,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.phase = InstancePhase::playing;
     instance.start_sent = false;
     instance.stop_requested = false;
-    instance.stop_sent = false;
+    instance.stop_fade = StopFade{};
     instance.fade_frames = 0;
     instance.voice = voice;
     instance.voice_busy = voice_busy;
@@ -228,10 +228,12 @@ bool InstancePool::send_commands(std::uint32_t index) noexcept {
         instance.stop_requested = false;
         // The fade starts in the mixer now, from the volume of the mixer at
         // this time, so the game thread counts it from here too.
-        instance.stop_envelope = mixer_envelope(instance);
-        instance.stop_seconds = instance.fade_frames / sample_rate_;
-        instance.stop_time = time_;
-        instance.stop_sent = true;
+        instance.stop_fade = StopFade{
+            .sent = true,
+            .time = time_,
+            .volume = mixer_fade_volume(instance),
+            .seconds = instance.fade_frames / sample_rate_,
+        };
     }
     return true;
 }
@@ -323,25 +325,26 @@ std::uint32_t InstancePool::voice_victim(std::uint8_t priority) const noexcept {
 }
 
 float InstancePool::loudness(const Instance& instance) const noexcept {
-    return instance.start.voice.gain * envelope(instance);
+    return instance.start.voice.gain * fade_volume(instance);
 }
 
-float InstancePool::envelope(const Instance& instance) const noexcept {
+float InstancePool::fade_volume(const Instance& instance) const noexcept {
     if (instance.phase == InstancePhase::stopping && instance.stop_requested &&
         instance.fade_frames == 0) {
         // It stops at once at the next update.
         return 0.0F;
     }
-    return mixer_envelope(instance);
+    return mixer_fade_volume(instance);
 }
 
-float InstancePool::mixer_envelope(const Instance& instance) const noexcept {
-    if (instance.stop_sent) {
-        if (instance.stop_seconds <= 0.0) {
+float InstancePool::mixer_fade_volume(const Instance& instance) const noexcept {
+    const StopFade& stop = instance.stop_fade;
+    if (stop.sent) {
+        if (stop.seconds <= 0.0) {
             return 0.0F;
         }
-        const double left = 1.0 - ((time_ - instance.stop_time) / instance.stop_seconds);
-        return instance.stop_envelope * static_cast<float>(std::max(left, 0.0));
+        const double left = 1.0 - ((time_ - stop.time) / stop.seconds);
+        return stop.volume * static_cast<float>(std::max(left, 0.0));
     }
     const std::uint32_t fade_in_frames = instance.start.voice.fade_in_frames;
     if (fade_in_frames == 0) {

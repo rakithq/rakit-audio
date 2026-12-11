@@ -30,6 +30,18 @@ struct InstanceStart {
     std::uint32_t fade_out_frames = 0;
 };
 
+// The fade out of the last stop command of an instance, as the game thread
+// knows it.
+struct StopFade {
+    // A stop command went to the mixer.
+    bool sent = false;
+    // The game time when it went, the fade volume at that time, and the
+    // fade time.
+    double time = 0.0;
+    float volume = 1.0F;
+    double seconds = 0.0;
+};
+
 // The state of an instance on the game thread.
 enum class InstancePhase : std::uint8_t {
     // The slot has no instance.
@@ -66,14 +78,10 @@ struct Instance {
     InstanceStart start;
     // Counts the plays, so that a lower number is an older instance.
     std::uint64_t play_number = 0;
-    // The game time when the start command went. When a stop command went
-    // (`stop_sent`): the game time of the last one, with the fade volume at
-    // that time and the fade time.
-    bool stop_sent = false;
+    // The game time when the start command went.
     double start_time = 0.0;
-    double stop_time = 0.0;
-    float stop_envelope = 1.0F;
-    double stop_seconds = 0.0;
+    // The fade out of the last stop command that went.
+    StopFade stop_fade;
     // The next free slot, while this one is free.
     std::uint32_t next_free = 0;
 };
@@ -168,10 +176,13 @@ class InstancePool {
     // The volume of an instance as the game thread knows it: its gain and
     // its fade at the game time.
     [[nodiscard]] float loudness(const Instance& instance) const noexcept;
-    [[nodiscard]] float envelope(const Instance& instance) const noexcept;
+    // The fade volume of an instance that the game thread expects: the one
+    // of the mixer, or 0 for a stop with no fade that waits for the next
+    // update.
+    [[nodiscard]] float fade_volume(const Instance& instance) const noexcept;
     // The fade volume that the mixer plays at the game time: a stop that
     // waits for the next update does not change it yet.
-    [[nodiscard]] float mixer_envelope(const Instance& instance) const noexcept;
+    [[nodiscard]] float mixer_fade_volume(const Instance& instance) const noexcept;
     // Sends the waiting start and stop of a pending instance, or ends an
     // instance that never started. Gives false when the queue is full.
     [[nodiscard]] bool send_commands(std::uint32_t index) noexcept;

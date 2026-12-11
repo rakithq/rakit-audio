@@ -19,7 +19,7 @@ struct Voice {
     float gain = 1.0F;
     // The volume of the fades, from 0 to 1, and a straight ramp of it: the
     // value at the start and at the end, the length and the frames left.
-    float envelope = 1.0F;
+    float fade = 1.0F;
     float ramp_start = 1.0F;
     float ramp_end = 1.0F;
     std::uint32_t ramp_frames = 0;
