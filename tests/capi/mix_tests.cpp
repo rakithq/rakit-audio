@@ -20,6 +20,7 @@
 
 using rakit::test::butterworth_gain;
 using rakit::test::decibels;
+using rakit::test::FilterShape;
 using rakit::test::matches_golden_wav;
 using rakit::test::TestHost;
 using rakit::test::WavAudio;
@@ -208,8 +209,14 @@ TEST_CASE("mix events route to their bus, and each bus applies its own filter") 
         double gain;
     };
     const std::array<Case, 3> cases = {
-        Case{.event = "muffled", .gain = butterworth_gain(true, 4000.0, 1000.0, sample_rate)},
-        Case{.event = "thin", .gain = butterworth_gain(false, 4000.0, 8000.0, sample_rate)},
+        Case{
+            .event = "muffled",
+            .gain = butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, sample_rate),
+        },
+        Case{
+            .event = "thin",
+            .gain = butterworth_gain(FilterShape::high_pass, 4000.0, 8000.0, sample_rate),
+        },
         Case{.event = "clear", .gain = 1.0},
     };
     for (const auto& item : cases) {
@@ -513,7 +520,8 @@ TEST_CASE("mix filters of a bus work on each channel of a 5.1 output") {
         }
     }
     CHECK(std::abs(decibels(amplitude_at(right, 4000.0, 9600) / 0.5) -
-                   decibels(butterworth_gain(true, 4000.0, 1000.0, sample_rate))) < 0.05);
+                   decibels(butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, sample_rate))) <
+          0.05);
     CHECK(others == 0.0F);
 }
 
@@ -694,6 +702,32 @@ rkau_instance_state state_after_stop_in_pause(std::size_t frames_before_stop) {
 TEST_CASE("mix fade stop in the update of a pause, or during its ramp, ends at the ramp end") {
     CHECK(state_after_stop_in_pause(0) == RKAU_INSTANCE_STATE_ENDED);
     CHECK(state_after_stop_in_pause(100) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+TEST_CASE("mix fade stop during a pause ramp keeps fading until the ramp ends") {
+    MixContext context;
+    REQUIRE(context.load_mix(game_and_menu_mix) == RKAU_OK);
+    REQUIRE(context.load_events(game_and_menu_events) == RKAU_OK);
+    const rkau_instance step = context.play("step");
+    REQUIRE(step != 0);
+    context.update();
+    context.skip(100);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 1) == RKAU_OK);
+    REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
+    context.update();
+    // In small blocks, as an audio callback renders: the voice still sounds
+    // in the second block of the ramp.
+    context.skip(64);
+    context.update();
+    rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+    CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_STOPPING);
+    const std::vector<float> second = context.render_left(64);
+    CHECK(std::ranges::all_of(second, [](float sample) { return sample > 0.0F; }));
+    context.skip(ramp_frames - 128);
+    context.update();
+    CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
 }
 
 TEST_CASE("mix stop of an instance that waits for the resume of its bus ends it at once") {

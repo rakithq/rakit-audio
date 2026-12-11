@@ -734,9 +734,10 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
  * that position. New instances on a paused bus start paused, also while
  * the bus fades out: they wait at their first frame for the resume. The state of
  * the instances stays RKAU_INSTANCE_STATE_PLAYING. The filters of the buses
- * keep running, so that their sound dies away. A stop of an instance on a
- * paused bus ends it at once, or at the end of the 5 ms fade out of the
- * bus.
+ * keep running, so that their sound dies away. A stop of an instance that
+ * makes no sound because of a pause (also one that waits for the resume)
+ * ends it at once. An instance that fades out for a stop while its bus
+ * fades out for a pause ends at the end of the 5 ms fade out of the bus.
  *
  * @param context The context.
  * @param bus An id from rkau_bus_find.
