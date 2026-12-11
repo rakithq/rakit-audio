@@ -419,6 +419,30 @@ class LimitContext {
 
 } // namespace
 
+namespace {
+
+// Plays "high" in `context` and tells which of two instances its voice steal
+// ended: the name of the one that ended while the other still plays,
+// "failed" for a play or a setup that failed, and "none" otherwise.
+std::string steal_victim(LimitContext& context, rkau_instance first, const char* first_name,
+                         rkau_instance second, const char* second_name) {
+    if (!context.ok() || first == 0 || second == 0) {
+        return "failed";
+    }
+    context.play("high");
+    if (context.last() != RKAU_OK) {
+        return "failed";
+    }
+    const bool first_ended = context.state(first) == RKAU_INSTANCE_STATE_ENDED;
+    const bool second_ended = context.state(second) == RKAU_INSTANCE_STATE_ENDED;
+    if (first_ended != second_ended) {
+        return first_ended ? first_name : second_name;
+    }
+    return "none";
+}
+
+} // namespace
+
 TEST_CASE("instance limit skip gives INSTANCE_LIMIT and does not count stopping instances") {
     TestHost host;
     LimitContext context(host, "[events.step]\nsounds = ['half.wav']\nmax_instances = 2\n"
@@ -703,20 +727,19 @@ TEST_CASE("the voice steal counts the fade out of a stopping instance in game ti
                              "[events.high]\nsounds = ['half.wav']\n",
                              2);
         const rkau_instance loud = context.play("loud");
-        context.play("soft");
+        const rkau_instance soft = context.play("soft");
         context.update();
         rkau_instance_stop(context.get(), loud, RKAU_FADE_EVENT);
         // The fade starts when this update sends the stop to the mixer.
         context.update(stop_update);
         context.update(later_update);
-        context.play("high");
-        return context.state(loud) == RKAU_INSTANCE_STATE_ENDED ? "loud" : "soft";
+        return steal_victim(context, loud, "loud", soft, "soft");
     };
     // A fade of 1 second, 0.75 seconds after the update that sent it, is at
     // 0.25: quieter than the soft instance at 0.5.
-    CHECK(std::string_view(stolen_after(0.5F, 0.75F)) == "loud");
+    CHECK(stolen_after(0.5F, 0.75F) == "loud");
     // 0.25 seconds after that update it is at 0.75: louder.
-    CHECK(std::string_view(stolen_after(0.5F, 0.25F)) == "soft");
+    CHECK(stolen_after(0.5F, 0.25F) == "soft");
 }
 
 TEST_CASE("the voice steal counts a stop whose command waits as still at full volume") {
@@ -824,17 +847,16 @@ TEST_CASE("the voice steal counts the fade in up to the update that sends a stop
                                  soft_db + "\n[events.high]\nsounds = ['half.wav']\n",
                              2);
         const rkau_instance swell = context.play("swell");
-        context.play("soft");
+        const rkau_instance soft = context.play("soft");
         context.update();
         context.update(0.25F);
         rkau_instance_stop(context.get(), swell, RKAU_FADE_EVENT);
         context.update(0.5F);
         context.update(0.1F);
-        context.play("high");
-        return context.state(swell) == RKAU_INSTANCE_STATE_ENDED ? "swell" : "soft";
+        return steal_victim(context, swell, "swell", soft, "soft");
     };
-    CHECK(std::string_view(stolen_with_soft_at("-6.0206")) == "soft");
-    CHECK(std::string_view(stolen_with_soft_at("-3.098")) == "swell");
+    CHECK(stolen_with_soft_at("-6.0206") == "soft");
+    CHECK(stolen_with_soft_at("-3.098") == "swell");
 }
 
 TEST_CASE("instance limit with no fade out and no free voice keeps a lower priority voice") {

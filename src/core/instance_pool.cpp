@@ -79,9 +79,10 @@ std::expected<InstancePool::PlayPlan, Error> InstancePool::plan(const PlayRules&
     }
     if (needs_voice && free_voice_count_ == 0) {
         // A voice of a lower priority comes first when the limit stops no
-        // instance with a voice, or when that instance has a fade out, so
-        // that the fade can play. When that instance has no fade out, or no
-        // lower priority has a voice, it gives its voice at once.
+        // instance with a voice. It also comes first when that instance has
+        // a fade out, so that the fade can play. When that instance has no
+        // fade out, or no lower priority has a voice, it gives its voice at
+        // once.
         const bool victim_has_voice =
             plan.limit_victim != no_index && instances_[plan.limit_victim].voice != no_index;
         if (!victim_has_voice || instances_[plan.limit_victim].start.fade_out_frames > 0) {
