@@ -368,3 +368,33 @@ TEST_CASE("a vorbis load that runs out of memory gives back each host file and c
         CHECK(host.files.live_files() == 2);
     }
 }
+
+// The resampler reads the frame after the play position: at the loop point,
+// that is the first frame of the sound.
+TEST_CASE("a looped and resampled wav event interpolates across its loop point") {
+    TestHost host;
+    const std::string wav = rakit::test::make_wav(
+        rakit::test::WavSpec{
+            .encoding = rakit::test::WavEncoding::float32,
+            .channel_count = 1,
+            .sample_rate = 24000,
+        },
+        {0.125, 0.25, 0.375});
+    host.files.add("events.toml", "[events.a]\nsounds = ['a.wav']\nloop = true\n");
+    host.files.add("a.wav", wav);
+    const Context context(host.context_desc());
+    REQUIRE(context.ok());
+    REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "a"), nullptr) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    const WavAudio played = render(context.get(), 8);
+    // Left channel: each second frame is half way between two frames.
+    const std::vector<float> wanted = {
+        0.125F, 0.1875F, 0.25F, 0.3125F, 0.375F, 0.25F, 0.125F, 0.1875F,
+    };
+    std::vector<float> left;
+    for (std::size_t index = 0; index < played.samples.size(); index += 2) {
+        left.push_back(played.samples[index]);
+    }
+    CHECK(left == wanted);
+}

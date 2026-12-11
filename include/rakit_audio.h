@@ -217,8 +217,9 @@ typedef struct rkau_stream_request rkau_stream_request;
  * The library calls these functions only on the game thread, during
  * rkau_event_file_load, rkau_context_update and rkau_context_destroy. They
  * can call the game thread functions of the context, except
- * rkau_context_destroy and rkau_context_update (and rkau_event_file_load
- * during a load): these give RKAU_ERROR_INVALID_ARGUMENT and do nothing.
+ * rkau_context_destroy, rkau_event_file_load during a load, and
+ * rkau_context_update during an update or a destroy: these give
+ * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  * The host does each read on
  * any thread it chooses, and then calls rkau_stream_read_complete, also
  * from any thread. It can also complete a read inside `read`.

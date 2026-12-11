@@ -114,8 +114,8 @@ void send_reads(const rkau_stream_interface& host, const StreamSlot& slot,
         }
         if (reader.next_offset >= reader.pass_end) {
             // The next pass starts at the loop start, which the header
-            // gives.
-            if (!reader.loop || !reader.header_read || reader.loop_start >= reader.loop_end) {
+            // gives: the loop range is empty until the header is read.
+            if (!reader.loop || reader.loop_start >= reader.loop_end) {
                 return;
             }
             reader.next_offset = reader.loop_start;

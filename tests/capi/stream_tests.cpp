@@ -353,8 +353,10 @@ TEST_CASE("a failed stream read stops the sound of the stream") {
     CHECK(streamed.host.streams.errors() == 0);
 }
 
+// A looped stream, so that only the short read can end its sound.
 TEST_CASE("a stream read with fewer bytes than asked stops the sound of the stream") {
-    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"),
+                        "loop = true");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
@@ -588,5 +590,95 @@ TEST_CASE("a stop with a fade ends a stream that waits for a late block after th
     CHECK(streamed.host.streams.open_streams() == 1);
     streamed.host.streams.complete_reads();
     streamed.update();
+    CHECK(streamed.host.streams.open_streams() == 0);
+}
+
+namespace {
+
+// The headers of the loop fixture, then an Ogg page whose packet goes on
+// past the end of the page, with 10200 bytes: a packet larger than two
+// blocks of 4096 bytes.
+std::string file_with_a_large_packet() {
+    const std::string file =
+        rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg").substr(0, 4376);
+    std::string page("OggS", 4);
+    page += std::string(1, '\0');               // version
+    page += std::string(1, '\0');               // flags: a new packet
+    page += std::string(8, '\0');               // granule position
+    page += file.substr(14, 4);                 // serial number of the stream
+    page += std::string("\x02\x00\x00\x00", 4); // page number
+    page += std::string(4, '\0');               // checksum
+    page += std::string(1, '\x28');             // 40 segments
+    page += std::string(40, '\xFF');            // each of 255 bytes: the packet goes on
+    page += std::string(std::size_t{40} * 255, '\x55');
+    return file + page;
+}
+
+} // namespace
+
+TEST_CASE("a stream with a packet larger than two blocks ends") {
+    StreamHost streamed("big.ogg", file_with_a_large_packet(), "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    for (int step = 0; step < 3; ++step) {
+        streamed.update();
+        CHECK(peak(render(streamed.context, 1024)) == 0.0F);
+    }
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    CHECK(underruns(streamed.context) == 0);
+}
+
+TEST_CASE("a stream waits for all first blocks before it starts") {
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    streamed.play("stream");
+    streamed.update();
+    // The first block has the headers, but the blocks after it are late.
+    CHECK(streamed.host.streams.complete_reads(1) == 1);
+    for (int step = 0; step < 4; ++step) {
+        streamed.update();
+        CHECK(peak(render(streamed.context, 4096)) == 0.0F);
+    }
+    CHECK(underruns(streamed.context) == 0);
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    CHECK(peak(render(streamed.context, 4096)) > 0.1F);
+}
+
+// The headers of the loop fixture have 4376 bytes: the first block holds
+// only header bytes, and the next pass must read into it again.
+TEST_CASE("a looped stream whose headers fill more than one block loops with no gap") {
+    const std::string file = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+    StreamHost streamed("loop.ogg", file, "loop = true");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    REQUIRE(streamed.start());
+    StreamHost memory("loop.ogg", file, "loop = true");
+    REQUIRE(memory.start());
+    const std::vector<float> stream = play_and_render(streamed, "stream", 60000);
+    const std::vector<float> compressed = play_and_render(memory, "memory", 60000);
+    CHECK(max_difference(stream, compressed) <= tolerance);
+    CHECK(underruns(streamed.context) == 0);
+}
+
+// Each pass of this looped file is one block, which no other block checks:
+// the voice must check the size of the block that it plays.
+TEST_CASE("a short read of a block that holds a whole pass stops the sound of the stream") {
+    StreamHost streamed("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"),
+                        "loop = true");
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    streamed.update();
+    CHECK(peak(render(streamed.context, 4800)) > 0.1F);
+    streamed.host.streams.short_reads(true);
+    for (int step = 0; step < 20; ++step) {
+        streamed.update();
+        render(streamed.context, 4800);
+    }
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
     CHECK(streamed.host.streams.open_streams() == 0);
 }
