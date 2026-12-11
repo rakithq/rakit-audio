@@ -530,7 +530,7 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   is free, that instance gives its voice to the new instance and ends at
  *   once if `fade_out` is 0, or if no instance with a lower priority has a
  *   voice.
- * - `bus`: the name of a bus of the mix file (rkau_mix_load), not empty. The default
+ * - `bus`: the name of a bus of the mix file (rkau_mix_load). The default
  *   is "master". An event whose bus is not in the mix plays on the master
  *   bus, with a warning: at rkau_mix_load for an event that loaded before
  *   the mix, and at this load after it. Before a mix loads, the event plays

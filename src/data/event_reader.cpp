@@ -67,7 +67,11 @@ void read_bus(const TomlValue& bus, EventDefinition& event, Reporter& reporter) 
         return;
     }
     if (bus.string.empty()) {
-        reporter.error(bus.position, MessageBuilder().append("a bus name cannot be empty"));
+        // An empty name is in no mix: the event plays on the master bus, as
+        // with each name that is not in the mix.
+        reporter.warning(bus.position,
+                         MessageBuilder().append("the bus name is empty; the event plays on the "
+                                                 "master bus"));
         return;
     }
     event.bus = bus.string;

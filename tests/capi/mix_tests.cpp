@@ -5,6 +5,7 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
+#include "tone_measure.hpp"
 #include "wav_bytes.hpp"
 
 #include <algorithm>
@@ -17,6 +18,8 @@
 #include <string_view>
 #include <vector>
 
+using rakit::test::butterworth_gain;
+using rakit::test::decibels;
 using rakit::test::matches_golden_wav;
 using rakit::test::TestHost;
 using rakit::test::WavAudio;
@@ -54,10 +57,6 @@ std::string ramp_wav(std::size_t frames) {
         samples[frame] = static_cast<double>(ramp_at(frame));
     }
     return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, samples);
-}
-
-double decibels(double gain) {
-    return 20.0 * std::log10(gain);
 }
 
 // A context of a test host with the sound files tone.wav (1 kHz, 0.5, one
@@ -136,15 +135,7 @@ class MixContext {
 // The amplitude of the `frequency` part of `samples`, which start at frame
 // `first` and have a whole number of periods.
 double amplitude_at(const std::vector<float>& samples, double frequency, std::size_t first) {
-    double sine_part = 0.0;
-    double cosine_part = 0.0;
-    for (std::size_t index = 0; index < samples.size(); ++index) {
-        const double angle =
-            2.0 * std::numbers::pi * frequency * static_cast<double>(first + index) / sample_rate;
-        sine_part += static_cast<double>(samples[index]) * std::sin(angle);
-        cosine_part += static_cast<double>(samples[index]) * std::cos(angle);
-    }
-    return 2.0 * std::hypot(sine_part, cosine_part) / static_cast<double>(samples.size());
+    return rakit::test::amplitude_of(samples, frequency, first, sample_rate);
 }
 
 // The largest step between two frames that follow each other.
@@ -212,23 +203,13 @@ TEST_CASE("mix events route to their bus, and each bus applies its own filter") 
     REQUIRE(context.load_events("[events.muffled]\nsounds = ['high.wav']\nbus = 'muffled'\n"
                                 "[events.thin]\nsounds = ['high.wav']\nbus = 'thin'\n"
                                 "[events.clear]\nsounds = ['high.wav']\n") == RKAU_OK);
-    // The 2-pole Butterworth gain after the bilinear transform: 1 / sqrt(1 +
-    // (tan(pi f / fs) / tan(pi fc / fs))^4), and the other way for the
-    // high-pass filter.
-    const auto butterworth = [](double ratio) {
-        return 1.0 / std::sqrt(1.0 + std::pow(ratio, 4.0));
-    };
-    const double low_ratio = std::tan(std::numbers::pi * 4000.0 / sample_rate) /
-                             std::tan(std::numbers::pi * 1000.0 / sample_rate);
-    const double high_ratio = std::tan(std::numbers::pi * 8000.0 / sample_rate) /
-                              std::tan(std::numbers::pi * 4000.0 / sample_rate);
     struct Case {
         std::string_view event;
         double gain;
     };
     const std::array<Case, 3> cases = {
-        Case{.event = "muffled", .gain = butterworth(low_ratio)},
-        Case{.event = "thin", .gain = butterworth(high_ratio)},
+        Case{.event = "muffled", .gain = butterworth_gain(true, 4000.0, 1000.0, sample_rate)},
+        Case{.event = "thin", .gain = butterworth_gain(false, 4000.0, 8000.0, sample_rate)},
         Case{.event = "clear", .gain = 1.0},
     };
     for (const auto& item : cases) {
@@ -531,10 +512,8 @@ TEST_CASE("mix filters of a bus work on each channel of a 5.1 output") {
             others = std::max(others, std::abs(all[(frame * 6) + channel]));
         }
     }
-    const double ratio = std::tan(std::numbers::pi * 4000.0 / sample_rate) /
-                         std::tan(std::numbers::pi * 1000.0 / sample_rate);
     CHECK(std::abs(decibels(amplitude_at(right, 4000.0, 9600) / 0.5) -
-                   decibels(1.0 / std::sqrt(1.0 + std::pow(ratio, 4.0)))) < 0.05);
+                   decibels(butterworth_gain(true, 4000.0, 1000.0, sample_rate))) < 0.05);
     CHECK(others == 0.0F);
 }
 
@@ -680,6 +659,41 @@ TEST_CASE("mix new play during the pause ramp of its bus starts paused, from its
         // The voice played frames 0 to 239 in the ramp in.
         CHECK(std::abs(result.first_frame_after_ramp_in - ramp_at(ramp_frames)) < 1e-7F);
     }
+}
+
+namespace {
+
+// The state of an instance that a fade stop of 2 s stops
+// `frames_before_stop` frames after a pause of its bus (0: in the same
+// update), one ramp later.
+rkau_instance_state state_after_stop_in_pause(std::size_t frames_before_stop) {
+    MixContext context;
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    if (context.load_mix(game_and_menu_mix) != RKAU_OK ||
+        context.load_events(game_and_menu_events) != RKAU_OK) {
+        return state;
+    }
+    const rkau_instance step = context.play("step");
+    context.update();
+    context.skip(100);
+    rkau_bus_set_paused(context.get(), context.bus("steps"), 1);
+    if (frames_before_stop > 0) {
+        context.update();
+        context.skip(frames_before_stop);
+    }
+    rkau_instance_stop(context.get(), step, 2.0F);
+    context.update();
+    context.skip(ramp_frames);
+    context.update();
+    rkau_instance_get_state(context.get(), step, &state);
+    return state;
+}
+
+} // namespace
+
+TEST_CASE("mix fade stop in the update of a pause, or during its ramp, ends at the ramp end") {
+    CHECK(state_after_stop_in_pause(0) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(state_after_stop_in_pause(100) == RKAU_INSTANCE_STATE_ENDED);
 }
 
 TEST_CASE("mix stop of an instance that waits for the resume of its bus ends it at once") {
