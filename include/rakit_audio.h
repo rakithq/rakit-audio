@@ -259,7 +259,8 @@ typedef struct rkau_stream_interface {
 /**
  * @brief Tells the library that a stream read is complete. Any thread can
  * call it, also at the same time as other functions of the context. It
- * only sets one atomic value.
+ * only sets one atomic value. The host calls it once for each read: after
+ * it, the library can use the same request for a new read.
  *
  * @param request The request from the read.
  * @param result RKAU_OK when the host read all bytes of the request, or
@@ -268,7 +269,7 @@ typedef struct rkau_stream_interface {
  * @param size The bytes that the host read. A size that is not the size of
  * the request is a failed read too.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT for a null request or a
- * request that is complete already.
+ * request that is complete and not used for a new read yet.
  */
 RKAU_API rkau_result rkau_stream_read_complete(rkau_stream_request* request, rkau_result result,
                                                size_t size);
@@ -378,7 +379,7 @@ typedef struct rkau_context rkau_context;
 /** @brief The blocks when rkau_context_desc.stream_blocks_ahead is 0. */
 #define RKAU_DEFAULT_STREAM_BLOCKS_AHEAD 4u
 /** @brief The smallest rkau_context_desc.stream_blocks_ahead. */
-#define RKAU_MIN_STREAM_BLOCKS_AHEAD 3u
+#define RKAU_MIN_STREAM_BLOCKS_AHEAD 2u
 /** @brief The largest rkau_context_desc.stream_blocks_ahead. */
 #define RKAU_MAX_STREAM_BLOCKS_AHEAD 64u
 /** @brief The number of decoders when rkau_context_desc.max_decoders is 0. */
@@ -453,8 +454,9 @@ typedef struct rkau_context_desc {
     /**
      * @brief The most streams that play at one time, from 1 to
      * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_STREAMS. Each stream has
-     * stream_blocks_ahead + 1 blocks of stream_block_size bytes, with the tag
-     * RKAU_MEMORY_TAG_STREAM.
+     * stream_blocks_ahead + 2 blocks of stream_block_size bytes, with the tag
+     * RKAU_MEMORY_TAG_STREAM: the blocks ahead, the block that plays, and one
+     * block to join packets across the end of the ring.
      */
     uint32_t max_streams;
     /**
@@ -464,16 +466,19 @@ typedef struct rkau_context_desc {
      */
     uint32_t stream_block_size;
     /**
-     * @brief The blocks of the ring of each stream, from
-     * RKAU_MIN_STREAM_BLOCKS_AHEAD to RKAU_MAX_STREAM_BLOCKS_AHEAD. 0 gives
-     * RKAU_DEFAULT_STREAM_BLOCKS_AHEAD. The library asks for the next block
-     * only in rkau_context_update, so the blocks after the play position
-     * must hold the frames that the audio thread renders until the next
-     * update and the host completes the read: a block should hold more
-     * frames than that time. Each pass of a looped stream ends with a
-     * shorter block, and a looped file that is shorter than one block takes
-     * one block for each pass. When a read is not complete in time, the
-     * stream plays silence until it is.
+     * @brief The blocks that each stream reads ahead of the block that
+     * plays, from RKAU_MIN_STREAM_BLOCKS_AHEAD to
+     * RKAU_MAX_STREAM_BLOCKS_AHEAD. 0 gives RKAU_DEFAULT_STREAM_BLOCKS_AHEAD.
+     * The library asks for the next block only in rkau_context_update, so
+     * the blocks ahead must hold the frames that the audio thread renders
+     * until the next update and the host completes the read: a block should
+     * hold more frames than that time. Each pass of a looped stream ends
+     * with a shorter block, and a looped file that is shorter than one block
+     * takes one block for each pass. All headers of a stream file (the
+     * chunks of a WAV file before its samples, the three Vorbis headers)
+     * must fit in the blocks ahead and the block that plays; a stream with
+     * larger headers plays no sound. When a read is not complete in time,
+     * the stream plays silence until it is.
      */
     uint32_t stream_blocks_ahead;
     /**
@@ -487,7 +492,8 @@ typedef struct rkau_context_desc {
      * RKAU_MIN_DECODER_MEMORY_SIZE to RKAU_MAX_DECODER_MEMORY_SIZE. 0 gives
      * RKAU_DEFAULT_DECODER_MEMORY_SIZE, which is enough for files from the
      * libvorbis encoder (they need 170 to 220 KiB). A file that needs more
-     * does not play, with a warning.
+     * does not play: the load gives a warning, except for a stream, which
+     * the load cannot read.
      */
     uint32_t decoder_memory_size;
 } rkau_context_desc;
@@ -585,15 +591,14 @@ typedef uint64_t rkau_instance;
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
  * samples, or an Ogg Vorbis file, with 1 or 2 channels and 1000 to 384000
- * frames per second. A WAV file with the mode "compressed" decodes at load.
- * One file with two load modes loads twice. The diagnostics callback gets
- * each warning and error. A missing or broken sound file, a Vorbis file
- * that needs more than decoder_memory_size, or an event with no sound path,
- * is a warning: the event loads and plays no sound. For a stream, the load
- * only checks that the host can open the file: a broken stream plays no
- * sound. The mode "stream" with no stream interface is a warning, and the
- * file loads with the mode "compressed". On failure, the context does not
- * change.
+ * frames per second. The comment header of a Vorbis file must fit in one
+ * Ogg page (about 64 KB, so no large cover image). A WAV file with the mode "compressed" decodes at
+ * load. One file with two load modes loads twice. The diagnostics callback gets each warning and
+ * error. A missing or broken sound file, a Vorbis file that needs more than decoder_memory_size, or
+ * an event with no sound path, is a warning: the event loads and plays no sound. For a stream, the
+ * load only checks that the host can open the file: a broken stream plays no sound. The mode
+ * "stream" with no stream interface is a warning, and the file loads with the mode "compressed". On
+ * failure, the context does not change.
  *
  * @param context The context.
  * @param path The path of the event file (UTF-8, `path_length` bytes, with

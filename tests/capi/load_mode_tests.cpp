@@ -1,5 +1,6 @@
 // Tests of Ogg Vorbis sounds and of the three load modes through the C API.
 #include "global_new_counter.hpp"
+#include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -7,32 +8,21 @@
 #include "wav_bytes.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 using rakit::test::matches_golden_wav;
+using rakit::test::max_difference;
+using rakit::test::peak;
 using rakit::test::TestHost;
 using rakit::test::WavAudio;
 
 namespace {
 
 constexpr float tolerance = 1e-5F;
-
-std::string fixture(std::string_view name) {
-    const std::optional<std::string> bytes =
-        rakit::test::read_file_bytes(std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name));
-    return bytes.value_or(std::string());
-}
-
-WavAudio golden(std::string_view name) {
-    return rakit::test::read_wav(std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name))
-        .value_or(WavAudio{});
-}
 
 rkau_result load(rkau_context* context, std::string_view path) {
     return rkau_event_file_load(context, path.data(), path.size());
@@ -70,32 +60,13 @@ WavAudio frames_of(const WavAudio& audio, std::size_t first, std::size_t count) 
     return part;
 }
 
-float max_difference(const WavAudio& actual, const WavAudio& wanted) {
-    if (actual.samples.size() != wanted.samples.size()) {
-        return INFINITY;
-    }
-    float largest = 0.0F;
-    for (std::size_t i = 0; i < actual.samples.size(); ++i) {
-        largest = std::fmax(largest, std::fabs(actual.samples[i] - wanted.samples[i]));
-    }
-    return largest;
-}
-
-float peak(const WavAudio& audio) {
-    float largest = 0.0F;
-    for (const float sample : audio.samples) {
-        largest = std::fmax(largest, std::fabs(sample));
-    }
-    return largest;
-}
-
 // The event file of the loop fixture with `settings` (TOML lines), for the
 // files of the host and its streams.
 void add_loop_event(TestHost& host, std::string_view settings) {
     host.files.add("music/events.toml",
                    "[events.music]\nsounds = ['loop.ogg']\n" + std::string(settings) + "\n");
-    host.files.add("music/loop.ogg", fixture("input_vorbis_loop_stereo.ogg"));
-    host.streams.add("music/loop.ogg", fixture("input_vorbis_loop_stereo.ogg"));
+    host.files.add("music/loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
+    host.streams.add("music/loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
 }
 
 // A context of a host, destroyed at the end of the test.
@@ -133,13 +104,13 @@ WavAudio play_loop_fixture(std::string_view settings, std::uint32_t frames) {
 } // namespace
 
 TEST_CASE("a vorbis event plays the samples of libvorbis in each load mode") {
-    const WavAudio decoded = golden("vorbis_loop_stereo_decoded.wav");
+    const WavAudio decoded = rakit::test::golden_audio("vorbis_loop_stereo_decoded.wav");
     REQUIRE(decoded.frame_count() == 12000);
     for (const std::string_view mode : {"compressed", "decoded", "stream"}) {
         const WavAudio played = play_loop_fixture("load = '" + std::string(mode) + "'", 12800);
-        CHECK(max_difference(frames_of(played, 0, 12000), decoded) <= tolerance);
+        CHECK(max_difference(frames_of(played, 0, 12000).samples, decoded.samples) <= tolerance);
         // Silence after the end.
-        CHECK(peak(frames_of(played, 12000, 800)) == 0.0F);
+        CHECK(peak(frames_of(played, 12000, 800).samples) == 0.0F);
     }
 }
 
@@ -185,11 +156,11 @@ TEST_CASE("a looped vorbis event plays until a stop") {
     REQUIRE(rkau_event_play(context.get(), find(context.get(), "music"), &instance) == RKAU_OK);
     for (int frame = 0; frame < 20; ++frame) {
         rkau_context_update(context.get(), 0.0F);
-        CHECK(peak(render(context.get(), 4800)) > 0.1F);
+        CHECK(peak(render(context.get(), 4800).samples) > 0.1F);
     }
     CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_OK);
     rkau_context_update(context.get(), 0.0F);
-    CHECK(peak(render(context.get(), 256)) == 0.0F);
+    CHECK(peak(render(context.get(), 256).samples) == 0.0F);
     rkau_context_update(context.get(), 0.0F);
     CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
 }
@@ -225,7 +196,7 @@ TEST_CASE("one file in two load modes loads as two sounds") {
     host.files.add("events.toml", "[events.a]\nsounds = ['loop.ogg']\nload = 'decoded'\n"
                                   "[events.b]\nsounds = ['loop.ogg']\n"
                                   "[events.c]\nsounds = ['loop.ogg']\nload = 'decoded'\n");
-    host.files.add("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"));
+    host.files.add("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
     const Context context(host.context_desc());
     REQUIRE(context.ok());
     REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
@@ -249,12 +220,12 @@ TEST_CASE("a vorbis file that needs more decoder memory is a load warning and pl
         rkau_instance instance = 0;
         REQUIRE(rkau_event_play(context.get(), find(context.get(), "music"), &instance) == RKAU_OK);
         rkau_context_update(context.get(), 0.0F);
-        CHECK(peak(render(context.get(), 1024)) == 0.0F);
+        CHECK(peak(render(context.get(), 1024).samples) == 0.0F);
     }
 }
 
 TEST_CASE("a broken vorbis file is a load warning in each load mode that reads it at load") {
-    std::string broken = fixture("input_vorbis_loop_stereo.ogg");
+    std::string broken = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
     broken.resize(200);
     for (const std::string_view mode : {"compressed", "decoded"}) {
         TestHost host;
@@ -304,7 +275,8 @@ TEST_CASE("the load mode stream with no stream interface loads the sound as comp
     CHECK(host.files.live_files() == 1);
     REQUIRE(rkau_event_play(context.get(), find(context.get(), "music"), nullptr) == RKAU_OK);
     rkau_context_update(context.get(), 0.0F);
-    CHECK(max_difference(render(context.get(), 12000), golden("vorbis_loop_stereo_decoded.wav")) <=
+    CHECK(max_difference(render(context.get(), 12000).samples,
+                         rakit::test::golden_audio("vorbis_loop_stereo_decoded.wav").samples) <=
           tolerance);
 }
 
@@ -324,8 +296,8 @@ TEST_CASE("render allocates no memory while compressed and stream sounds play an
     host.files.add("events.toml", "[events.c]\nsounds = ['loop.ogg']\nloop = true\n"
                                   "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n"
                                   "loop = true\n");
-    host.files.add("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"));
-    host.streams.add("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"));
+    host.files.add("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
+    host.streams.add("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
     const Context context(host.context_desc());
     REQUIRE(context.ok());
     REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
@@ -345,7 +317,7 @@ TEST_CASE("render allocates no memory while compressed and stream sounds play an
 }
 
 TEST_CASE("a looped vorbis event with no audio ends, in each load mode") {
-    const std::string bytes = fixture("input_vorbis_loop_stereo.ogg");
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
     // The first two pages hold the three headers.
     const std::string headers = bytes.substr(0, 4376);
     for (const std::string_view mode : {"compressed", "decoded", "stream"}) {
@@ -362,8 +334,37 @@ TEST_CASE("a looped vorbis event with no audio ends, in each load mode") {
         REQUIRE(rkau_event_play(context.get(), find(context.get(), "a"), &instance) == RKAU_OK);
         for (int step = 0; step < 3; ++step) {
             rkau_context_update(context.get(), 0.0F);
-            CHECK(peak(render(context.get(), 1024)) == 0.0F);
+            CHECK(peak(render(context.get(), 1024).samples) == 0.0F);
         }
         CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    }
+}
+
+// A compressed Vorbis sound keeps the bytes of the host: a load that fails
+// later must give them back with the sound.
+TEST_CASE("a vorbis load that runs out of memory gives back each host file and changes nothing") {
+    for (std::size_t allowed = 0;; ++allowed) {
+        TestHost host;
+        host.files.add("events.toml", "[events.a]\nsounds = ['a.ogg']\n"
+                                      "[events.b]\nsounds = ['b.ogg']\nload = 'decoded'\n"
+                                      "[events.c]\nsounds = ['b.ogg']\n");
+        host.files.add("a.ogg", rakit::test::golden_bytes("input_vorbis_tone_mono.ogg"));
+        host.files.add("b.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
+        const rakit::test::TestContext context(host);
+        REQUIRE(context.ok());
+        host.allocator.fail_after(allowed);
+        const rkau_result result = load(context.get(), "events.toml");
+        host.allocator.fail_after(1000000);
+        if (result == RKAU_OK) {
+            CHECK(host.files.live_files() == 2);
+            break;
+        }
+        CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
+        CHECK(host.files.live_files() == 0);
+        CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == 0);
+        CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
+        CHECK(find(context.get(), "a") == 0);
+        CHECK(load(context.get(), "events.toml") == RKAU_OK);
+        CHECK(host.files.live_files() == 2);
     }
 }

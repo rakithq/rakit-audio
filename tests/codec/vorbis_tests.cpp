@@ -5,18 +5,16 @@
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
-#include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,6 +28,7 @@ using rakit::audio::codec::VorbisDecoder;
 using rakit::audio::codec::VorbisFailure;
 using rakit::audio::codec::VorbisPacket;
 using rakit::test::CountingAllocator;
+using rakit::test::max_difference;
 using rakit::test::WavAudio;
 
 namespace {
@@ -55,30 +54,6 @@ class WorkMemory {
 };
 
 constexpr std::size_t default_memory = std::size_t{256} * 1024;
-
-std::string fixture(std::string_view name) {
-    const std::optional<std::string> bytes =
-        rakit::test::read_file_bytes(std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name));
-    return bytes.value_or(std::string());
-}
-
-WavAudio expected(std::string_view name) {
-    return rakit::test::read_wav(std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name))
-        .value_or(WavAudio{});
-}
-
-// The largest difference of two sample lists, or infinity for lists of two
-// sizes.
-float max_difference(const std::vector<float>& actual, const std::vector<float>& wanted) {
-    if (actual.size() != wanted.size()) {
-        return INFINITY;
-    }
-    float largest = 0.0F;
-    for (std::size_t i = 0; i < actual.size(); ++i) {
-        largest = std::max(largest, std::fabs(actual[i] - wanted[i]));
-    }
-    return largest;
-}
 
 void append(std::vector<float>& samples, const VorbisPacket& packet, std::uint32_t channels) {
     for (std::uint32_t frame = 0; frame < packet.frame_count; ++frame) {
@@ -137,8 +112,8 @@ namespace {
 void check_decoded_mode(std::string_view name) {
     CountingAllocator allocator;
     WorkMemory memory(default_memory);
-    const std::string bytes = fixture("input_" + std::string(name) + ".ogg");
-    const WavAudio wanted = expected(std::string(name) + "_decoded.wav");
+    const std::string bytes = rakit::test::golden_bytes("input_" + std::string(name) + ".ogg");
+    const WavAudio wanted = rakit::test::golden_audio(std::string(name) + "_decoded.wav");
     REQUIRE(!bytes.empty());
     REQUIRE(wanted.frame_count() > 0);
     {
@@ -168,8 +143,8 @@ TEST_CASE("vorbis decode of the decoded mode gives the samples of libvorbis") {
 TEST_CASE("vorbis decoder of the compressed mode gives the samples of libvorbis") {
     for (const std::string_view name : {"vorbis_tone_mono", "vorbis_chord_stereo"}) {
         WorkMemory memory(default_memory);
-        const std::string bytes = fixture("input_" + std::string(name) + ".ogg");
-        const WavAudio wanted = expected(std::string(name) + "_decoded.wav");
+        const std::string bytes = rakit::test::golden_bytes("input_" + std::string(name) + ".ogg");
+        const WavAudio wanted = rakit::test::golden_audio(std::string(name) + "_decoded.wav");
         const std::expected<VorbisDecoder, VorbisFailure> decoder =
             VorbisDecoder::open(memory.span(), bytes);
         REQUIRE(decoder.has_value());
@@ -181,8 +156,8 @@ TEST_CASE("vorbis decoder of the compressed mode gives the samples of libvorbis"
 }
 
 TEST_CASE("vorbis decoder of the stream mode gives the samples of libvorbis in any block size") {
-    const std::string bytes = fixture("input_vorbis_chord_stereo.ogg");
-    const WavAudio wanted = expected("vorbis_chord_stereo_decoded.wav");
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_chord_stereo.ogg");
+    const WavAudio wanted = rakit::test::golden_audio("vorbis_chord_stereo_decoded.wav");
     for (const std::size_t block : {std::size_t{1}, std::size_t{100}, std::size_t{4096}}) {
         WorkMemory memory(default_memory);
         const std::expected<VorbisDecoder, VorbisFailure> decoder =
@@ -195,8 +170,8 @@ TEST_CASE("vorbis decoder of the stream mode gives the samples of libvorbis in a
 
 TEST_CASE("vorbis decoder after a restart gives the same samples again") {
     WorkMemory memory(default_memory);
-    const std::string bytes = fixture("input_vorbis_loop_stereo.ogg");
-    const WavAudio wanted = expected("vorbis_loop_stereo_decoded.wav");
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+    const WavAudio wanted = rakit::test::golden_audio("vorbis_loop_stereo_decoded.wav");
     const std::expected<VorbisDecoder, VorbisFailure> decoder =
         VorbisDecoder::open(memory.span(), bytes);
     REQUIRE(decoder.has_value());
@@ -214,7 +189,7 @@ TEST_CASE("vorbis decoder after a restart gives the same samples again") {
 
 TEST_CASE("vorbis open needs all headers and says when the bytes end too soon") {
     WorkMemory memory(default_memory);
-    const std::string bytes = fixture("input_vorbis_tone_mono.ogg");
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_tone_mono.ogg");
     const std::expected<VorbisDecoder, VorbisFailure> whole =
         VorbisDecoder::open(memory.span(), bytes);
     REQUIRE(whole.has_value());
@@ -229,7 +204,7 @@ TEST_CASE("vorbis open needs all headers and says when the bytes end too soon") 
 }
 
 TEST_CASE("vorbis open rejects a file that needs more decoder memory than it gets") {
-    const std::string bytes = fixture("input_vorbis_chord_stereo.ogg");
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_chord_stereo.ogg");
     for (const std::size_t size : {std::size_t{0}, std::size_t{4096}, std::size_t{64} * 1024}) {
         WorkMemory memory(size);
         const std::expected<VorbisDecoder, VorbisFailure> decoder =
@@ -249,13 +224,13 @@ TEST_CASE("vorbis open rejects bytes that are not Ogg Vorbis") {
     REQUIRE(!decoder.has_value());
     CHECK(decoder.error().message == "the file is not a valid Ogg Vorbis file");
     CHECK(!rakit::audio::codec::is_ogg(wav));
-    CHECK(rakit::audio::codec::is_ogg(fixture("input_vorbis_tone_mono.ogg")));
+    CHECK(rakit::audio::codec::is_ogg(rakit::test::golden_bytes("input_vorbis_tone_mono.ogg")));
 }
 
 TEST_CASE("vorbis open rejects a file with three channels") {
     WorkMemory memory(default_memory);
-    const std::expected<VorbisDecoder, VorbisFailure> decoder =
-        VorbisDecoder::open(memory.span(), fixture("input_vorbis_three_channels.ogg"));
+    const std::expected<VorbisDecoder, VorbisFailure> decoder = VorbisDecoder::open(
+        memory.span(), rakit::test::golden_bytes("input_vorbis_three_channels.ogg"));
     REQUIRE(!decoder.has_value());
     CHECK(decoder.error().message == "the sound must have 1 or 2 channels");
 }
@@ -263,7 +238,7 @@ TEST_CASE("vorbis open rejects a file with three channels") {
 TEST_CASE("vorbis decode of a file with no audio gives a sound with no frames") {
     CountingAllocator allocator;
     WorkMemory memory(default_memory);
-    const std::string bytes = fixture("input_vorbis_tone_mono.ogg");
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_tone_mono.ogg");
     WorkMemory probe(default_memory);
     const std::expected<VorbisDecoder, VorbisFailure> decoder =
         VorbisDecoder::open(probe.span(), bytes);
@@ -284,8 +259,9 @@ TEST_CASE("vorbis decode reports a failed allocation of the samples") {
     allocator.fail_after(0);
     WorkMemory memory(default_memory);
     const rkau_allocator callbacks = allocator.interface();
-    const std::expected<DecodedSound, VorbisFailure> sound = decode_vorbis(
-        fixture("input_vorbis_tone_mono.ogg"), memory.span(), HostAllocator(callbacks), sound_tag);
+    const std::expected<DecodedSound, VorbisFailure> sound =
+        decode_vorbis(rakit::test::golden_bytes("input_vorbis_tone_mono.ogg"), memory.span(),
+                      HostAllocator(callbacks), sound_tag);
     REQUIRE(!sound.has_value());
     CHECK(sound.error().error == Error::out_of_memory);
 }

@@ -124,8 +124,8 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_streams = pool_size(settings->max_streams, RKAU_DEFAULT_MAX_STREAMS),
             .stream_block_size =
                 pool_size(settings->stream_block_size, RKAU_DEFAULT_STREAM_BLOCK_SIZE),
-            .stream_blocks_ahead =
-                pool_size(settings->stream_blocks_ahead, RKAU_DEFAULT_STREAM_BLOCKS_AHEAD),
+            .stream_ring_blocks =
+                pool_size(settings->stream_blocks_ahead, RKAU_DEFAULT_STREAM_BLOCKS_AHEAD) + 1,
             .max_decoders = pool_size(settings->max_decoders, RKAU_DEFAULT_MAX_DECODERS),
             .decoder_memory_size =
                 pool_size(settings->decoder_memory_size, RKAU_DEFAULT_DECODER_MEMORY_SIZE),
@@ -189,7 +189,7 @@ extern "C" rkau_result rkau_stream_read_complete(rkau_stream_request* request, r
     // The request is the state of a block of a stream ring
     // (SourcePool::send_reads).
     auto* state = reinterpret_cast<std::atomic<std::uint64_t>*>(request);
-    return rakit::audio::complete_stream_read(*state, result == RKAU_OK, size)
-               ? RKAU_OK
-               : RKAU_ERROR_INVALID_ARGUMENT;
+    const std::expected<void, Error> completed =
+        rakit::audio::complete_stream_read(*state, result == RKAU_OK, size);
+    return completed ? RKAU_OK : to_result(completed.error());
 }

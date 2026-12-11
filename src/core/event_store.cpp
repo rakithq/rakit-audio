@@ -405,9 +405,7 @@ std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data:
                                                    Sound& sound) noexcept {
     // Work memory of the same size as one slot of the decoder pool, so that
     // a file that loads also plays.
-    const std::size_t units =
-        (settings_.decoder_memory_size + sizeof(codec::VorbisMemoryUnit) - 1) /
-        sizeof(codec::VorbisMemoryUnit);
+    const std::size_t units = codec::vorbis_memory_units(settings_.decoder_memory_size);
     const std::expected<codec::VorbisMemoryUnit*, Error> memory =
         allocator_.allocate_array<codec::VorbisMemoryUnit>(units, RKAU_MEMORY_TAG_TEMPORARY);
     if (!memory) {

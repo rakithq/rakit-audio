@@ -24,7 +24,7 @@ struct Voice {
     std::uint32_t fade_left = 0;
     bool active = false;
     // A stream block was late in the last block of the mix.
-    bool starved = false;
+    bool late = false;
 };
 
 // One voice and its "finished" flag, which the audio thread sets when the
@@ -62,9 +62,9 @@ class Mixer {
     template <class Cursor>
     void mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,
                     std::uint32_t frame_count) noexcept;
-    // Counts a late stream block once for each time that a voice starves,
+    // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fade over the `silent_frames` that it does not play.
-    void starve(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
+    void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
     static void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;

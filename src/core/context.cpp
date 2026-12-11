@@ -72,7 +72,7 @@ class PoolMaker {
 
     // The decoder and stream memory.
     std::expected<void, Error> make_sources(const ContextSettings& settings) noexcept {
-        const std::size_t units = decoder_units(settings);
+        const std::size_t units = codec::vorbis_memory_units(settings.decoder_memory_size);
         if (units > std::numeric_limits<std::size_t>::max() / settings.max_decoders) {
             return std::unexpected(Error::out_of_memory);
         }
@@ -102,7 +102,7 @@ class PoolMaker {
         }
         pools_.readers = std::span(*readers, settings.max_streams);
         const std::size_t block_count =
-            std::size_t{settings.max_streams} * settings.stream_blocks_ahead;
+            std::size_t{settings.max_streams} * settings.stream_ring_blocks;
         const std::expected<StreamBlock*, Error> blocks =
             allocator_.create_array<StreamBlock>(block_count, RKAU_MEMORY_TAG_STREAM);
         if (!blocks) {
@@ -111,9 +111,9 @@ class PoolMaker {
         pools_.blocks = std::span(*blocks, block_count);
         // Each ring has one more block for the mirror.
         const std::size_t ring_size =
-            (std::size_t{settings.stream_blocks_ahead} + 1) * settings.stream_block_size;
+            (std::size_t{settings.stream_ring_blocks} + 1) * settings.stream_block_size;
         if (ring_size / settings.stream_block_size !=
-                settings.stream_blocks_ahead + std::size_t{1} ||
+                settings.stream_ring_blocks + std::size_t{1} ||
             ring_size > std::numeric_limits<std::size_t>::max() / settings.max_streams) {
             return std::unexpected(Error::out_of_memory);
         }
@@ -126,17 +126,11 @@ class PoolMaker {
         for (std::size_t index = 0; index < pools_.streams.size(); ++index) {
             StreamSlot& slot = pools_.streams[index];
             slot.ring = pools_.rings.subspan(index * ring_size, ring_size);
-            slot.blocks = pools_.blocks.subspan(index * settings.stream_blocks_ahead,
-                                                settings.stream_blocks_ahead);
+            slot.blocks = pools_.blocks.subspan(index * settings.stream_ring_blocks,
+                                                settings.stream_ring_blocks);
             slot.block_size = settings.stream_block_size;
         }
         return {};
-    }
-
-    // The memory units of one decoder slot.
-    static std::size_t decoder_units(const ContextSettings& settings) noexcept {
-        return (std::size_t{settings.decoder_memory_size} + sizeof(codec::VorbisMemoryUnit) - 1) /
-               sizeof(codec::VorbisMemoryUnit);
     }
 
     // Gives the pools to the caller, who releases them.
@@ -199,6 +193,13 @@ class PoolMaker {
     bool kept_ = false;
 };
 
+// The bytes of one decoder slot: decoder_memory_size, rounded up to whole
+// memory units.
+std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
+    return codec::vorbis_memory_units(settings.decoder_memory_size) *
+           sizeof(codec::VorbisMemoryUnit);
+}
+
 } // namespace
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
@@ -229,19 +230,18 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       sources_(
           SourceMemory{
               .decoders = std::as_writable_bytes(pools.decoders),
-              .decoder_stride = pools.decoders.size_bytes() / settings.max_decoders,
+              .decoder_stride = decoder_slot_size(settings),
               .free_decoders = pools.free_decoders,
               .streams = pools.streams,
               .readers = pools.readers,
           },
           settings.streams),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_),
-      events_(allocator,
-              SoundSettings{
-                  .files = settings.files,
-                  .streams = settings.streams,
-                  .decoder_memory_size = pools.decoders.size_bytes() / settings.max_decoders,
-              }) {}
+      events_(allocator, SoundSettings{
+                             .files = settings.files,
+                             .streams = settings.streams,
+                             .decoder_memory_size = decoder_slot_size(settings),
+                         }) {}
 
 Context::~Context() {
     // The host gets each stream back. The C API layer checked that no read

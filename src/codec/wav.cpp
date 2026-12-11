@@ -98,7 +98,6 @@ std::expected<WavFormat, WavFailure> read_format(std::string_view chunk) noexcep
     return format;
 }
 
-// The value of one sample at `bytes`.
 } // namespace
 
 float wav_sample(const char* bytes, const WavFormat& format) noexcept {

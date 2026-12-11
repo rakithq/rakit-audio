@@ -60,7 +60,7 @@ enum class SourceState : std::uint8_t {
     ended,
     // A stream block is late. The voice waits at its position and plays
     // silence; a later resume() goes on.
-    starved,
+    late,
 };
 
 // The frames of one voice, on the audio thread. It keeps the frame at the
@@ -96,8 +96,8 @@ class VoiceSource {
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
 
   private:
-    enum class Read : std::uint8_t { frame, end, starved };
-    enum class Bytes : std::uint8_t { ok, starved, failed };
+    enum class Read : std::uint8_t { frame, end, late };
+    enum class Bytes : std::uint8_t { ok, late, failed };
     // Bytes of a stream from the cursor that are next to each other in
     // memory: the rest of the block, and the next block when it is done and
     // in the same pass.

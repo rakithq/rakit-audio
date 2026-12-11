@@ -142,19 +142,15 @@ InstancePool::PendingStep InstancePool::send(std::uint32_t index) noexcept {
             // It never started, so it ends at once.
             return PendingStep::ended;
         }
-        SourceStart start;
-        const Prepare prepared =
-            sources_->prepare(instance.source, *instance.sound, instance.loop, start);
-        if (prepared == Prepare::wait) {
-            return PendingStep::wait;
-        }
-        if (prepared == Prepare::failed) {
-            return PendingStep::ended;
+        const std::expected<SourceStart, Prepare> start =
+            sources_->prepare(instance.source, *instance.sound, instance.loop);
+        if (!start) {
+            return start.error() == Prepare::wait ? PendingStep::wait : PendingStep::ended;
         }
         if (!commands_->push(Command{
                 .type = CommandType::start,
                 .voice = instance.voice,
-                .source = start,
+                .source = *start,
                 .fade_frames = 0,
             })) {
             // A source that is ready stays ready until the next update.

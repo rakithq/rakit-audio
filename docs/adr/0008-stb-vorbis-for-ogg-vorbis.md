@@ -77,11 +77,15 @@ The options:
   and a null pointer read in `vorbis_deinit`, and a wild read in
   `vorbis_decode_packet_rest`. The pinned version (1.25) checks the size
   in `setup_malloc`. The vendor string code is not compiled
-  (`STB_VORBIS_NO_COMMENTS`), and Rakit Audio never calls
-  `stb_vorbis_close` (the work buffer goes back to its pool), so
-  `vorbis_deinit` does not run. The fuzz test runs `start_decoder` and the
-  packet decode on each input, so a fault of this kind shows as a sanitizer
-  error.
+  (`STB_VORBIS_NO_COMMENTS`). Rakit Audio never calls `stb_vorbis_close`
+  (the work buffer goes back to its pool), but a failed open still runs
+  `vorbis_deinit`; with a work buffer, its frees (`setup_free`) return at
+  once. The fuzz test runs `start_decoder`, a failed open and the packet
+  decode on each input, so a fault of this kind shows as a sanitizer error.
+- stb_vorbis cannot open a file whose comment header goes over more than
+  one Ogg page (about 64 KB, for example a large cover image): the load
+  warns that the file is not valid. libvorbis plays such files. The header
+  of rkau_event_file_load names the limit.
 
 ## Consequences
 

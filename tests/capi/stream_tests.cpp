@@ -1,6 +1,7 @@
 // Tests of streams through the C API: the host stream interface, late
 // reads and the stream pool.
 #include "capi/capi.hpp"
+#include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -11,23 +12,18 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+using rakit::test::max_difference;
 using rakit::test::MemoryStreams;
+using rakit::test::peak;
 using rakit::test::TestHost;
 
 namespace {
 
 constexpr float tolerance = 1e-5F;
-
-std::string fixture(std::string_view name) {
-    const std::optional<std::string> bytes =
-        rakit::test::read_file_bytes(std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name));
-    return bytes.value_or(std::string());
-}
 
 std::uint32_t underruns(rkau_context* context) {
     return rakit::audio::capi::from_handle(context)->stream_underruns();
@@ -37,25 +33,6 @@ std::vector<float> render(rkau_context* context, std::uint32_t frames) {
     std::vector<float> samples(std::size_t{frames} * 2, 99.0F);
     rkau_context_render(context, samples.data(), frames);
     return samples;
-}
-
-float peak(const std::vector<float>& samples) {
-    float largest = 0.0F;
-    for (const float sample : samples) {
-        largest = std::fmax(largest, std::fabs(sample));
-    }
-    return largest;
-}
-
-float max_difference(const std::vector<float>& actual, const std::vector<float>& wanted) {
-    if (actual.size() != wanted.size()) {
-        return INFINITY;
-    }
-    float largest = 0.0F;
-    for (std::size_t i = 0; i < actual.size(); ++i) {
-        largest = std::fmax(largest, std::fabs(actual[i] - wanted[i]));
-    }
-    return largest;
 }
 
 // A host with the events "stream" and "memory" of one sound file: one with
@@ -125,11 +102,13 @@ std::vector<float> play_and_render(StreamHost& stream_host, std::string_view eve
 
 TEST_CASE("a stream with small blocks plays the same samples as the compressed sound") {
     for (const std::uint32_t blocks : {RKAU_MIN_STREAM_BLOCKS_AHEAD, 4U}) {
-        StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+        StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"),
+                            "");
         streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
         streamed.desc.stream_blocks_ahead = blocks;
         REQUIRE(streamed.start());
-        StreamHost memory("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+        StreamHost memory("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"),
+                          "");
         REQUIRE(memory.start());
         // 2 seconds at 22,050 Hz play as 96,000 frames at 48,000 Hz.
         const std::vector<float> stream = play_and_render(streamed, "stream", 100000);
@@ -143,11 +122,13 @@ TEST_CASE("a stream with small blocks plays the same samples as the compressed s
 }
 
 TEST_CASE("a looped stream with small blocks plays the same samples as the compressed sound") {
-    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "loop = true");
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"),
+                        "loop = true");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
-    StreamHost memory("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "loop = true");
+    StreamHost memory("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"),
+                      "loop = true");
     REQUIRE(memory.start());
     const std::vector<float> stream = play_and_render(streamed, "stream", 250000);
     const std::vector<float> compressed = play_and_render(memory, "memory", 250000);
@@ -223,7 +204,7 @@ TEST_CASE("a looped wav stream with the smallest ring loops with no gap and no u
 }
 
 TEST_CASE("a stream starts only when its first blocks are read") {
-    StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
+    StreamHost streamed("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"), "");
     streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
     REQUIRE(streamed.start());
     REQUIRE(streamed.play("stream") != 0);
@@ -238,19 +219,17 @@ TEST_CASE("a stream starts only when its first blocks are read") {
     streamed.update();
     const std::vector<float> played = render(streamed.context, 12000);
     const rakit::test::WavAudio decoded =
-        rakit::test::read_wav(std::string(RAKIT_AUDIO_GOLDEN_DIR) +
-                              "/vorbis_loop_stereo_decoded.wav")
-            .value_or(rakit::test::WavAudio{});
+        rakit::test::golden_audio("vorbis_loop_stereo_decoded.wav");
     CHECK(max_difference(played, decoded.samples) <= tolerance);
 }
 
 TEST_CASE("a late stream block plays silence, counts an underrun, and the stream goes on") {
-    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
     REQUIRE(streamed.start());
-    StreamHost memory("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    StreamHost memory("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
     REQUIRE(memory.start());
     const std::vector<float> compressed = play_and_render(memory, "memory", 100000);
 
@@ -291,7 +270,7 @@ TEST_CASE("a late stream block plays silence, counts an underrun, and the stream
 TEST_CASE("context destroy refuses while a stream read is pending, and closes the streams") {
     TestHost host;
     host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");
-    host.streams.add("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"));
+    host.streams.add("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
     host.streams.set_mode(MemoryStreams::Mode::deferred);
     const rkau_context_desc desc = host.context_desc();
     rkau_context* context = nullptr;
@@ -357,7 +336,7 @@ TEST_CASE("stream read complete rejects a null request and a second completion")
 }
 
 TEST_CASE("a failed stream read stops the sound of the stream") {
-    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
@@ -375,7 +354,7 @@ TEST_CASE("a failed stream read stops the sound of the stream") {
 }
 
 TEST_CASE("a stream read with fewer bytes than asked stops the sound of the stream") {
-    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     REQUIRE(streamed.start());
@@ -392,7 +371,7 @@ TEST_CASE("a stream read with fewer bytes than asked stops the sound of the stre
 }
 
 TEST_CASE("a failed first stream read ends the instance, and the stream closes") {
-    StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
+    StreamHost streamed("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"), "");
     streamed.host.streams.fail_reads(true);
     REQUIRE(streamed.start());
     const rkau_instance instance = streamed.play("stream");
@@ -403,7 +382,7 @@ TEST_CASE("a failed first stream read ends the instance, and the stream closes")
 }
 
 TEST_CASE("a stream read that the host refuses is asked again at a later update") {
-    StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
+    StreamHost streamed("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"), "");
     streamed.host.streams.refuse_reads(true);
     REQUIRE(streamed.start());
     streamed.play("stream");
@@ -418,7 +397,7 @@ TEST_CASE("a stream read that the host refuses is asked again at a later update"
 }
 
 TEST_CASE("a stream play gives POOL_FULL when no stream is free, until the stream ends") {
-    StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
+    StreamHost streamed("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"), "");
     streamed.desc.max_streams = 1;
     REQUIRE(streamed.start());
     CHECK(streamed.play("stream") != 0);
@@ -434,7 +413,7 @@ TEST_CASE("a stream play gives POOL_FULL when no stream is free, until the strea
 }
 
 TEST_CASE("a stream stopped while its reads are pending closes when they are done") {
-    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
     REQUIRE(streamed.start());
@@ -462,7 +441,7 @@ TEST_CASE("a stream of a file that is not a sound plays nothing and closes") {
 }
 
 TEST_CASE("a vorbis stream that needs more decoder memory plays nothing and closes") {
-    StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
+    StreamHost streamed("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"), "");
     streamed.desc.decoder_memory_size = 64 * 1024;
     REQUIRE(streamed.start());
     // The load cannot read a stream, so only the compressed event gets a
@@ -521,7 +500,7 @@ namespace {
 // Makes the context of `streams` with its stream interface, loads an event
 // file with a stream event, and gives the id of the event, or 0.
 rkau_event_id start_reentrant(TestHost& host, ReentrantStreams& streams) {
-    streams.file = fixture("input_vorbis_loop_stereo.ogg");
+    streams.file = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
     host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");
     rkau_context_desc desc = host.context_desc();
     desc.streams = rkau_stream_interface{
@@ -583,8 +562,8 @@ TEST_CASE("a stream callback cannot destroy the context inside its destroy") {
     CHECK(host.allocator.live_allocations() == 0);
 }
 
-TEST_CASE("a stop with a fade ends a starved stream after the fade time") {
-    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+TEST_CASE("a stop with a fade ends a stream that waits for a late block after the fade time") {
+    StreamHost streamed("sweep.ogg", rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"), "");
     streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);

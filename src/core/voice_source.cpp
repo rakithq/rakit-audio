@@ -43,8 +43,8 @@ void VoiceSource::start(const SourceStart& start) noexcept {
 SourceState VoiceSource::resume() noexcept {
     if (!primed_) {
         const Read first = read(now_);
-        if (first == Read::starved) {
-            return SourceState::starved;
+        if (first == Read::late) {
+            return SourceState::late;
         }
         if (first == Read::end) {
             return SourceState::ended;
@@ -55,8 +55,8 @@ SourceState VoiceSource::resume() noexcept {
     for (;;) {
         if (next_needed_) {
             const Read second = read(next_);
-            if (second == Read::starved) {
-                return SourceState::starved;
+            if (second == Read::late) {
+                return SourceState::late;
             }
             next_valid_ = second == Read::frame;
             if (!next_valid_) {
@@ -139,7 +139,7 @@ VoiceSource::Bytes VoiceSource::stream_bytes(ByteView& out) noexcept {
         return Bytes::failed;
     }
     if (phase != block_state::done) {
-        return Bytes::starved;
+        return Bytes::late;
     }
     const std::uint64_t size = state & block_state::size_mask;
     if (size != block.requested) {
@@ -237,8 +237,8 @@ VoiceSource::Read VoiceSource::skip_to_pass_end() noexcept {
     while (!at_pass_end()) {
         ByteView view;
         const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::starved) {
-            return Read::starved;
+        if (bytes == Bytes::late) {
+            return Read::late;
         }
         if (bytes == Bytes::failed) {
             return Read::end;
@@ -259,8 +259,8 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
         }
         ByteView view;
         const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::starved) {
-            return Read::starved;
+        if (bytes == Bytes::late) {
+            return Read::late;
         }
         if (bytes == Bytes::failed) {
             return Read::end;
@@ -279,7 +279,7 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
         }
         if (view.size < format.block_align) {
             // The frame goes on in the next block, which is late.
-            return Read::starved;
+            return Read::late;
         }
         const std::size_t sample_size = format.bits / 8;
         const float left = codec::wav_sample(view.data, format);
@@ -302,8 +302,8 @@ VoiceSource::Read VoiceSource::read_stream_vorbis(Frame& out) noexcept {
         }
         ByteView view;
         const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::starved) {
-            return Read::starved;
+        if (bytes == Bytes::late) {
+            return Read::late;
         }
         if (bytes == Bytes::failed) {
             return Read::end;
@@ -319,7 +319,7 @@ VoiceSource::Read VoiceSource::read_stream_vorbis(Frame& out) noexcept {
                 consume(view.size);
                 continue;
             }
-            return Read::starved;
+            return Read::late;
         }
         consume(packet.bytes_used);
         set_window(packet);

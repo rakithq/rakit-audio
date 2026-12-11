@@ -47,6 +47,11 @@ struct alignas(vorbis_memory_alignment) VorbisMemoryUnit {
     std::array<std::byte, vorbis_memory_alignment> bytes;
 };
 
+// The memory units for work memory of at least `size` bytes.
+[[nodiscard]] constexpr std::size_t vorbis_memory_units(std::size_t size) noexcept {
+    return (size + sizeof(VorbisMemoryUnit) - 1) / sizeof(VorbisMemoryUnit);
+}
+
 // The smallest work memory that open() takes. A real file needs much more
 // (about 200 KiB for a file from libvorbis); open() reports a file that does
 // not fit.

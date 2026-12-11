@@ -181,52 +181,47 @@ std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) n
     return ticket;
 }
 
-Prepare SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loop,
-                            SourceStart& out) noexcept {
+std::expected<SourceStart, Prepare>
+SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept {
+    SourceStart start;
+    start.kind = sound.kind;
+    start.loop = loop;
     switch (sound.kind) {
     case SourceKind::decoded:
-        out = SourceStart{};
-        out.kind = SourceKind::decoded;
-        out.decoded = sound.decoded;
-        out.loop = loop;
-        return Prepare::ready;
+        start.decoded = sound.decoded;
+        return start;
     case SourceKind::vorbis: {
         // The load checked the file with a decoder of the same size.
         const std::expected<codec::VorbisDecoder, codec::VorbisFailure> decoder =
             codec::VorbisDecoder::open(decoder_memory(ticket.decoder), sound.file);
         if (!decoder) {
-            return Prepare::failed;
+            return std::unexpected(Prepare::failed);
         }
-        out = SourceStart{};
-        out.kind = SourceKind::vorbis;
-        out.decoder = *decoder;
-        out.file = sound.file;
-        out.loop = loop;
-        return Prepare::ready;
+        start.decoder = *decoder;
+        start.file = sound.file;
+        return start;
     }
     case SourceKind::stream: {
-        const Prepare prepared = prepare_stream(ticket, sound, loop);
-        if (prepared == Prepare::ready) {
-            out = SourceStart{};
-            out.kind = SourceKind::stream;
-            out.stream = &memory_.streams[ticket.stream];
-            out.loop = loop;
+        if (const std::expected<void, Prepare> prepared = prepare_stream(ticket, sound, loop);
+            !prepared) {
+            return std::unexpected(prepared.error());
         }
-        return prepared;
+        start.stream = &memory_.streams[ticket.stream];
+        return start;
     }
     }
-    return Prepare::failed;
+    return std::unexpected(Prepare::failed);
 }
 
-Prepare SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound,
-                                   bool loop) noexcept {
+std::expected<void, Prepare>
+SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept {
     StreamReader& reader = memory_.readers[ticket.stream];
     if (reader.phase == StreamReader::Phase::reserved) {
         void* handle = nullptr;
         std::uint64_t size = 0;
         if (host_.open(host_.user_data, sound.path.data(), sound.path.size(), &handle, &size) !=
             RKAU_OK) {
-            return Prepare::failed;
+            return std::unexpected(Prepare::failed);
         }
         reader.phase = StreamReader::Phase::opening;
         reader.host_stream = handle;
@@ -237,14 +232,13 @@ Prepare SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& 
     }
     if (reader.phase == StreamReader::Phase::playing) {
         // Ready at an earlier update, when the command queue was full.
-        return Prepare::ready;
+        return {};
     }
     if (reader.phase != StreamReader::Phase::opening) {
-        return Prepare::failed;
+        return std::unexpected(Prepare::failed);
     }
     if (!reader.header_read) {
-        const Prepare header = read_header(ticket);
-        if (header != Prepare::ready) {
+        if (const std::expected<void, Prepare> header = read_header(ticket); !header) {
             return header;
         }
         // The loop range is known now, so a short file can read its next
@@ -255,11 +249,11 @@ Prepare SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& 
     // The voice starts with all first blocks done, so that it does not wait
     // at its start.
     if (has_request(slot)) {
-        return Prepare::wait;
+        return std::unexpected(Prepare::wait);
     }
     for (const StreamBlock& block : slot.blocks) {
         if (phase_of(block) == block_state::failed) {
-            return Prepare::failed;
+            return std::unexpected(Prepare::failed);
         }
     }
     // Blocks with only header bytes are free for the next reads.
@@ -268,15 +262,15 @@ Prepare SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& 
     }
     reader.phase = StreamReader::Phase::playing;
     send_reads(host_, memory_.streams[ticket.stream], reader);
-    return Prepare::ready;
+    return {};
 }
 
-Prepare SourcePool::read_header(const SourceTicket& ticket) noexcept {
+std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket) noexcept {
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
     const std::expected<std::size_t, Prepare> prefix = done_prefix(slot);
     if (!prefix) {
-        return prefix.error();
+        return std::unexpected(prefix.error());
     }
     const std::string_view bytes(reinterpret_cast<const char*>(slot.ring.data()), *prefix);
     // More bytes can come when the file and the ring have room for them.
@@ -284,21 +278,22 @@ Prepare SourcePool::read_header(const SourceTicket& ticket) noexcept {
         *prefix < reader.file_size && *prefix < std::size_t{slot.block_size} * slot.blocks.size();
     constexpr std::size_t magic_size = 4;
     if (bytes.size() < magic_size) {
-        return can_grow ? Prepare::wait : Prepare::failed;
+        return std::unexpected(can_grow ? Prepare::wait : Prepare::failed);
     }
     const std::expected<std::uint64_t, Prepare> header =
         codec::is_ogg(bytes)
             ? read_vorbis_header(bytes, decoder_memory(ticket.decoder), slot, reader)
             : read_wav_header(bytes, slot, reader);
     if (!header) {
-        return header.error() == Prepare::wait && !can_grow ? Prepare::failed : header.error();
+        return std::unexpected(header.error() == Prepare::wait && !can_grow ? Prepare::failed
+                                                                            : header.error());
     }
     // The voice starts at the end of the last header byte, so that a header
     // that fills its last block starts at the end of that block.
     slot.start_block = static_cast<std::uint32_t>((*header - 1) / slot.block_size);
     slot.start_offset = static_cast<std::uint32_t>(((*header - 1) % slot.block_size) + 1);
     reader.header_read = true;
-    return Prepare::ready;
+    return {};
 }
 
 void SourcePool::release(const SourceTicket& ticket) noexcept {

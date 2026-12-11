@@ -33,7 +33,9 @@ struct ContextSettings {
     rkau_stream_interface streams{};
     std::uint32_t max_streams = 0;
     std::uint32_t stream_block_size = 0;
-    std::uint32_t stream_blocks_ahead = 0;
+    // The blocks of each stream ring: the blocks ahead plus the one that
+    // plays.
+    std::uint32_t stream_ring_blocks = 0;
     std::uint32_t max_decoders = 0;
     std::uint32_t decoder_memory_size = 0;
 };

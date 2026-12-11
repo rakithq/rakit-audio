@@ -5,10 +5,13 @@
 
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
+#include "core/error.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 
 namespace rakit::audio {
@@ -47,16 +50,18 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
 // Completes the request of a block (rkau_stream_read_complete). Any thread
 // can call it. It only sets the state, with one atomic operation. Gives
-// false when the block has no request that waits.
-[[nodiscard]] inline bool complete_stream_read(std::atomic<std::uint64_t>& state, bool succeeded,
-                                               std::size_t size) noexcept {
+// Error::invalid_argument when the block has no request that waits.
+[[nodiscard]] inline std::expected<void, Error>
+complete_stream_read(std::atomic<std::uint64_t>& state, bool succeeded, std::size_t size) noexcept {
     std::uint64_t expected = block_state::requested;
     const std::uint64_t result =
-        succeeded
-            ? block_state::done | (size > block_state::size_mask ? block_state::size_mask : size)
-            : block_state::failed;
-    return state.compare_exchange_strong(expected, result, std::memory_order_acq_rel,
-                                         std::memory_order_relaxed);
+        succeeded ? block_state::done | std::min<std::uint64_t>(size, block_state::size_mask)
+                  : block_state::failed;
+    if (!state.compare_exchange_strong(expected, result, std::memory_order_acq_rel,
+                                       std::memory_order_relaxed)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return {};
 }
 
 enum class StreamFormat : std::uint8_t {

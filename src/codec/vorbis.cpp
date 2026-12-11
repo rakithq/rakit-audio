@@ -6,10 +6,10 @@
 #include "rakit_audio.h"
 
 #include <algorithm>
-#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 
@@ -41,10 +41,11 @@ std::unexpected<VorbisFailure> invalid(std::string_view message) noexcept {
     return std::unexpected(VorbisFailure{.error = Error::invalid_file, .message = message});
 }
 
-// At most INT_MAX bytes, the size type of stb_vorbis. A packet is much
+// At most the largest int, the size type of stb_vorbis. A packet is much
 // smaller, so a decode never needs more.
 int clamp_size(std::size_t size) noexcept {
-    return static_cast<int>(std::min<std::size_t>(size, INT_MAX));
+    constexpr auto largest = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    return static_cast<int>(std::min(size, largest));
 }
 
 const unsigned char* unsigned_bytes(std::string_view bytes) noexcept {

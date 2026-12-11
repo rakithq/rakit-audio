@@ -19,9 +19,8 @@ struct SourceTicket {
     std::uint32_t stream = none;
 };
 
+// Why a source is not ready to start.
 enum class Prepare : std::uint8_t {
-    // The voice can start.
-    ready,
     // A stream waits for its first blocks.
     wait,
     // The sound cannot play.
@@ -68,10 +67,10 @@ class SourcePool {
     // when no decoder or no stream is free.
     [[nodiscard]] std::expected<SourceTicket, Error> reserve(const SoundData& sound) noexcept;
     // Makes the source of a play ready to start: opens its decoder or its
-    // stream. A stream is ready when its header is read and its first
-    // blocks are done.
-    [[nodiscard]] Prepare prepare(const SourceTicket& ticket, const SoundData& sound, bool loop,
-                                  SourceStart& out) noexcept;
+    // stream, and gives the start of its voice. A stream is ready when its
+    // header is read and its first blocks are done.
+    [[nodiscard]] std::expected<SourceStart, Prepare>
+    prepare(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
     // Gives back the slots of a play that ended. A stream closes when its
     // last read is done.
     void release(const SourceTicket& ticket) noexcept;
@@ -85,9 +84,9 @@ class SourcePool {
 
   private:
     [[nodiscard]] std::span<std::byte> decoder_memory(std::uint32_t decoder) const noexcept;
-    [[nodiscard]] Prepare prepare_stream(const SourceTicket& ticket, const SoundData& sound,
-                                         bool loop) noexcept;
-    [[nodiscard]] Prepare read_header(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare>
+    prepare_stream(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> read_header(const SourceTicket& ticket) noexcept;
     void close(std::uint32_t stream) noexcept;
 
     SourceMemory memory_;

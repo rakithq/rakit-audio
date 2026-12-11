@@ -29,7 +29,8 @@ game thread, the audio device and its callback thread.
    - **Any thread:** only `rkau_stream_read_complete`, which the host calls
      when an asynchronous stream read is done. It only sets one atomic value:
      the state of the block of the read, with one compare and swap, so that
-     a second completion of the same read gives an error.
+     a second completion of the same read gives an error until the block
+     gets a new read. The host completes each read once.
 2. The game thread and the audio thread share only fixed-size, lock-free
    state: a command queue from the game thread to the audio thread (one
    producer, one consumer), a marker notification queue from the audio
