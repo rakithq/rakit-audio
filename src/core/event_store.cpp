@@ -5,8 +5,10 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/host_file.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
+#include "data/toml_file.hpp"
 #include "rakit_audio.h"
 
 #include <cstddef>
@@ -19,47 +21,6 @@
 
 namespace rakit::audio {
 namespace {
-
-// The bytes of a file from the host file interface, released at the end of
-// the scope.
-class HostFile {
-  public:
-    explicit HostFile(const rkau_file_interface& files) noexcept : files_(&files) {}
-    ~HostFile() {
-        // A successful load can give null data for an empty file, and it
-        // still needs its release.
-        if (loaded_) {
-            files_->release(files_->user_data, data_, size_);
-        }
-    }
-    HostFile(const HostFile&) = delete;
-    HostFile& operator=(const HostFile&) = delete;
-    HostFile(HostFile&&) = delete;
-    HostFile& operator=(HostFile&&) = delete;
-
-    // Gives Error::file_read when the host cannot give the file.
-    std::expected<void, Error> load(std::string_view path) noexcept {
-        const void* data = nullptr;
-        std::size_t size = 0;
-        if (files_->load(files_->user_data, path.data(), path.size(), &data, &size) != RKAU_OK) {
-            return std::unexpected(Error::file_read);
-        }
-        data_ = data;
-        size_ = size;
-        loaded_ = true;
-        return {};
-    }
-
-    [[nodiscard]] std::string_view bytes() const noexcept {
-        return {static_cast<const char*>(data_), size_};
-    }
-
-  private:
-    const rkau_file_interface* files_;
-    const void* data_ = nullptr;
-    std::size_t size_ = 0;
-    bool loaded_ = false;
-};
 
 // The length of the folder part of `path`, with its last separator: the
 // part that the sound paths of an event file are relative to.
@@ -84,6 +45,7 @@ EventStore::~EventStore() {
     }
     for (Event& event : events_.span()) {
         release_text(event.name);
+        release_text(event.bus_name);
     }
     for (OwnedText& file : files_.span()) {
         release_text(file);
@@ -101,23 +63,10 @@ std::expected<void, Error> EventStore::load(std::string_view path, const rkau_fi
             return std::unexpected(Error::invalid_argument);
         }
     }
-    std::expected<data::TomlDocument, data::TomlFailure> document =
-        std::unexpected(data::TomlFailure{});
-    {
-        HostFile file(files);
-        if (!file.load(path)) {
-            sink.report(Severity::error, SourcePosition{.line = 0, .column = 0},
-                        "the host cannot give the file");
-            return std::unexpected(Error::file_read);
-        }
-        document = data::TomlDocument::parse(file.bytes(), allocator_, RKAU_MEMORY_TAG_TEMPORARY);
-    }
+    const std::expected<data::TomlDocument, Error> document =
+        data::load_toml_file(path, files, allocator_, sink);
     if (!document) {
-        if (document.error().error == Error::invalid_file) {
-            sink.report(Severity::error, document.error().position,
-                        document.error().message.view());
-        }
-        return std::unexpected(document.error().error);
+        return std::unexpected(document.error());
     }
     data::EventFileDefinition definitions(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
     if (const std::expected<void, Error> read =
@@ -186,19 +135,12 @@ std::expected<void, Error> EventStore::add_events(std::string_view path,
     const std::size_t sounds_before = sounds_.size();
     for (std::size_t index = 0; result && index < events.size(); ++index) {
         const data::EventDefinition& definition = events[index];
-        std::expected<OwnedText, Error> name = copy_text(definition.name);
-        if (!name) {
-            result = std::unexpected(name.error());
+        std::expected<Event, Error> made = make_event(definition);
+        if (!made) {
+            result = std::unexpected(made.error());
             break;
         }
-        Event event{
-            .name = *name,
-            .settings = definition.settings,
-            .first_variant = static_cast<std::uint32_t>(variants_.size()),
-            .variant_count = 0,
-            .last_variant = Event::no_variant,
-            .next_variant = 0,
-        };
+        Event event = *made;
         // A variant whose sound file cannot be used is left out, with a
         // warning, so that the event never plays silence for it.
         for (std::uint32_t variant = 0; result && variant < definition.variant_count; ++variant) {
@@ -212,7 +154,8 @@ std::expected<void, Error> EventStore::add_events(std::string_view path,
             }
         }
         if (!result) {
-            release_text(*name);
+            release_text(event.name);
+            release_text(event.bus_name);
             break;
         }
         added.push_back_within_capacity(event);
@@ -233,11 +176,37 @@ std::expected<void, Error> EventStore::add_events(std::string_view path,
     return {};
 }
 
+std::expected<Event, Error>
+EventStore::make_event(const data::EventDefinition& definition) const noexcept {
+    std::expected<OwnedText, Error> name = copy_text(definition.name);
+    if (!name) {
+        return std::unexpected(name.error());
+    }
+    std::expected<OwnedText, Error> bus_name = copy_text(definition.bus);
+    if (!bus_name) {
+        release_text(*name);
+        return std::unexpected(bus_name.error());
+    }
+    return Event{
+        .name = *name,
+        .settings = definition.settings,
+        .first_variant = static_cast<std::uint32_t>(variants_.size()),
+        .variant_count = 0,
+        .last_variant = Event::no_variant,
+        .next_variant = 0,
+        .bus_name = *bus_name,
+        .bus_position = definition.bus_position,
+        .file = static_cast<std::uint32_t>(files_.size()),
+        .bus = 0,
+    };
+}
+
 void EventStore::undo_load(std::span<Event> added, std::size_t variants_before,
                            std::size_t sounds_before) noexcept {
     // Out of memory: remove all that this load added.
     for (Event& event : added) {
         release_text(event.name);
+        release_text(event.bus_name);
     }
     variants_.truncate(variants_before);
     for (std::size_t index = sounds_before; index < sounds_.size(); ++index) {

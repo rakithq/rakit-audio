@@ -6,10 +6,12 @@
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/mix.hpp"
 #include "core/mixer.hpp"
 #include "core/random.hpp"
 #include "rakit_audio.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -56,7 +58,8 @@ class Context {
     Context(Context&&) = delete;
     Context& operator=(Context&&) = delete;
 
-    // True during load_event_file(), so also in its diagnostics callback.
+    // True during load_event_file() and load_mix(), so also in their
+    // diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
     // True during update(), so also in its notification callback.
     [[nodiscard]] bool is_updating() const noexcept { return updating_; }
@@ -68,6 +71,16 @@ class Context {
         return events_.find(name);
     }
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
+    // Game thread: loads the mix file, and finds the bus of each event.
+    [[nodiscard]] std::expected<void, Error> load_mix(std::string_view path) noexcept;
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_bus(std::string_view name) const noexcept {
+        return mix_.find(name);
+    }
+    [[nodiscard]] std::expected<void, Error> set_bus_paused(std::uint32_t bus,
+                                                            bool paused) noexcept {
+        return mix_.set_paused(bus, paused);
+    }
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
     [[nodiscard]] std::expected<InstanceState, Error>
@@ -86,6 +99,10 @@ class Context {
 
   private:
     static void report(void* user_data, const Diagnostic& diagnostic) noexcept;
+    // Sets the bus of each event from `first_event` on from its bus name.
+    // With a mix, an event whose bus is not in it plays on the master bus,
+    // with a warning.
+    void find_event_buses(std::size_t first_event) noexcept;
     // `seconds` (0 or more) as frames of the output, rounded, at most the
     // largest count.
     [[nodiscard]] std::uint32_t seconds_to_frames(double seconds) const noexcept;
@@ -94,6 +111,7 @@ class Context {
     ContextSettings settings_;
     ContextPools pools_;
     CommandQueue commands_;
+    Mix mix_;
     Mixer mixer_;
     InstancePool instances_;
     EventStore events_;

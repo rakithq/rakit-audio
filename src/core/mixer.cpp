@@ -1,9 +1,11 @@
 #include "core/mixer.hpp"
 
 #include "codec/wav.hpp"
+#include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/resampler.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -15,14 +17,40 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
     while (commands_->pop(command)) {
         apply(command);
     }
+    graph_->begin_block(block, frame_count);
     for (VoiceSlot& slot : voices_) {
         if (slot.voice.active) {
-            mix(slot, block, frame_count);
+            if (slot.voice.waits) {
+                if (graph_->is_paused(slot.voice.bus)) {
+                    continue;
+                }
+                slot.voice.waits = false;
+            }
+            const VoiceTarget target = graph_->target(slot.voice.bus);
+            // A voice on a paused bus keeps its position. A voice that fades
+            // out for a stop ends when the pause ramp of its bus ends: the
+            // rest of its fade would only wait for the resume.
+            if (target.buffer != nullptr) {
+                mix(slot, target);
+            }
+            if (slot.voice.active && slot.voice.stopping && graph_->is_stopped(slot.voice.bus)) {
+                finish(slot);
+            }
         }
     }
+    graph_->end_block(block, frame_count);
 }
 
 void Mixer::apply(const Command& command) noexcept {
+    if (command.type == CommandType::set_bus_graph) {
+        command.graph->take_master_state(*graph_);
+        graph_ = command.graph;
+        return;
+    }
+    if (command.type == CommandType::set_bus_paused) {
+        graph_->set_paused(command.bus, command.paused);
+        return;
+    }
     VoiceSlot& slot = voices_[command.voice];
     Voice& voice = slot.voice;
     if (command.type == CommandType::start) {
@@ -39,8 +67,10 @@ void Mixer::apply(const Command& command) noexcept {
             .ramp_frames = start.fade_in_frames,
             .ramp_left = start.fade_in_frames,
             .stopping = false,
+            .waits = graph_->is_paused(start.bus),
             .loop = start.loop,
             .start_number = command.start_number,
+            .bus = start.bus,
             .active = true,
         };
         return;
@@ -48,7 +78,9 @@ void Mixer::apply(const Command& command) noexcept {
     if (!voice.active) {
         return;
     }
-    if (command.fade_frames == 0) {
+    // A voice on a paused bus makes no sound, so a fade out would only keep
+    // it until the resume.
+    if (command.fade_frames == 0 || voice.waits || graph_->is_stopped(voice.bus)) {
         finish(slot);
         return;
     }
@@ -59,18 +91,26 @@ void Mixer::apply(const Command& command) noexcept {
     voice.stopping = true;
 }
 
-void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept {
-    // One loop for each channel count, so that the compiler knows the
-    // layout of the frames.
+void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) const noexcept {
+    // A loop for each channel count and for a pause ramp or none, so that
+    // the compiler knows the layout of the frames, and the loop of a bus
+    // that plays does no ramp work.
+    const bool ramp = target.pause_step != 0.0F;
     if (slot.voice.sound->channel_count() == 2) {
-        mix_channels<2>(slot, block, frame_count);
+        if (ramp) {
+            mix_channels<2, true>(slot, target);
+        } else {
+            mix_channels<2, false>(slot, target);
+        }
+    } else if (ramp) {
+        mix_channels<1, true>(slot, target);
     } else {
-        mix_channels<1>(slot, block, frame_count);
+        mix_channels<1, false>(slot, target);
     }
 }
 
-template <std::uint32_t Channels>
-void Mixer::mix_channels(VoiceSlot& slot, float* block, std::uint32_t frame_count) const noexcept {
+template <std::uint32_t Channels, bool PauseRamp>
+void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
     Voice& voice = slot.voice;
     const codec::DecodedSound& sound = *voice.sound;
     const SoundFrames frames{
@@ -83,6 +123,10 @@ void Mixer::mix_channels(VoiceSlot& slot, float* block, std::uint32_t frame_coun
         finish(slot);
         return;
     }
+    // Locals, so that the writes to the buffer cannot change them.
+    float* const buffer = target.buffer;
+    const std::uint32_t frame_count = target.frames;
+    const std::size_t channel_count = channel_count_;
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
@@ -92,10 +136,15 @@ void Mixer::mix_channels(VoiceSlot& slot, float* block, std::uint32_t frame_coun
                                            static_cast<float>(voice.ramp_frames));
         }
         const StereoFrame value = resample_channels<Channels>(frames, voice.position, voice.loop);
-        const float gain = voice.gain * voice.fade;
+        const float pause =
+            PauseRamp
+                ? std::min(target.pause_start + (target.pause_step * static_cast<float>(frame)),
+                           1.0F)
+                : 1.0F;
+        const float gain = voice.gain * voice.fade * pause;
         // Mono and stereo sounds go to front left and front right, the first
         // two channels of each output layout.
-        float* out = block + (std::size_t{frame} * channel_count_);
+        float* out = buffer + (std::size_t{frame} * channel_count);
         out[0] += value.left * gain;
         out[1] += value.right * gain;
         voice.position += voice.step;

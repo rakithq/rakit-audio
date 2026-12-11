@@ -21,6 +21,7 @@ TEXT.
 | `get_version` | 10,000,000 calls of `rkau_get_version` | none |
 | `render_64_voices` | 20 render blocks of 512 stereo frames at 48 kHz, with 64 voices of a 16-bit mono WAV file at 48 kHz | no allocation |
 | `render_64_voices_pitched` | the same with a 44.1 kHz file and a random pitch from -3 to +3 semitones, so that each frame goes through the resampler | no allocation |
+| `render_64_voices_buses` | the voices of `render_64_voices` on four buses of a mix file (two below a parent bus with a high-pass filter, low-pass filters and volumes) and the limiter of the master bus | no allocation |
 
 The milestone target (128 voices of Vorbis files with 3D panning and a
 filter, in less than 0.5 ms for each block of 512 frames) needs the later
@@ -63,6 +64,13 @@ directly) takes the same time as with the linear resampler before
 (2.2 ms for 20 blocks on the reference machine), and
 `render_64_voices_pitched` takes 4.5 ms for 20 blocks (0.22 ms for each
 block of 512 frames with 64 voices).
+
+## Buses
+
+`render_64_voices_buses` takes 3.2 ms for 20 blocks on the reference
+machine (0.16 ms for each block of 512 frames), against 2.3 ms for
+`render_64_voices`: the five buses, their filters and the limiter add
+about 0.045 ms to each block.
 
 ## Compare with the base in CI
 

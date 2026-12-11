@@ -164,7 +164,7 @@ std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) co
     return InstanceState::ended;
 }
 
-void InstancePool::update(double time) noexcept {
+void InstancePool::update(double time, bool send) noexcept {
     time_ = time;
     // Instances whose voice finished end now, also when a stop waits. A
     // command that is still in the queue for the voice comes before each
@@ -177,7 +177,7 @@ void InstancePool::update(double time) noexcept {
             end_instance(static_cast<std::uint32_t>(index));
         }
     }
-    while (first_pending_ != no_index) {
+    while (send && first_pending_ != no_index) {
         const std::uint32_t index = first_pending_;
         if (!send_commands(index)) {
             break;

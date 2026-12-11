@@ -140,9 +140,10 @@ class InstancePool {
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
 
     // Moves the game time to `time` seconds. Ends the instances whose voices
-    // finished, then sends the waiting starts and stops in call order. When
-    // the queue is full, the rest waits for the next update.
-    void update(double time) noexcept;
+    // finished, then, when `send` is true, sends the waiting starts and stops
+    // in call order. When the queue is full, the rest waits for the next
+    // update.
+    void update(double time, bool send) noexcept;
 
     // Calls `notify(handle, event)` for each instance that ended since the
     // last call, and frees its slot first. `notify` can play and stop.

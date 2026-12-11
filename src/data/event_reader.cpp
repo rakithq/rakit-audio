@@ -4,6 +4,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "data/reader_support.hpp"
 #include "data/toml.hpp"
 
 #include <array>
@@ -16,32 +17,6 @@
 
 namespace rakit::audio::data {
 namespace {
-
-// The bus that all events use until the mix file exists.
-constexpr std::string_view master_bus = "master";
-
-// Reports to a sink and remembers whether an error came.
-class Reporter {
-  public:
-    explicit Reporter(const DiagnosticSink& sink) noexcept : sink_(&sink) {}
-
-    void warning(SourcePosition where, const MessageBuilder& message) const noexcept {
-        sink_->report(Severity::warning, where, message.view());
-    }
-    void error(SourcePosition where, const MessageBuilder& message) noexcept {
-        sink_->report(Severity::error, where, message.view());
-        failed_ = true;
-    }
-    void unknown_key(const TomlValue& value) const noexcept {
-        warning(value.key_position,
-                MessageBuilder().append("unknown key '").append(value.key).append("'"));
-    }
-    [[nodiscard]] bool failed() const noexcept { return failed_; }
-
-  private:
-    const DiagnosticSink* sink_;
-    bool failed_ = false;
-};
 
 // Reads `sounds`, a list of paths, and adds each path to `variants` as a
 // variant of `event`. An empty path is only a warning, and so is a list with
@@ -84,29 +59,23 @@ std::expected<void, Error> read_sounds(const TomlValue& sounds, EventDefinition&
     return {};
 }
 
-void read_bus(const TomlValue& bus, Reporter& reporter) noexcept {
+// Reads the bus name of an event. The context finds the bus when it knows
+// the mix.
+void read_bus(const TomlValue& bus, EventDefinition& event, Reporter& reporter) noexcept {
     if (bus.type != TomlType::string) {
         reporter.error(bus.position, MessageBuilder().append("'bus' must be a string"));
-    } else if (bus.string != master_bus) {
-        reporter.warning(bus.position, MessageBuilder()
-                                           .append("unknown bus '")
-                                           .append(bus.string)
-                                           .append("'; the event plays on the master bus"));
+        return;
     }
-}
-
-// The value of a TOML integer or float as a double, or no value for another
-// type.
-bool number_value(const TomlValue& value, double& out) noexcept {
-    if (value.type == TomlType::integer) {
-        out = static_cast<double>(value.integer);
-        return true;
+    if (bus.string.empty()) {
+        // An empty name is in no mix: the event plays on the master bus, as
+        // with each name that is not in the mix.
+        reporter.warning(bus.position,
+                         MessageBuilder().append("the bus name is empty; the event plays on the "
+                                                 "master bus"));
+        return;
     }
-    if (value.type == TomlType::floating) {
-        out = value.floating;
-        return true;
-    }
-    return false;
+    event.bus = bus.string;
+    event.bus_position = bus.position;
 }
 
 // Reads a number or a list [min, max] of two numbers from `lowest` to
@@ -285,7 +254,7 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
                 return read;
             }
         } else if (key->key == "bus") {
-            read_bus(*key, reporter);
+            read_bus(*key, event, reporter);
         } else if (!read_setting(*key, event.settings, reporter)) {
             reporter.unknown_key(*key);
         }
