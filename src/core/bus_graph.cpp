@@ -26,7 +26,8 @@ void BusGraph::set_paused(std::uint32_t bus, bool paused) noexcept {
 
 bool BusGraph::is_paused(std::uint32_t bus) const noexcept {
     // The parents of a bus have lower indexes, so the walk ends.
-    for (std::uint32_t index = bus; index != BusState::no_parent; index = buses_[index].parent) {
+    for (std::uint32_t index = bus < buses_.size() ? bus : 0; index != BusState::no_parent;
+         index = buses_[index].parent) {
         if (buses_[index].paused) {
             return true;
         }

@@ -120,9 +120,10 @@ class MixContext {
     // Renders `frames` frames and gives the left channel.
     [[nodiscard]] std::vector<float> render_left(std::size_t frames) const {
         const std::vector<float> all = render(frames);
-        std::vector<float> left(frames);
-        for (std::size_t frame = 0; frame < frames; ++frame) {
-            left[frame] = all[frame * channel_count];
+        std::vector<float> left;
+        left.reserve(frames);
+        for (std::size_t sample = 0; sample < all.size(); sample += channel_count) {
+            left.push_back(all[sample]);
         }
         return left;
     }
@@ -633,6 +634,72 @@ TEST_CASE("mix new play on a paused bus starts paused and plays from its start a
     CHECK(std::abs(resumed[499] - ramp_at(499)) < 1e-7F);
 }
 
+namespace {
+
+// What a play on the "game" bus does when the pause of the bus comes
+// `frames_between` frames before it (0: in the same update).
+struct PlayDuringPause {
+    bool started = false;
+    bool silent_while_paused = false;
+    float first_frame_after_ramp_in = 0.0F;
+};
+
+PlayDuringPause play_during_pause(std::size_t frames_between) {
+    PlayDuringPause result;
+    MixContext context;
+    if (context.load_mix(game_and_menu_mix) != RKAU_OK ||
+        context.load_events(game_and_menu_events) != RKAU_OK ||
+        rkau_bus_set_paused(context.get(), context.bus("game"), 1) != RKAU_OK) {
+        return result;
+    }
+    if (frames_between > 0) {
+        context.update();
+        context.skip(frames_between - 1);
+    }
+    result.started = context.play("step") != 0;
+    context.update();
+    const std::vector<float> paused = context.render_left(1000);
+    result.silent_while_paused =
+        std::ranges::all_of(paused, [](float sample) { return sample == 0.0F; });
+    rkau_bus_set_paused(context.get(), context.bus("game"), 0);
+    context.update();
+    context.skip(ramp_frames);
+    result.first_frame_after_ramp_in = context.render_left(1)[0];
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("mix new play during the pause ramp of its bus starts paused, from its first frame") {
+    // The pause and the play in one update, in two updates with no render
+    // between them, and with a part of the ramp rendered between them.
+    for (const std::size_t frames_between : {std::size_t{0}, std::size_t{1}, std::size_t{100}}) {
+        const PlayDuringPause result = play_during_pause(frames_between);
+        CHECK(result.started);
+        CHECK(result.silent_while_paused);
+        // The voice played frames 0 to 239 in the ramp in.
+        CHECK(std::abs(result.first_frame_after_ramp_in - ramp_at(ramp_frames)) < 1e-7F);
+    }
+}
+
+TEST_CASE("mix stop of an instance that waits for the resume of its bus ends it at once") {
+    MixContext context;
+    REQUIRE(context.load_mix(game_and_menu_mix) == RKAU_OK);
+    REQUIRE(context.load_events(game_and_menu_events) == RKAU_OK);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("game"), 1) == RKAU_OK);
+    const rkau_instance step = context.play("step");
+    REQUIRE(step != 0);
+    context.update();
+    context.skip(10);
+    REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
+    context.update();
+    context.skip(1);
+    context.update();
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}
+
 TEST_CASE("mix bus pause keeps the filters running, so their sound dies away") {
     MixContext context;
     REQUIRE(context.load_mix("[bus.deep]\nlow_pass_hz = 20\n") == RKAU_OK);
@@ -732,7 +799,7 @@ struct ReentrantHost {
         self.results.push_back(rkau_context_destroy(self.context));
         rkau_bus_id bus = 0;
         self.results.push_back(rkau_bus_find(self.context, "master", 6, &bus));
-        self.results.push_back(rkau_bus_set_paused(self.context, bus, 1));
+        self.results.push_back(rkau_bus_set_paused(self.context, bus, 0));
     }
 
     static void notify(void* user_data, const rkau_notification* /*notification*/) {

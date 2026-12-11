@@ -27,6 +27,9 @@ struct Voice {
     std::uint32_t ramp_left = 0;
     // The voice stops at the end of its ramp.
     bool stopping = false;
+    // The voice started while its bus was paused: it waits at its first
+    // frame for the resume, also while the bus ramps out.
+    bool waits = false;
     bool loop = false;
     std::uint32_t start_number = 0;
     // The index of the bus of the voice in the bus graph.

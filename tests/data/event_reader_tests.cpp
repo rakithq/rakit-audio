@@ -209,6 +209,12 @@ TEST_CASE("event reader gives the bus name of each event with its place, and no 
     CHECK(result.diagnostics.empty());
 }
 
+TEST_CASE("event reader gives an error with a place for an empty bus name") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.wav']\nbus = ''\n");
+    CHECK(result.status == "invalid");
+    CHECK(result.diagnostics == "error 3:7 a bus name cannot be empty\n");
+}
+
 TEST_CASE("event reader gives an error for values of the wrong type and reports all of them") {
     const ReadResult result = read("events = 3\n");
     CHECK(result.status == "invalid");

@@ -70,9 +70,10 @@ the same position.
    from that position. So each frame of the sound plays once, with a volume
    above 0: no frame is lost or played twice. A pause or resume in the
    middle of a ramp turns the ramp around from its volume. A start on a
-   stopped bus waits with the voice at its first frame. The bus filters keep
-   running, so their tails die away. A stop of a voice on a stopped bus ends
-   the voice at once.
+   paused bus, also during its ramp out, waits with the voice at its first
+   frame until the resume. The bus filters keep
+   running, so their tails die away. A stop of a voice that does not play
+   because of a pause ends the voice at once.
 6. A change of the volume of a bus ramps in a straight line over R frames.
    Volumes change only when the graph changes now: the master bus of the
    new graph takes the volume and the pause of the master bus before, and
@@ -91,8 +92,9 @@ the same position.
 - `tests/golden/make_goldens.py` has its own copy of the limiter, written
   from point 4, and the filter tests compare with the analog Butterworth
   formula after the bilinear transform, not with the library code.
-- A limiter adds 1.5 ms of latency to the output. A mix that loads while
-  the output plays with a limiter gives 1.5 ms of silence once, so a host
+- A limiter adds 1.5 ms of latency to the output. The filters and the
+  limiter of the master bus start with no state: a mix that loads while the
+  output plays can click once (a limiter gives 1.5 ms of silence), so a host
   loads the mix before it plays.
 - The work memory of the buses is 256 frames × channels × 4 bytes for each
   bus other than master: 2 MiB at most, with 256 buses and 7.1 output.

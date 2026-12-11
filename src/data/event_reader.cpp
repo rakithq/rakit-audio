@@ -66,6 +66,10 @@ void read_bus(const TomlValue& bus, EventDefinition& event, Reporter& reporter) 
         reporter.error(bus.position, MessageBuilder().append("'bus' must be a string"));
         return;
     }
+    if (bus.string.empty()) {
+        reporter.error(bus.position, MessageBuilder().append("a bus name cannot be empty"));
+        return;
+    }
     event.bus = bus.string;
     event.bus_position = bus.position;
 }

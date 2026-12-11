@@ -82,6 +82,10 @@ class BusGraph {
     // that the graph does not have does nothing.
     void set_paused(std::uint32_t bus, bool paused) noexcept;
 
+    // True when `bus` or a parent is paused. A bus index that the graph does
+    // not have gives the master bus.
+    [[nodiscard]] bool is_paused(std::uint32_t bus) const noexcept;
+
     // True when the voices of `bus` do not play: the bus or a parent is
     // paused and the ramp out ended.
     [[nodiscard]] bool is_stopped(std::uint32_t bus) const noexcept;
@@ -103,7 +107,6 @@ class BusGraph {
     void end_block(float* out, std::uint32_t frame_count) noexcept;
 
   private:
-    [[nodiscard]] bool is_paused(std::uint32_t bus) const noexcept;
     [[nodiscard]] float* buffer_of(std::uint32_t bus) const noexcept;
     // Fills the first frames of the buffer of a bus with silence, the first
     // time that something adds to it in this block.

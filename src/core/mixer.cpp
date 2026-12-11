@@ -20,6 +20,12 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
     graph_->begin_block(block, frame_count);
     for (VoiceSlot& slot : voices_) {
         if (slot.voice.active) {
+            if (slot.voice.waits) {
+                if (graph_->is_paused(slot.voice.bus)) {
+                    continue;
+                }
+                slot.voice.waits = false;
+            }
             const VoiceTarget target = graph_->target(slot.voice.bus);
             // A voice on a paused bus keeps its position.
             if (target.buffer != nullptr) {
@@ -56,6 +62,7 @@ void Mixer::apply(const Command& command) noexcept {
             .ramp_frames = start.fade_in_frames,
             .ramp_left = start.fade_in_frames,
             .stopping = false,
+            .waits = graph_->is_paused(start.bus),
             .loop = start.loop,
             .start_number = command.start_number,
             .bus = start.bus,
@@ -68,7 +75,7 @@ void Mixer::apply(const Command& command) noexcept {
     }
     // A voice on a paused bus makes no sound, so a fade out would only keep
     // it until the resume.
-    if (command.fade_frames == 0 || graph_->is_stopped(voice.bus)) {
+    if (command.fade_frames == 0 || voice.waits || graph_->is_stopped(voice.bus)) {
         finish(slot);
         return;
     }

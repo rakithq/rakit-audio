@@ -530,7 +530,7 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   is free, that instance gives its voice to the new instance and ends at
  *   once if `fade_out` is 0, or if no instance with a lower priority has a
  *   voice.
- * - `bus`: the name of a bus of the mix file (rkau_mix_load). The default
+ * - `bus`: the name of a bus of the mix file (rkau_mix_load), not empty. The default
  *   is "master". An event whose bus is not in the mix plays on the master
  *   bus, with a warning: at rkau_mix_load for an event that loaded before
  *   the mix, and at this load after it. Before a mix loads, the event plays
@@ -695,8 +695,9 @@ typedef uint32_t rkau_bus_id;
  * Volume changes, pauses and resumes of a bus ramp over 5 ms, so that they
  * do not click. Instances that play when the mix loads stay on the master
  * bus; new instances play on the bus of their event. Load the mix before
- * the events play: a limiter that starts while the output plays starts with
- * 1.5 ms of silence.
+ * the events play: the filters and the limiter of the master bus start with
+ * no state, so a mix load while the output plays can click once (a limiter
+ * starts with 1.5 ms of silence).
  *
  * @param context The context.
  * @param path The path of the mix file (UTF-8, `path_length` bytes, with no
@@ -730,7 +731,8 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
  *
  * The voices of a paused bus fade out over 5 ms, then stop and keep their
  * play position; after a resume, they fade in over 5 ms and play on from
- * that position. New instances on a paused bus start paused. The state of
+ * that position. New instances on a paused bus start paused, also while
+ * the bus fades out: they wait at their first frame for the resume. The state of
  * the instances stays RKAU_INSTANCE_STATE_PLAYING. The filters of the buses
  * keep running, so that their sound dies away. A stop of an instance on a
  * paused bus ends it at once.
