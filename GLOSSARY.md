@@ -72,6 +72,22 @@ _Avoid_: Muted voice, culled voice
 A mix channel that adds voices or other buses together and can have effects.
 _Avoid_: Group, channel, mixer track
 
+**Mix file**:
+A TOML file with the bus tree of a game: one table `[bus.NAME]` for each bus, with its parent, volume and filters, and the limiter of the master bus.
+_Avoid_: Mixer file, bus file
+
+**Master bus**:
+The root of the bus tree. Each other bus goes to it through its parents, and its output is the output of the context.
+_Avoid_: Main bus, output bus
+
+**Limiter**:
+An effect on the master bus that keeps each sample of the output at or under a ceiling, with the same gain for all channels.
+_Avoid_: Compressor, clipper
+
+**Bus pause**:
+A pause of a bus and all buses below it: their voices fade out, keep their play position, and play on from it after the resume.
+_Avoid_: Mute, bus stop
+
 **Send**:
 A part of a bus signal that also goes to another bus, for example to a reverb bus.
 _Avoid_: Aux
@@ -120,4 +136,5 @@ _Avoid_: Driver, device backend
 - An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
 - A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
+- A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**
 - A **Snapshot** and a **Ducking** rule change **Bus** values over time
