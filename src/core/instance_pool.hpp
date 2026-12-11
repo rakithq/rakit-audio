@@ -66,9 +66,10 @@ struct Instance {
     InstanceStart start;
     // Counts the plays, so that a lower number is an older instance.
     std::uint64_t play_number = 0;
-    // The game time when the start command went, and when the command of
-    // the last stop went, with the fade volume at that stop and its fade
-    // time.
+    // The game time when the start command went. When a stop command went
+    // (`stop_sent`): the game time of the last one, with the fade volume at
+    // that time and the fade time.
+    bool stop_sent = false;
     double start_time = 0.0;
     double stop_time = 0.0;
     float stop_envelope = 1.0F;
@@ -168,6 +169,9 @@ class InstancePool {
     // its fade at the game time.
     [[nodiscard]] float loudness(const Instance& instance) const noexcept;
     [[nodiscard]] float envelope(const Instance& instance) const noexcept;
+    // The fade volume that the mixer plays at the game time: a stop that
+    // waits for the next update does not change it yet.
+    [[nodiscard]] float mixer_envelope(const Instance& instance) const noexcept;
     // Sends the waiting start and stop of a pending instance, or ends an
     // instance that never started. Gives false when the queue is full.
     [[nodiscard]] bool send_commands(std::uint32_t index) noexcept;

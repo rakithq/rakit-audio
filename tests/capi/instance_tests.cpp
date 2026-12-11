@@ -781,3 +781,77 @@ TEST_CASE("instance limit with no free voice takes a lower priority voice and fa
     CHECK(std::fabs(left[0] - (0.5F + (0.5F * 239.0F / 240.0F))) < 1e-6F);
     CHECK(left[400] == 0.5F);
 }
+
+TEST_CASE("the voice steal follows a fade out that the host restarts at each update") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.loud]\nsounds = ['half.wav']\nloop = true\npriority = 0\n"
+                         "fade_out = 1\n"
+                         "[events.soft]\nsounds = ['half.wav']\nloop = true\npriority = 0\n"
+                         "volume_db = -6.0206\n"
+                         "[events.high]\nsounds = ['half.wav']\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance loud = context.play("loud");
+    const rkau_instance soft = context.play("soft");
+    context.update();
+    // A game that calls stop at each frame: each stop starts a new fade from
+    // the volume at that time, so the volume keeps going down.
+    for (int frame = 0; frame < 60; ++frame) {
+        rkau_instance_stop(context.get(), loud, RKAU_FADE_EVENT);
+        context.update(1.0F / 60.0F);
+        static_cast<void>(context.render(800));
+    }
+    // Each fade loses 1/60 of the volume: 0.98^60 is about 0.36 of 1, below
+    // the soft instance at 0.5.
+    context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_PLAYING);
+}
+
+TEST_CASE("the voice steal counts the fade in up to the update that sends a stop") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.swell]\nsounds = ['half.wav']\npriority = 0\n"
+                         "fade_in = 1\nfade_out = 1\n"
+                         "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
+                         "volume_db = -6.0206\n"
+                         "[events.high]\nsounds = ['half.wav']\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance swell = context.play("swell");
+    const rkau_instance soft = context.play("soft");
+    context.update();
+    context.update(0.25F);
+    REQUIRE(rkau_instance_stop(context.get(), swell, RKAU_FADE_EVENT) == RKAU_OK);
+    // The fade in goes on to 0.75 until this update sends the stop; 0.1
+    // seconds later the fade out is at 0.75 x 0.9 = 0.675, above 0.5.
+    context.update(0.5F);
+    context.update(0.1F);
+    context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(swell) == RKAU_INSTANCE_STATE_STOPPING);
+}
+
+TEST_CASE("instance limit with no fade out and no free voice keeps a lower priority voice") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.step]\nsounds = ['half.wav']\nmax_instances = 1\n"
+                         "at_limit = 'stop_oldest'\n"
+                         "[events.ambience]\nsounds = ['quarter.wav']\nloop = true\n"
+                         "priority = 0\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance ambience = context.play("ambience");
+    const rkau_instance first = context.play("step");
+    context.update();
+    const rkau_instance second = context.play("step");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(first) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(ambience) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
+    context.update();
+    CHECK(context.render(10)[5] == 0.75F);
+}
