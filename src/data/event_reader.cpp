@@ -4,6 +4,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "data/reader_support.hpp"
 #include "data/toml.hpp"
 
 #include <array>
@@ -19,29 +20,6 @@ namespace {
 
 // The bus that all events use until the mix file exists.
 constexpr std::string_view master_bus = "master";
-
-// Reports to a sink and remembers whether an error came.
-class Reporter {
-  public:
-    explicit Reporter(const DiagnosticSink& sink) noexcept : sink_(&sink) {}
-
-    void warning(SourcePosition where, const MessageBuilder& message) const noexcept {
-        sink_->report(Severity::warning, where, message.view());
-    }
-    void error(SourcePosition where, const MessageBuilder& message) noexcept {
-        sink_->report(Severity::error, where, message.view());
-        failed_ = true;
-    }
-    void unknown_key(const TomlValue& value) const noexcept {
-        warning(value.key_position,
-                MessageBuilder().append("unknown key '").append(value.key).append("'"));
-    }
-    [[nodiscard]] bool failed() const noexcept { return failed_; }
-
-  private:
-    const DiagnosticSink* sink_;
-    bool failed_ = false;
-};
 
 // Reads `sounds`, a list of paths, and adds each path to `variants` as a
 // variant of `event`. An empty path is only a warning, and so is a list with
@@ -93,20 +71,6 @@ void read_bus(const TomlValue& bus, Reporter& reporter) noexcept {
                                            .append(bus.string)
                                            .append("'; the event plays on the master bus"));
     }
-}
-
-// The value of a TOML integer or float as a double, or no value for another
-// type.
-bool number_value(const TomlValue& value, double& out) noexcept {
-    if (value.type == TomlType::integer) {
-        out = static_cast<double>(value.integer);
-        return true;
-    }
-    if (value.type == TomlType::floating) {
-        out = value.floating;
-        return true;
-    }
-    return false;
 }
 
 // Reads a number or a list [min, max] of two numbers from `lowest` to
