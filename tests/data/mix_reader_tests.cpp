@@ -248,15 +248,21 @@ TEST_CASE("mix reader reports all problems of a file at once") {
 }
 
 TEST_CASE("mix reader gives out of memory when the list of buses cannot grow") {
-    for (std::size_t allowed = 0; allowed < 100; ++allowed) {
+    bool reached_ok = false;
+    std::size_t out_of_memory = 0;
+    for (std::size_t allowed = 0; allowed < 100 && !reached_ok; ++allowed) {
         CountingAllocator allocator;
-        // The parse needs some memory first: count it, then fail after it.
+        // The parse needs some memory first: it fails as a TOML error, then
+        // the reader fails.
         allocator.fail_after(allowed);
         const ReadResult result = read(chain(12), 48000.0, &allocator);
-        if (result.status == "ok") {
-            break;
+        reached_ok = result.status == "ok";
+        if (result.status == "out of memory") {
+            ++out_of_memory;
         }
-        CHECK(result.status == "toml error" || result.status == "out of memory");
+        CHECK(reached_ok || result.status == "toml error" || result.status == "out of memory");
         CHECK(allocator.live_allocations() == 0);
     }
+    CHECK(reached_ok);
+    CHECK(out_of_memory > 0);
 }
