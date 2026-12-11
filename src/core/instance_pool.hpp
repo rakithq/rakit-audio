@@ -70,6 +70,9 @@ struct Instance {
     std::uint32_t next_pending = 0;
     // The voice of the instance, or no_index for an event with no sound.
     std::uint32_t voice = 0;
+    // The voice came from another instance whose sound can still play on
+    // it, until the start command of this instance replaces that sound.
+    bool voice_busy = false;
     // The number of the start command of the voice.
     std::uint32_t start_number = 0;
     InstanceStart start;
@@ -161,6 +164,11 @@ class InstancePool {
     // The instance of `handle`: Error::invalid_argument for a handle that
     // was never given, Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<Instance*, Error> find(std::uint64_t handle) noexcept;
+    // The slot of `handle`, or Error::invalid_argument for a handle that was
+    // never given: generation 0, an index outside the pool, or a generation
+    // of the slot that no play gave yet.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    issued_slot(std::uint64_t handle) const noexcept;
     [[nodiscard]] std::uint64_t handle_of(std::uint32_t index) const noexcept;
     // The instance that the limit of `rules` stops, or no_index.
     [[nodiscard]] std::uint32_t limit_victim(const PlayRules& rules) const noexcept;
@@ -171,6 +179,9 @@ class InstancePool {
     // its fade at the game time.
     [[nodiscard]] float loudness(const Instance& instance) const noexcept;
     [[nodiscard]] float envelope(const Instance& instance) const noexcept;
+    // Sends the waiting start and stop of a pending instance, or ends an
+    // instance that never started. Gives false when the queue is full.
+    [[nodiscard]] bool send_commands(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     void add_pending(std::uint32_t index) noexcept;

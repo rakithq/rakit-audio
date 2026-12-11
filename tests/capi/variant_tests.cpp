@@ -480,3 +480,21 @@ TEST_CASE("event loop of a resampled variant has no click where it joins") {
               std::fabs(audio.samples[std::size_t{2} * 47995]) >
           0.0F);
 }
+
+TEST_CASE("a stop that comes before the first frame of a fade in fades from silence") {
+    TestHost host;
+    host.files.add("half.wav", level_wav(0.5, 4800));
+    const SeededContext context(host, 0);
+    REQUIRE(context.ok());
+    const rkau_event_id event =
+        load_event(context.get(), host, "[events.a]\nsounds = ['half.wav']\nfade_in = 1\n", "a");
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), event, &instance) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    // The start and the stop reach the mixer in the same block.
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.01F) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    const WavAudio audio = render(context.get(), 480);
+    CHECK(std::fabs(audio.samples[0]) < 1e-6F);
+    CHECK(std::fabs(audio.samples[std::size_t{2} * 240]) < 1e-6F);
+}

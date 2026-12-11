@@ -236,6 +236,13 @@ TEST_CASE("event reader warns about an event with no sound path and keeps the ev
                                 "warning 8:20 the sound path is empty; the variant is left out\n");
 }
 
+TEST_CASE("event reader leaves out an empty first path when other paths follow") {
+    const ReadResult result = read("[events.a]\nsounds = ['', 'b.wav']\n");
+    CHECK(result.status == "ok");
+    CHECK(result.events == "a@1:9 b.wav@2:15\n");
+    CHECK(result.diagnostics == "warning 2:11 the sound path is empty; the variant is left out\n");
+}
+
 TEST_CASE("event reader shows control characters in a key as code points") {
     const ReadResult result = read("[events.a]\nsounds = ['a.wav']\n\"x\\u0001\\u001By\" = 1\n");
     CHECK(result.diagnostics == "warning 3:1 unknown key 'xU+0001U+001By'\n");

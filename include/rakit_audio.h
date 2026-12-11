@@ -447,8 +447,9 @@ RKAU_API rkau_result rkau_context_create(const rkau_context_desc* desc, rkau_con
  *
  * @param context The context, or null. A null context does nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when the diagnostics
- * callback of a load of this context calls it: the load still uses the
- * context, so the function does nothing.
+ * callback of a load or the notification callback of an update of this
+ * context calls it: the load or the update still uses the context, so the
+ * function does nothing.
  */
 RKAU_API rkau_result rkau_context_destroy(rkau_context* context);
 
@@ -519,7 +520,9 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   count.
  * - `at_limit`: what a play at the limit does: "skip" (the default: the
  *   play gives RKAU_ERROR_INSTANCE_LIMIT), "stop_oldest" or
- *   "stop_quietest" (that instance fades out with `fade_out`).
+ *   "stop_quietest" (that instance fades out with `fade_out`; when no voice
+ *   is free, it gives its voice to the new instance and ends at once, with
+ *   no fade).
  * - `bus`: only "master" in this version.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
@@ -572,8 +575,9 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * @param out_instance Gets the handle of the new instance, or 0 on failure.
  * Can be null when the host does not need the handle (fire and forget).
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT, RKAU_ERROR_POOL_FULL (no
- * free instance, or no free voice and no voice of a lower priority) or
- * RKAU_ERROR_INSTANCE_LIMIT.
+ * free instance, or no free voice and no voice of a lower priority; an
+ * instance that ended keeps its slot until the next rkau_context_update
+ * gives its notification) or RKAU_ERROR_INSTANCE_LIMIT.
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);

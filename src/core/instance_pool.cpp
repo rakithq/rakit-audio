@@ -77,12 +77,14 @@ std::expected<InstancePool::PlayPlan, Error> InstancePool::plan(const PlayRules&
 
 std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& start) noexcept {
     std::uint32_t voice = no_index;
+    bool voice_busy = false;
     if (plan.voice_victim != no_index) {
         // The new start command on the voice replaces the sound of the
         // victim; a command for the victim that is still in the queue comes
         // first.
         Instance& victim = instances_[plan.voice_victim];
         voice = victim.voice;
+        voice_busy = victim.start_sent || victim.voice_busy;
         victim.voice = no_index;
         end_instance(plan.voice_victim);
     } else if (plan.needs_voice) {
@@ -99,6 +101,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.stop_requested = false;
     instance.fade_frames = 0;
     instance.voice = voice;
+    instance.voice_busy = voice_busy;
     instance.start = start;
     instance.play_number = ++play_count_;
     add_pending(index);
@@ -117,13 +120,12 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
 }
 
 std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) const noexcept {
-    const std::uint64_t index = handle & index_mask;
-    const auto generation = static_cast<std::uint32_t>(handle >> generation_shift);
-    if (generation == 0 || index >= instances_.size()) {
-        return std::unexpected(Error::invalid_argument);
+    const std::expected<std::uint32_t, Error> index = issued_slot(handle);
+    if (!index) {
+        return std::unexpected(index.error());
     }
-    const Instance& instance = instances_[index];
-    if (instance.generation != generation) {
+    const Instance& instance = instances_[*index];
+    if (instance.generation != static_cast<std::uint32_t>(handle >> generation_shift)) {
         return InstanceState::ended;
     }
     switch (instance.phase) {
@@ -153,68 +155,98 @@ void InstancePool::update(double time) noexcept {
     }
     while (first_pending_ != no_index) {
         const std::uint32_t index = first_pending_;
-        Instance& instance = instances_[index];
-        if (!is_live(instance)) {
-            // It ended.
-            first_pending_ = instance.next_pending;
-            instance.in_pending = false;
-            continue;
+        if (!send_commands(index)) {
+            break;
         }
-        if (!instance.start_sent) {
-            if (instance.phase == InstancePhase::stopping || instance.voice == no_index) {
-                // It never started, so it ends at once.
-                first_pending_ = instance.next_pending;
-                instance.in_pending = false;
-                end_instance(index);
-                continue;
-            }
-            const std::uint32_t start_number = start_count_ == 0xFFFFFFFFU ? 1 : start_count_ + 1;
-            if (!commands_->push(Command{
-                    .type = CommandType::start,
-                    .voice = instance.voice,
-                    .start_number = start_number,
-                    .sound = instance.start.voice.sound,
-                    .step = instance.start.voice.step,
-                    .gain = instance.start.voice.gain,
-                    .fade_frames = instance.start.voice.fade_in_frames,
-                    .loop = instance.start.voice.loop,
-                })) {
-                break;
-            }
-            start_count_ = start_number;
-            instance.start_number = start_number;
-            instance.start_sent = true;
-            instance.start_time = time_;
-        }
-        if (instance.stop_requested) {
-            if (!commands_->push(Command{
-                    .type = CommandType::stop,
-                    .voice = instance.voice,
-                    .fade_frames = instance.fade_frames,
-                })) {
-                break;
-            }
-            instance.stop_requested = false;
-        }
-        first_pending_ = instance.next_pending;
-        instance.in_pending = false;
+        first_pending_ = instances_[index].next_pending;
+        instances_[index].in_pending = false;
     }
     if (first_pending_ == no_index) {
         last_pending_ = no_index;
     }
 }
 
+bool InstancePool::send_commands(std::uint32_t index) noexcept {
+    Instance& instance = instances_[index];
+    if (!is_live(instance)) {
+        // It ended.
+        return true;
+    }
+    if (!instance.start_sent) {
+        if (instance.phase == InstancePhase::stopping || instance.voice == no_index) {
+            // It never started, so it ends at once. A voice that it took
+            // from another instance can still play the sound of that
+            // instance: a stop ends it before the voice is free.
+            if (instance.voice_busy && !commands_->push(Command{
+                                           .type = CommandType::stop,
+                                           .voice = instance.voice,
+                                           .fade_frames = 0,
+                                       })) {
+                return false;
+            }
+            end_instance(index);
+            return true;
+        }
+        const std::uint32_t start_number = start_count_ == 0xFFFFFFFFU ? 1 : start_count_ + 1;
+        if (!commands_->push(Command{
+                .type = CommandType::start,
+                .voice = instance.voice,
+                .start_number = start_number,
+                .sound = instance.start.voice.sound,
+                .step = instance.start.voice.step,
+                .gain = instance.start.voice.gain,
+                .fade_frames = instance.start.voice.fade_in_frames,
+                .loop = instance.start.voice.loop,
+            })) {
+            return false;
+        }
+        start_count_ = start_number;
+        instance.start_number = start_number;
+        instance.start_sent = true;
+        instance.start_time = time_;
+    }
+    if (instance.stop_requested) {
+        if (!commands_->push(Command{
+                .type = CommandType::stop,
+                .voice = instance.voice,
+                .fade_frames = instance.fade_frames,
+            })) {
+            return false;
+        }
+        instance.stop_requested = false;
+    }
+    return true;
+}
+
 std::expected<Instance*, Error> InstancePool::find(std::uint64_t handle) noexcept {
+    const std::expected<std::uint32_t, Error> index = issued_slot(handle);
+    if (!index) {
+        return std::unexpected(index.error());
+    }
+    Instance& instance = instances_[*index];
+    if (!is_live(instance) ||
+        instance.generation != static_cast<std::uint32_t>(handle >> generation_shift)) {
+        return std::unexpected(Error::stale_handle);
+    }
+    return &instance;
+}
+
+std::expected<std::uint32_t, Error> InstancePool::issued_slot(std::uint64_t handle) const noexcept {
     const std::uint64_t index = handle & index_mask;
     const auto generation = static_cast<std::uint32_t>(handle >> generation_shift);
     if (generation == 0 || index >= instances_.size()) {
         return std::unexpected(Error::invalid_argument);
     }
-    Instance& instance = instances_[index];
-    if (!is_live(instance) || instance.generation != generation) {
-        return std::unexpected(Error::stale_handle);
+    // The generation of a slot counts up at each end, so the generations
+    // that plays gave are the ones below it, and its own while the slot is
+    // in use. A slot that is used 2^32 times wraps; its old handles then
+    // give this error too.
+    const Instance& instance = instances_[index];
+    if (generation > instance.generation ||
+        (generation == instance.generation && instance.phase == InstancePhase::free)) {
+        return std::unexpected(Error::invalid_argument);
     }
-    return &instance;
+    return static_cast<std::uint32_t>(index);
 }
 
 std::uint64_t InstancePool::handle_of(std::uint32_t index) const noexcept {

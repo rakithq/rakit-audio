@@ -540,15 +540,17 @@ TEST_CASE("a play with a higher priority takes the voice of the lowest priority,
     TestHost host;
     LimitContext context(host,
                          "[events.low_loud]\nsounds = ['half.wav']\npriority = 10\n"
-                         "[events.low_soft]\nsounds = ['quarter.wav']\npriority = 10\n"
+                         "[events.low_soft]\nsounds = ['half.wav']\npriority = 10\n"
+                         "volume_db = -6.0206\n"
                          "[events.middle]\nsounds = ['quarter.wav']\npriority = 100\n"
                          "[events.high]\nsounds = ['half.wav']\npriority = 200\n",
                          3);
     REQUIRE(context.ok());
     const rkau_instance middle = context.play("middle");
-    static_cast<void>(middle);
-    const rkau_instance low_soft = context.play("low_soft");
+    // The soft instance is the newer one, so the choice is by volume, not
+    // by age.
     const rkau_instance low_loud = context.play("low_loud");
+    const rkau_instance low_soft = context.play("low_soft");
     context.update();
     CHECK(context.render(10)[5] == 1.0F);
     // An equal priority takes no voice.
@@ -617,4 +619,100 @@ TEST_CASE("a play that fails at a limit does not move the variant sequence on") 
     context.update();
     // The second play that started is the second variant.
     CHECK(context.render(10)[5] == 0.25F);
+}
+
+TEST_CASE("a stolen voice plays nothing more when the instance that took it never starts") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.low]\nsounds = ['half.wav']\nloop = true\npriority = 10\n"
+                         "[events.high]\nsounds = ['half.wav']\npriority = 200\n",
+                         1);
+    REQUIRE(context.ok());
+    const rkau_instance low = context.play("low");
+    context.update();
+    CHECK(context.render(10)[5] == 0.5F);
+    const rkau_instance high = context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    REQUIRE(rkau_instance_stop(context.get(), high, 0.0F) == RKAU_OK);
+    context.update();
+    CHECK(context.state(low) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(high) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.recorder().received.size() == 2);
+    const std::vector<float> left = context.render(512);
+    CHECK(*std::ranges::max_element(left) == 0.0F);
+    // The voice is free and works for the next play.
+    context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    context.update();
+    CHECK(context.render(10)[5] == 0.5F);
+}
+
+TEST_CASE("a voice that changes owner twice before an update plays only the last sound") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.low]\nsounds = ['half.wav']\nloop = true\npriority = 10\n"
+                         "[events.middle]\nsounds = ['quarter.wav']\npriority = 100\n"
+                         "[events.high]\nsounds = ['quarter.wav']\npriority = 200\n",
+                         1);
+    REQUIRE(context.ok());
+    context.play("low");
+    context.update();
+    const rkau_instance middle = context.play("middle");
+    const rkau_instance high = context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(middle) == RKAU_INSTANCE_STATE_ENDED);
+    REQUIRE(rkau_instance_stop(context.get(), high, 0.0F) == RKAU_OK);
+    context.update();
+    const std::vector<float> left = context.render(512);
+    CHECK(*std::ranges::max_element(left) == 0.0F);
+}
+
+TEST_CASE("instance get_state rejects a handle of a slot generation that play never gave") {
+    TestHost host;
+    LimitContext context(host, "[events.a]\nsounds = ['half.wav']\n");
+    REQUIRE(context.ok());
+    rkau_instance_state state = 77;
+    // Slot 5 never played: its first handle would have generation 1.
+    CHECK(rkau_instance_get_state(context.get(), (std::uint64_t{1} << 32U) | 5U, &state) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+    const rkau_instance instance = context.play("a");
+    // The same slot with a later generation.
+    const rkau_instance future = instance + (std::uint64_t{1000} << 32U);
+    CHECK(rkau_instance_get_state(context.get(), future, &state) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), future, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_PLAYING);
+    // After the end, the handle gives ENDED, and the next generation of the
+    // free slot is not given yet.
+    REQUIRE(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_OK);
+    context.update();
+    CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(rkau_instance_get_state(context.get(), instance + (std::uint64_t{1} << 32U), &state) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the voice steal counts the fade out of a stopping instance in game time") {
+    const auto stolen_after = [](float before_stop, float after_stop) {
+        TestHost host;
+        LimitContext context(host,
+                             "[events.loud]\nsounds = ['half.wav']\npriority = 0\nfade_out = 1\n"
+                             "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
+                             "volume_db = -6.0206\n"
+                             "[events.high]\nsounds = ['half.wav']\n",
+                             2);
+        const rkau_instance loud = context.play("loud");
+        context.play("soft");
+        context.update(before_stop);
+        rkau_instance_stop(context.get(), loud, RKAU_FADE_EVENT);
+        context.update(after_stop);
+        context.play("high");
+        return context.state(loud) == RKAU_INSTANCE_STATE_ENDED ? "loud" : "soft";
+    };
+    // A fade of 1 second at 0.75 seconds is at 0.25: quieter than the soft
+    // instance at 0.5.
+    CHECK(std::string_view(stolen_after(0.0F, 0.75F)) == "loud");
+    // At 0.25 seconds it is at 0.75: louder.
+    CHECK(std::string_view(stolen_after(0.5F, 0.25F)) == "soft");
 }
