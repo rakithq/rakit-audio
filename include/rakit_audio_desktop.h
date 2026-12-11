@@ -29,6 +29,64 @@ extern "C" {
 #endif
 
 /**
+ * @brief A desktop file interface: it reads the event and sound files of a
+ * context from the file system of the operating system.
+ *
+ * A load reads all bytes of a file into memory from the C heap, and the
+ * release of the file frees that memory. A path is UTF-8. A relative path
+ * starts at the root folder of the files, or at the working directory of the
+ * program when there is no root folder. An absolute path does not use the
+ * root folder. On Windows, `/` and `\` separate folders; elsewhere, only
+ * `/` does. The root folder is not a limit: a path with ".." can name a file
+ * outside it. A load reads to the end of the file, so give it only regular
+ * files: a device or a pipe can stop the game thread. More than one context
+ * can use the file interface, also from game threads that run at the same
+ * time.
+ */
+typedef struct rkau_desktop_files rkau_desktop_files;
+
+/**
+ * @brief Makes a desktop file interface. It gets its memory from the C heap.
+ *
+ * @param root The root folder (UTF-8, `root_length` bytes, with no
+ * terminating zero), absolute or relative to the working directory. Can be
+ * null when `root_length` is 0: then there is no root folder. The function
+ * does not check that the folder exists.
+ * @param root_length The length of `root` in bytes.
+ * @param out_files Gets the new file interface on success, and null on
+ * failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a root with a
+ * zero byte) or RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_files_create(const char* root, size_t root_length,
+                                                       rkau_desktop_files** out_files);
+
+/**
+ * @brief Destroys a desktop file interface. Destroy the contexts that use it
+ * first.
+ *
+ * @param files The file interface, or null. A null file interface does
+ * nothing.
+ * @return RKAU_OK.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_files_destroy(rkau_desktop_files* files);
+
+/**
+ * @brief Gives the callbacks of a desktop file interface, for
+ * rkau_context_desc.files.
+ *
+ * A load gives RKAU_ERROR_FILE_READ when the operating system cannot open or
+ * read the file, or when the path is empty or has a zero byte, and
+ * RKAU_ERROR_OUT_OF_MEMORY when the C heap has no memory for the file.
+ *
+ * @param files The file interface.
+ * @param out_interface Gets the callbacks. On failure, it gets all zero.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_files_get_interface(rkau_desktop_files* files,
+                                                              rkau_file_interface* out_interface);
+
+/**
  * @brief A WAV file that gets frames block by block, for example from an
  * offline render with rkau_context_render.
  *

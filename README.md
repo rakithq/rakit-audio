@@ -29,6 +29,35 @@ To run some test cases only, give a part of the name:
 build/debug/tests/rakit_audio_capi_tests version
 ```
 
+## Hear sound: the SDL3 backend adapter
+
+The library opens no audio device. The SDL3 backend adapter
+`rakit_audio_sdl3` ([include/rakit_audio_sdl3.h](include/rakit_audio_sdl3.h))
+plays a context on the default device of SDL3, and follows a change of the
+default device (for example headphones). It needs SDL3 3.2 or later; the core
+library does not depend on SDL3.
+
+```c
+SDL_Init(SDL_INIT_AUDIO);
+uint32_t rate = 0, channels = 0;
+rkau_sdl3_get_default_format(&rate, &channels);
+/* make the context with this sample rate and channel count */
+rkau_sdl3_device_open(context, rate, channels, &device);
+/* each frame: rkau_context_update(context, dt) */
+rkau_sdl3_device_close(device); /* before rkau_context_destroy */
+```
+
+The tiny sample plays sound events on keys 1, 2 and 3 (Esc quits):
+
+```sh
+cmake --preset samples          # RAKIT_AUDIO_BUILD_SDL3 and RAKIT_AUDIO_BUILD_SAMPLES
+cmake --build --preset samples
+build/samples/samples/tiny
+```
+
+Set `SDL3_DIR` or `SDL3_ROOT` when CMake cannot find SDL3. On Windows, the
+build copies `SDL3.dll` next to the sample.
+
 ## Code style
 
 Read [docs/coding-conventions.md](docs/coding-conventions.md). To check the

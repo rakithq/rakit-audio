@@ -19,6 +19,9 @@ include(RakitBuild)
 
 option(RAKIT_AUDIO_BUILD_TESTS "Build the tests of Rakit Audio" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for development only)" OFF)
+option(RAKIT_AUDIO_BUILD_SDL3 "Build the SDL3 backend adapter (needs SDL3 3.2 or later)" OFF)
+option(RAKIT_AUDIO_BUILD_SAMPLES
+    "Build the sample programs (needs SDL3 3.2 or later; builds the SDL3 backend adapter too)" OFF)
 
 # The core: all behavior, in C++, with the data module and the decoders.
 # Internal; tests at module seams use it.
@@ -48,15 +51,59 @@ rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 # Desktop helpers: the WAV writer for offline renders. The only module that
 # calls the operating system, so it is a library of its own.
 add_library(rakit_audio_desktop
+    src/desktop/files.cpp
+    src/desktop/native_path.cpp
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
 target_include_directories(rakit_audio_desktop PRIVATE src)
 rakit_configure_library(rakit_audio_desktop PREFIX RKAU_DESKTOP VERSION ${PROJECT_VERSION})
 target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
 
+# SDL3 backend adapter: plays the output of a context on the default audio
+# device of SDL3. A library of its own, so that the core does not depend on
+# SDL3.
+if(RAKIT_AUDIO_BUILD_SDL3 OR RAKIT_AUDIO_BUILD_SAMPLES)
+    # A parent project can give its own SDL3 target, for example from
+    # FetchContent.
+    if(NOT TARGET SDL3::SDL3)
+        find_package(SDL3 3.2 CONFIG COMPONENTS SDL3)
+    endif()
+    if(NOT TARGET SDL3::SDL3)
+        message(FATAL_ERROR "RAKIT_AUDIO_BUILD_SDL3 or RAKIT_AUDIO_BUILD_SAMPLES is ON, but SDL3 "
+            "3.2 or later was not found. Set SDL3_DIR or SDL3_ROOT, or turn the options off.")
+    endif()
+    add_library(rakit_audio_sdl3
+        src/sdl3/device.c
+        src/sdl3/format.c)
+    add_library(rakit::audio_sdl3 ALIAS rakit_audio_sdl3)
+    target_include_directories(rakit_audio_sdl3 PRIVATE src)
+    rakit_configure_library(rakit_audio_sdl3 PREFIX RKAU_SDL3 VERSION ${PROJECT_VERSION})
+    target_link_libraries(rakit_audio_sdl3 PUBLIC rakit_audio PRIVATE SDL3::SDL3)
+
+    # On Windows, a program finds a shared SDL3 next to itself: copy it there,
+    # or into another folder of a copy of the program.
+    #   rakit_audio_copy_sdl3_library(<target> [DESTINATION <folder>])
+    function(rakit_audio_copy_sdl3_library target)
+        cmake_parse_arguments(PARSE_ARGV 1 arg "" "DESTINATION" "")
+        if(NOT arg_DESTINATION)
+            set(arg_DESTINATION "$<TARGET_FILE_DIR:${target}>")
+        endif()
+        if(WIN32 AND TARGET SDL3::SDL3-shared)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "$<TARGET_FILE:SDL3::SDL3-shared>" "${arg_DESTINATION}"
+                VERBATIM)
+        endif()
+    endfunction()
+endif()
+
 if(RAKIT_AUDIO_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(RAKIT_AUDIO_BUILD_SAMPLES)
+    add_subdirectory(samples)
 endif()
 
 if(RAKIT_AUDIO_BUILD_BENCHMARKS)

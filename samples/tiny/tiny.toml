@@ -1,0 +1,14 @@
+# The sound events of the tiny sample. Keys 1, 2 and 3 play them.
+
+# Key 1. A long sound in place of a loop, until event files can mark a loop.
+# A second press stops it with a fade.
+[events.hum]
+sounds = ["sounds/hum.wav"]
+
+# Key 2.
+[events.beep]
+sounds = ["sounds/beep.wav"]
+
+# Key 3. An event with two sound paths: today only the first one plays.
+[events.chord]
+sounds = ["sounds/chord_major.wav", "sounds/chord_minor.wav"]

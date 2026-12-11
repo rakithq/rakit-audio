@@ -108,7 +108,9 @@ target_compile_definitions(rakit_audio_thread_tests PRIVATE
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_audio_desktop_tests
-    SOURCES desktop/wav_writer_tests.cpp
+    SOURCES
+        desktop/files_tests.cpp
+        desktop/wav_writer_tests.cpp
     LIBRARIES rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav)
 target_compile_definitions(rakit_audio_desktop_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
@@ -117,8 +119,23 @@ target_compile_definitions(rakit_audio_desktop_tests PRIVATE
 # and that a C host can link the libraries.
 add_executable(rakit_audio_c_host capi/c_host.c)
 target_link_libraries(rakit_audio_c_host PRIVATE rakit::audio rakit::audio_desktop)
+target_include_directories(rakit_audio_c_host PRIVATE support)
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
+
+# The SDL3 backend adapter, with the dummy audio driver of SDL3, so that no
+# audio device is needed. A C program, as the adapter is a host of the C API.
+if(TARGET rakit_audio_sdl3)
+    # The test compiles the format choice of the adapter too, to test it with
+    # device formats that the dummy driver does not have.
+    add_executable(rakit_audio_sdl3_tests sdl3/device_tests.c ${PROJECT_SOURCE_DIR}/src/sdl3/format.c)
+    target_include_directories(rakit_audio_sdl3_tests PRIVATE support ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(rakit_audio_sdl3_tests PRIVATE rakit::audio_sdl3 SDL3::SDL3)
+    set_target_properties(rakit_audio_sdl3_tests PROPERTIES LINKER_LANGUAGE CXX)
+    rakit_audio_copy_sdl3_library(rakit_audio_sdl3_tests)
+    add_test(NAME rakit_audio_sdl3_tests COMMAND rakit_audio_sdl3_tests)
+    set_tests_properties(rakit_audio_sdl3_tests PROPERTIES TIMEOUT 120)
+endif()
 
 # Module seams: the TOML parser, the event reader and the WAV decoder.
 rakit_add_test(rakit_audio_module_tests
