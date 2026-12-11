@@ -56,7 +56,11 @@ The options:
    frames as the first play.
 5. The code of stb_vorbis gets no warnings of the project and no
    clang-tidy, so that the file stays the same as upstream. The wrapper
-   `src/codec/vorbis.cpp` follows all project rules.
+   `src/codec/vorbis.cpp` follows all project rules. The undefined behavior
+   sanitizer checks stb_vorbis too, except `shift-base`: its page search
+   shifts a byte into the sign bit of an `int` on purpose
+   (`data[i+25]<<24`), which all target compilers make the expected value.
+   The first fuzz run found it.
 6. A fuzz test feeds broken Vorbis and WAV files to the decoders. It runs as
    a normal test with a fixed seed in each CI job (with the sanitizers in
    the sanitizer jobs), and as a libFuzzer job with the address and

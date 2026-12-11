@@ -80,6 +80,14 @@ _Avoid_: Ear, camera
 How a sound file is kept: compressed (decode while it plays), decoded (decode at load) or stream (read from disk while it plays).
 _Avoid_: Load type, storage mode
 
+**Stream**:
+A sound file that the host reads in blocks while it plays, through asynchronous reads into a ring of blocks that the library owns.
+_Avoid_: Streaming sound, music file
+
+**Underrun**:
+A moment when a stream block is not read in time: the stream plays silence until the block is there, and the library counts it.
+_Avoid_: Starvation, dropout
+
 ### Integration
 
 **Host**:
