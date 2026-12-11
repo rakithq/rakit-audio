@@ -127,6 +127,7 @@ add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/wav_tests.cpp
+        core/effects_tests.cpp
         core/resampler_tests.cpp
         data/event_reader_tests.cpp
         data/toml_tests.cpp
