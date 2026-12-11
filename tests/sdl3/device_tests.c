@@ -12,6 +12,7 @@
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 
 #include <math.h>
@@ -167,7 +168,7 @@ static void test_context_format_for_a_device_format(void) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         uint32_t rate = 1;
         uint32_t channels = 1;
-        rakit_audio_sdl3_context_format(cases[i].rate, cases[i].channels, &rate, &channels);
+        rakit_audio_sdl3_choose_context_format(cases[i].rate, cases[i].channels, &rate, &channels);
         if (rate != cases[i].expected_rate || channels != cases[i].expected_channels) {
             fprintf(stderr, "device %d Hz, %d channels: got %u Hz, %u channels\n", cases[i].rate,
                     cases[i].channels, (unsigned)rate, (unsigned)channels);
@@ -193,6 +194,15 @@ static void test_default_format_is_a_context_format(void) {
     uint32_t rate = 0;
     uint32_t channels = 0;
     CHECK(rkau_sdl3_get_default_format(&rate, &channels) == RKAU_OK);
+    /* The format is the choice for the format of the default device. */
+    SDL_AudioSpec spec;
+    SDL_zero(spec);
+    CHECK(SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL));
+    uint32_t expected_rate = 0;
+    uint32_t expected_channels = 0;
+    rakit_audio_sdl3_choose_context_format(spec.freq, spec.channels, &expected_rate,
+                                           &expected_channels);
+    CHECK(rate == expected_rate && channels == expected_channels);
     CHECK(rate >= RKAU_MIN_SAMPLE_RATE && rate <= RKAU_MAX_SAMPLE_RATE);
     CHECK(channels == 2 || channels == 6 || channels == 8);
     rate = 1;

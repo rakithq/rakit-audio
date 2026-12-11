@@ -4,8 +4,9 @@
 
 #include <stdint.h>
 
-void rakit_audio_sdl3_context_format(int device_rate, int device_channels,
-                                     uint32_t* out_sample_rate, uint32_t* out_channel_count) {
+void rakit_audio_sdl3_choose_context_format(int device_rate, int device_channels,
+                                            uint32_t* out_sample_rate,
+                                            uint32_t* out_channel_count) {
     if (device_rate < (int)RKAU_MIN_SAMPLE_RATE) {
         *out_sample_rate = RKAU_MIN_SAMPLE_RATE;
     } else if (device_rate > (int)RKAU_MAX_SAMPLE_RATE) {

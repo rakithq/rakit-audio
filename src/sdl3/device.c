@@ -70,7 +70,8 @@ rkau_result rkau_sdl3_get_default_format(uint32_t* out_sample_rate, uint32_t* ou
     if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL)) {
         return RKAU_SDL3_ERROR_DEVICE;
     }
-    rakit_audio_sdl3_context_format(spec.freq, spec.channels, out_sample_rate, out_channel_count);
+    rakit_audio_sdl3_choose_context_format(spec.freq, spec.channels, out_sample_rate,
+                                           out_channel_count);
     return RKAU_OK;
 }
 
