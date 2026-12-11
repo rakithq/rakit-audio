@@ -15,7 +15,9 @@ using rakit::audio::Filter;
 using rakit::audio::FilterKind;
 using rakit::audio::Limiter;
 using rakit::audio::LimiterSettings;
+using rakit::test::butterworth_gain;
 using rakit::test::decibels;
+using rakit::test::FilterShape;
 
 namespace {
 
@@ -39,10 +41,6 @@ double amplitude_at(const std::vector<float>& samples, double frequency, std::si
                     double rate = sample_rate) {
     const std::span<const float> last = std::span(samples).last(frames);
     return rakit::test::amplitude_of(last, frequency, samples.size() - frames, rate);
-}
-
-double butterworth_gain(FilterKind kind, double frequency, double cutoff, double rate) {
-    return rakit::test::butterworth_gain(kind == FilterKind::low_pass, frequency, cutoff, rate);
 }
 
 // The gain in dB of a filter for a tone of `frequency`, measured after one
@@ -72,7 +70,7 @@ const float ceiling_minus_1_db = static_cast<float>(std::pow(10.0, -1.0 / 20.0))
 TEST_CASE("effects low-pass filter gives the Butterworth response at test tones") {
     for (const double frequency : {100.0, 500.0, 1000.0, 2000.0, 4000.0, 10000.0}) {
         const double expected =
-            decibels(butterworth_gain(FilterKind::low_pass, frequency, 1000.0, sample_rate));
+            decibels(butterworth_gain(FilterShape::low_pass, frequency, 1000.0, sample_rate));
         const double measured = measured_db(FilterKind::low_pass, 1000.0, frequency);
         CHECK(std::abs(measured - expected) < 0.05);
     }
@@ -84,7 +82,7 @@ TEST_CASE("effects low-pass filter gives the Butterworth response at test tones"
 TEST_CASE("effects high-pass filter gives the Butterworth response at test tones") {
     for (const double frequency : {100.0, 500.0, 1000.0, 2000.0, 4000.0, 10000.0}) {
         const double expected =
-            decibels(butterworth_gain(FilterKind::high_pass, frequency, 1000.0, sample_rate));
+            decibels(butterworth_gain(FilterShape::high_pass, frequency, 1000.0, sample_rate));
         const double measured = measured_db(FilterKind::high_pass, 1000.0, frequency);
         CHECK(std::abs(measured - expected) < 0.05);
     }
@@ -97,17 +95,17 @@ TEST_CASE("effects filters keep the response at the lowest and the highest cutof
     constexpr double high_rate = 192000.0;
     for (const double frequency : {10.0, 20.0, 40.0}) {
         CHECK(std::abs(measured_db(FilterKind::low_pass, 10.0, frequency, high_rate) -
-                       decibels(butterworth_gain(FilterKind::low_pass, frequency, 10.0,
+                       decibels(butterworth_gain(FilterShape::low_pass, frequency, 10.0,
                                                  high_rate))) < 0.05);
         CHECK(std::abs(measured_db(FilterKind::high_pass, 10.0, frequency, high_rate) -
-                       decibels(butterworth_gain(FilterKind::high_pass, frequency, 10.0,
+                       decibels(butterworth_gain(FilterShape::high_pass, frequency, 10.0,
                                                  high_rate))) < 0.05);
     }
     // 0.45 times the rate at 8000 Hz.
     constexpr double low_rate = 8000.0;
     for (const double frequency : {1000.0, 3000.0, 3500.0}) {
         CHECK(std::abs(measured_db(FilterKind::low_pass, 3600.0, frequency, low_rate) -
-                       decibels(butterworth_gain(FilterKind::low_pass, frequency, 3600.0,
+                       decibels(butterworth_gain(FilterShape::low_pass, frequency, 3600.0,
                                                  low_rate))) < 0.05);
     }
 }
@@ -131,7 +129,7 @@ TEST_CASE("effects filter keeps the state of each channel apart") {
         right[frame] = stereo[(frame * 2) + 1];
     }
     CHECK(std::abs(decibels(amplitude_at(left, 4000.0, 4800) / 0.5) -
-                   decibels(butterworth_gain(FilterKind::low_pass, 4000.0, 1000.0, sample_rate))) <
+                   decibels(butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, sample_rate))) <
           0.05);
     CHECK(peak_of(right) == 0.0F);
 }

@@ -32,7 +32,8 @@ Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept :
     const double half_sine = std::sin(angle * half);
     const double one_minus_cosine = 2.0 * half_sine * half_sine;
     const double cosine = 1.0 - one_minus_cosine;
-    const double alpha = std::sin(angle) * std::sqrt(half);
+    // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
+    const double alpha = std::sin(angle) / std::sqrt(2.0);
     // All coefficients are divided by the first feedback coefficient.
     const double scale = 1.0 / (1.0 + alpha);
     if (kind == FilterKind::low_pass) {

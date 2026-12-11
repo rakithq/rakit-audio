@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <numbers>
 #include <span>
 
@@ -29,13 +30,19 @@ inline double decibels(double gain) {
     return 20.0 * std::log10(gain);
 }
 
+enum class FilterShape : std::uint8_t {
+    low_pass,
+    high_pass,
+};
+
 // The gain of the 2-pole Butterworth low-pass filter after the bilinear
 // transform with a prewarped cutoff: 1 / sqrt(1 + (tan(pi f / fs) /
 // tan(pi fc / fs))^4). The high-pass filter has the ratio the other way.
-inline double butterworth_gain(bool low_pass, double frequency, double cutoff, double rate) {
+inline double butterworth_gain(FilterShape shape, double frequency, double cutoff, double rate) {
     const double warped = std::tan(std::numbers::pi * frequency / rate);
     const double warped_cutoff = std::tan(std::numbers::pi * cutoff / rate);
-    const double ratio = low_pass ? warped / warped_cutoff : warped_cutoff / warped;
+    const double ratio =
+        shape == FilterShape::low_pass ? warped / warped_cutoff : warped_cutoff / warped;
     return 1.0 / std::sqrt(1.0 + std::pow(ratio, 4.0));
 }
 

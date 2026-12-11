@@ -16,9 +16,9 @@ namespace rakit::audio::data {
 
 // Loads the file at `path` through `files` and parses it, with work memory
 // tagged RKAU_MEMORY_TAG_TEMPORARY. The host releases the file before this
-// returns. Gives each error to `sink`: Error::file_read when the host cannot
-// give the file, Error::invalid_file for a TOML error, and
-// Error::out_of_memory.
+// returns. Gives Error::file_read when the host cannot give the file,
+// Error::invalid_file for a TOML error, and Error::out_of_memory. The first
+// two also go to `sink`, with their place.
 [[nodiscard]] inline std::expected<TomlDocument, Error>
 load_toml_file(std::string_view path, const rkau_file_interface& files,
                const HostAllocator& allocator, const DiagnosticSink& sink) noexcept {
