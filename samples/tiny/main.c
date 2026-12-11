@@ -205,8 +205,8 @@ static int key_of(SDL_Keycode code) {
 }
 
 /* Runs the window until Esc, a close of the window, or the end of the
- * --auto script. */
-static void run(SDL_Renderer* renderer, Sample* sample, int automatic) {
+ * --auto script. Gives 1 when the --auto script ran to its end. */
+static int run(SDL_Renderer* renderer, Sample* sample, int automatic) {
     const uint64_t start = SDL_GetTicksNS();
     uint64_t last = start;
     size_t next_step = 0;
@@ -233,7 +233,7 @@ static void run(SDL_Renderer* renderer, Sample* sample, int automatic) {
                 ++next_step;
             }
             if (elapsed_ms >= AUTO_END_MS) {
-                running = 0;
+                return 1;
             }
         }
         /* The plays and stops reach the audio thread at the update. */
@@ -244,6 +244,7 @@ static void run(SDL_Renderer* renderer, Sample* sample, int automatic) {
         draw(renderer, sample);
         SDL_Delay(10);
     }
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -341,11 +342,18 @@ int main(int argc, char** argv) {
         goto done;
     }
 
-    run(renderer, &sample, automatic);
-    status =
-        sample.failures == 0 && (!automatic || (file_problems == 0 && counted.failed_loads == 0))
-            ? 0
-            : 1;
+    const int finished = run(renderer, &sample, automatic);
+    status = 0;
+    if (sample.failures != 0) {
+        fprintf(stderr, "%d calls failed\n", sample.failures);
+        status = 1;
+    }
+    if (automatic && (!finished || file_problems != 0 || counted.failed_loads != 0)) {
+        fprintf(stderr,
+                "--auto failed: script %s, %d errors or sound file warnings, %d files not read\n",
+                finished ? "finished" : "stopped early", file_problems, counted.failed_loads);
+        status = 1;
+    }
 
 done:
     /* The device stops its renders before the context goes. */
