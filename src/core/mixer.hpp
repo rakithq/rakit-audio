@@ -11,10 +11,10 @@ namespace rakit::audio {
 
 // The state of one voice. Only the audio thread reads or writes it.
 struct Voice {
-    VoiceSource source;
-    // The fraction of the play position in frames of the sound, as a 32.32
-    // fixed-point number, and the step for each output frame. The source
-    // keeps the whole frames.
+    // The play position in frames of the sound, as a 32.32 fixed-point
+    // number, and the step for each output frame. For a source that decodes
+    // while it plays, it holds only the fraction: the source keeps the whole
+    // frames.
     std::uint64_t position = 0;
     std::uint64_t step = 0;
     float gain = 1.0F;
@@ -25,6 +25,9 @@ struct Voice {
     bool active = false;
     // A stream block was late in the last block of the mix.
     bool late = false;
+    // Last, so that the fields that the mix loop uses for each frame are
+    // near the start of the slot.
+    VoiceSource source;
 };
 
 // One voice and its "finished" flag, which the audio thread sets when the
@@ -58,6 +61,8 @@ class Mixer {
   private:
     void apply(const Command& command) noexcept;
     void mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept;
+    template <bool Loop>
+    void mix_decoded(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept;
     // Mixes the frames of one voice from `cursor` (see mixer.cpp).
     template <class Cursor>
     void mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,

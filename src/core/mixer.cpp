@@ -1,5 +1,6 @@
 #include "core/mixer.hpp"
 
+#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
 #include "core/voice_source.hpp"
 
@@ -63,54 +64,30 @@ void set_fade_gain(Voice& voice) noexcept {
                  static_cast<float>(voice.fade_frames);
 }
 
-// Reads decoded samples directly, with the play position in a local
-// variable, so that the compiler can keep it in a register.
-class DecodedCursor {
-  public:
-    explicit DecodedCursor(const VoiceSource& source) noexcept
-        : samples_(source.decoded().samples()), frame_count_(source.decoded().frame_count()),
-          position_(source.decoded_position()), stereo_(source.decoded().channel_count() == 2),
-          loop_(source.loops()) {}
-
-    [[nodiscard]] SourceState start() const noexcept {
-        return position_ < frame_count_ ? SourceState::ready : SourceState::ended;
+// The frame at `index` of decoded samples, interpolated to the frame after
+// it by `fraction`. After the last frame, the sound goes to 0, or to the
+// first frame of a loop.
+template <bool Loop>
+Frame interpolate(const float* samples, std::size_t index, std::size_t sound_frames, bool stereo,
+                  float fraction) noexcept {
+    const bool at_end = index + 1 >= sound_frames;
+    const bool has_next = Loop || !at_end;
+    const std::size_t next = Loop && at_end ? 0 : index + 1;
+    if (stereo) {
+        const float left_now = samples[index * 2];
+        const float right_now = samples[(index * 2) + 1];
+        const float left_next = has_next ? samples[next * 2] : 0.0F;
+        const float right_next = has_next ? samples[(next * 2) + 1] : 0.0F;
+        return Frame{
+            .left = left_now + ((left_next - left_now) * fraction),
+            .right = right_now + ((right_next - right_now) * fraction),
+        };
     }
-    [[nodiscard]] Frame now() const noexcept { return frame(position_); }
-    // After the last frame, the sound goes to 0, or to the first frame of a
-    // loop.
-    [[nodiscard]] Frame next() const noexcept {
-        const std::size_t following = position_ + 1;
-        if (following < frame_count_) {
-            return frame(following);
-        }
-        return loop_ ? frame(0) : Frame{};
-    }
-    [[nodiscard]] SourceState advance(std::uint32_t frames) noexcept {
-        position_ += frames;
-        if (position_ >= frame_count_) {
-            if (!loop_) {
-                return SourceState::ended;
-            }
-            position_ %= frame_count_;
-        }
-        return SourceState::ready;
-    }
-    [[nodiscard]] std::size_t position() const noexcept { return position_; }
-
-  private:
-    [[nodiscard]] Frame frame(std::size_t index) const noexcept {
-        if (stereo_) {
-            return Frame{.left = samples_[index * 2], .right = samples_[(index * 2) + 1]};
-        }
-        return Frame{.left = samples_[index], .right = samples_[index]};
-    }
-
-    const float* samples_;
-    std::size_t frame_count_;
-    std::size_t position_;
-    bool stereo_;
-    bool loop_;
-};
+    const float now = samples[index];
+    const float following = has_next ? samples[next] : 0.0F;
+    const float value = now + ((following - now) * fraction);
+    return Frame{.left = value, .right = value};
+}
 
 // Reads the frames of a source that decodes while it plays.
 class DecodingCursor {
@@ -133,12 +110,67 @@ class DecodingCursor {
 void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept {
     VoiceSource& source = slot.voice.source;
     if (source.is_decoded()) {
-        DecodedCursor cursor(source);
-        mix_frames(slot, cursor, block, frame_count);
-        source.set_decoded_position(cursor.position());
+        if (source.loops()) {
+            mix_decoded<true>(slot, block, frame_count);
+        } else {
+            mix_decoded<false>(slot, block, frame_count);
+        }
     } else {
         DecodingCursor cursor(source);
         mix_frames(slot, cursor, block, frame_count);
+    }
+}
+
+// The same mix as mix_frames(), for decoded samples that the loop reads
+// directly: it is the most common voice, and this form is much faster
+// with GCC and Clang. A loop is a template argument, so that the loop of a
+// sound with no loop has no extra test. The whole frames of the play
+// position stay in voice.position too.
+template <bool Loop>
+void Mixer::mix_decoded(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept {
+    Voice& voice = slot.voice;
+    const codec::DecodedSound& sound = voice.source.decoded();
+    const float* samples = sound.samples();
+    const std::size_t sound_frames = sound.frame_count();
+    const bool stereo = sound.channel_count() == 2;
+    if ((voice.position >> fraction_bits) >= sound_frames) {
+        // A sound with no frames.
+        finish(slot);
+        return;
+    }
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        const std::size_t index = voice.position >> fraction_bits;
+        if (voice.fade_frames > 0) {
+            --voice.fade_left;
+            set_fade_gain(voice);
+        }
+        // Linear interpolation between this frame and the next one. After the
+        // last frame, the sound goes to 0, or to the first frame of a loop.
+        const float fraction = static_cast<float>(voice.position & fraction_mask) * fraction_scale;
+        const auto [left, right] =
+            interpolate<Loop>(samples, index, sound_frames, stereo, fraction);
+        // Mono and stereo sounds go to front left and front right, the first
+        // two channels of each output layout.
+        float* out = block + (std::size_t{frame} * channel_count_);
+        out[0] += left * voice.gain;
+        out[1] += right * voice.gain;
+        voice.position += voice.step;
+        if (voice.fade_frames > 0 && voice.fade_left == 0) {
+            finish(slot);
+            return;
+        }
+        // The voice finishes right after its last frame, so that the next
+        // update sees the end. A loop goes back by whole passes.
+        const std::size_t whole = voice.position >> fraction_bits;
+        if (whole >= sound_frames) {
+            if constexpr (!Loop) {
+                finish(slot);
+                return;
+            } else {
+                voice.position = (std::uint64_t{whole % sound_frames} << fraction_bits) |
+                                 (voice.position & fraction_mask);
+            }
+        }
     }
 }
 
