@@ -6,12 +6,13 @@ test compares the library with an independent reference. Each golden is a
 files are sound files that tests give to the library; this script also
 computes what the library must play from them. Run it from any folder:
 
-    python3 tests/golden/make_goldens.py
+    python3 tests/golden/make_goldens.py [--picks]
 """
 
 import math
 import pathlib
 import struct
+import sys
 
 SAMPLE_RATE = 48000
 FOLDER = pathlib.Path(__file__).resolve().parent
@@ -211,6 +212,24 @@ class Pcg32:
         return low if low == high else min(high, max(low, low + (high - low) * self.unit()))
 
 
+def pick(random, mode, count, last):
+    """The next variant of `mode` ("random" or "random_no_repeat"), with
+    `last` the variant before (None at the first pick)."""
+    if mode == "random" or last is None:
+        return random.below(count) if count > 1 else 0
+    variant = random.below(count - 1) if count > 2 else 0
+    return variant + 1 if variant >= last else variant
+
+
+def pick_order(seed, mode, count, plays):
+    random = Pcg32(seed)
+    order, last = [], None
+    for _ in range(plays):
+        last = pick(random, mode, count, last)
+        order.append(last)
+    return order
+
+
 def db_to_gain(db):
     return as_float32(10.0 ** (db / 20.0))
 
@@ -239,3 +258,11 @@ for play in range(8):
     for offset, value in enumerate(resample(steps[variant], CD_RATE, semitones)):
         mix[play * PLAY_SPACING + offset] += value * gain
 write_float_wav("event_variants_seed_2024", 2, [(value, value) for value in mix])
+
+
+# The pick orders that tests/capi/variant_tests.cpp expects (4 variants, 12
+# plays). Run the script with --picks to print them.
+if "--picks" in sys.argv:
+    for seed, mode in ((12345, "random"), (12345, "random_no_repeat"), (0, "random"),
+                       (7, "random")):
+        print(seed, mode, pick_order(seed, mode, 4, 12))

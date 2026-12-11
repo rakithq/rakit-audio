@@ -31,7 +31,7 @@ game thread, the audio device and its callback thread.
 2. The game thread and the audio thread share only fixed-size, lock-free
    state: a command queue from the game thread to the audio thread (one
    producer, one consumer), a marker notification queue from the audio
-   thread to the game thread, one "finished" flag for each voice slot, one
+   thread to the game thread, one "finished" value for each voice slot, one
    ring of stream blocks for each active stream, and a block of debug data
    that the audio thread writes and the game thread reads.
 3. No function takes a lock, waits, or allocates memory on the audio thread.
@@ -40,6 +40,11 @@ game thread, the audio device and its callback thread.
    the game thread loses nothing: the game thread keeps each change that
    does not fit and sends it at the next `rkau_context_update` (amended
    2026-12-10, with the first command queue).
+6. The "finished" value of a voice slot is the number of the start command
+   of the sound that stopped, not a flag. The game thread can then give a
+   voice that still plays to a new instance (a voice steal): a late stop
+   of the old sound cannot end the new instance (amended 2026-12-11, with
+   priorities and instance limits).
 4. The host must not call `rkau_context_destroy` while `rkau_context_render`
    runs. The host stops its audio callback first.
 5. This replaces rule 7.3 of docs/c-api-rules.md in this repository. Other

@@ -36,6 +36,10 @@ golden file and each replay of a host.
    `(2^32 - N) mod N` are skipped, then the result is the value mod N. A
    value in a range is `min + (max - min) * u`, with `u` the top 24 bits of
    one output times 2^-24, in double precision, kept inside the range.
+   "random" picks a number below the variant count. "random_no_repeat"
+   does the same for its first pick; after that it picks a number below
+   the count minus 1 and adds 1 when the number is not less than the last
+   variant, so that it skips over the last variant with one draw.
 6. `tests/golden/make_goldens.py` has its own copy of the generator and of
    the draws, written from this record and the PCG32 paper, not from the
    library code. Its output matches the demo vector of the PCG32 reference
