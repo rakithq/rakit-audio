@@ -58,6 +58,10 @@ class Mixer {
   private:
     void apply(const Command& command) noexcept;
     void mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept;
+    // Mixes the frames of one voice from `cursor` (see mixer.cpp).
+    template <class Cursor>
+    void mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,
+                    std::uint32_t frame_count) noexcept;
     // Counts a late stream block once for each time that a voice starves.
     void starve(Voice& voice) noexcept;
     static void finish(VoiceSlot& slot) noexcept;

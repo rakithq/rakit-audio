@@ -53,10 +53,92 @@ void Mixer::apply(const Command& command) noexcept {
     voice.fade_left = command.fade_frames;
 }
 
+namespace {
+
+// Reads decoded samples directly, with the play position in a local
+// variable, so that the compiler can keep it in a register.
+class DecodedCursor {
+  public:
+    explicit DecodedCursor(const VoiceSource& source) noexcept
+        : samples_(source.decoded().samples()), frame_count_(source.decoded().frame_count()),
+          position_(source.decoded_position()), stereo_(source.decoded().channel_count() == 2),
+          loop_(source.loops()) {}
+
+    [[nodiscard]] SourceState start() const noexcept {
+        return position_ < frame_count_ ? SourceState::ready : SourceState::ended;
+    }
+    [[nodiscard]] Frame now() const noexcept { return frame(position_); }
+    // After the last frame, the sound goes to 0, or to the first frame of a
+    // loop.
+    [[nodiscard]] Frame next() const noexcept {
+        const std::size_t following = position_ + 1;
+        if (following < frame_count_) {
+            return frame(following);
+        }
+        return loop_ ? frame(0) : Frame{};
+    }
+    [[nodiscard]] SourceState advance(std::uint32_t frames) noexcept {
+        position_ += frames;
+        if (position_ >= frame_count_) {
+            if (!loop_) {
+                return SourceState::ended;
+            }
+            position_ %= frame_count_;
+        }
+        return SourceState::ready;
+    }
+    [[nodiscard]] std::size_t position() const noexcept { return position_; }
+
+  private:
+    [[nodiscard]] Frame frame(std::size_t index) const noexcept {
+        if (stereo_) {
+            return Frame{.left = samples_[index * 2], .right = samples_[(index * 2) + 1]};
+        }
+        return Frame{.left = samples_[index], .right = samples_[index]};
+    }
+
+    const float* samples_;
+    std::size_t frame_count_;
+    std::size_t position_;
+    bool stereo_;
+    bool loop_;
+};
+
+// Reads the frames of a source that decodes while it plays.
+class DecodingCursor {
+  public:
+    explicit DecodingCursor(VoiceSource& source) noexcept : source_(&source) {}
+
+    [[nodiscard]] SourceState start() const noexcept { return source_->resume(); }
+    [[nodiscard]] Frame now() const noexcept { return source_->now(); }
+    [[nodiscard]] Frame next() const noexcept { return source_->next(); }
+    [[nodiscard]] SourceState advance(std::uint32_t frames) const noexcept {
+        return source_->advance(frames);
+    }
+
+  private:
+    VoiceSource* source_;
+};
+
+} // namespace
+
 void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept {
+    VoiceSource& source = slot.voice.source;
+    if (source.is_decoded()) {
+        DecodedCursor cursor(source);
+        mix_frames(slot, cursor, block, frame_count);
+        source.set_decoded_position(cursor.position());
+    } else {
+        DecodingCursor cursor(source);
+        mix_frames(slot, cursor, block, frame_count);
+    }
+}
+
+template <class Cursor>
+void Mixer::mix_frames(VoiceSlot& slot, Cursor& cursor, float* block,
+                       std::uint32_t frame_count) noexcept {
     Voice& voice = slot.voice;
-    VoiceSource& source = voice.source;
-    const SourceState state = source.resume();
+    const SourceState state = cursor.start();
     if (state == SourceState::ended) {
         // The end of the sound, also a sound with no frames.
         finish(slot);
@@ -74,11 +156,10 @@ void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexce
             voice.gain = voice.fade_start * static_cast<float>(voice.fade_left) /
                          static_cast<float>(voice.fade_frames);
         }
-        // Linear interpolation between this frame and the next one. After the
-        // last frame, the sound goes to 0.
+        // Linear interpolation between this frame and the next one.
         const float fraction = static_cast<float>(voice.position & fraction_mask) * fraction_scale;
-        const Frame now = source.now();
-        const Frame next = source.next();
+        const Frame now = cursor.now();
+        const Frame next = cursor.next();
         const float left = now.left + ((next.left - now.left) * fraction);
         const float right = now.right + ((next.right - now.right) * fraction);
         // Mono and stereo sounds go to front left and front right, the first
@@ -96,7 +177,7 @@ void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexce
         if (whole_frames > 0) {
             // The voice finishes right after its last frame, so that the next
             // update sees the end.
-            const SourceState moved = source.advance(whole_frames);
+            const SourceState moved = cursor.advance(whole_frames);
             if (moved == SourceState::ended) {
                 finish(slot);
                 return;

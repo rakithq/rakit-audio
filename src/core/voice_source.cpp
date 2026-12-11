@@ -79,7 +79,8 @@ SourceState VoiceSource::resume() noexcept {
 VoiceSource::Read VoiceSource::read(Frame& out) noexcept {
     switch (kind_) {
     case SourceKind::decoded:
-        return read_decoded(out);
+        // The mixer reads decoded samples directly.
+        return Read::end;
     case SourceKind::vorbis:
         return read_vorbis(out);
     case SourceKind::stream:
@@ -87,24 +88,6 @@ VoiceSource::Read VoiceSource::read(Frame& out) noexcept {
                                                     : read_stream_vorbis(out);
     }
     return Read::end;
-}
-
-VoiceSource::Read VoiceSource::read_decoded(Frame& out) noexcept {
-    const std::size_t frame_count = decoded_->frame_count();
-    if (read_index_ >= frame_count) {
-        if (!loop_ || frame_count == 0) {
-            return Read::end;
-        }
-        read_index_ = 0;
-    }
-    const float* samples = decoded_->samples();
-    if (channel_count_ == 2) {
-        out = Frame{.left = samples[read_index_ * 2], .right = samples[(read_index_ * 2) + 1]};
-    } else {
-        out = Frame{.left = samples[read_index_], .right = samples[read_index_]};
-    }
-    ++read_index_;
-    return Read::frame;
 }
 
 void VoiceSource::set_window(const codec::VorbisPacket& packet) noexcept {

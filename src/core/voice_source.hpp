@@ -79,6 +79,16 @@ class VoiceSource {
         return resume();
     }
 
+    // Decoded samples need no decode step: the mixer reads them directly,
+    // which is much faster for each frame. resume(), advance(), now() and
+    // next() are only for the other kinds.
+    [[nodiscard]] bool is_decoded() const noexcept { return kind_ == SourceKind::decoded; }
+    [[nodiscard]] const codec::DecodedSound& decoded() const noexcept { return *decoded_; }
+    [[nodiscard]] bool loops() const noexcept { return loop_; }
+    // The frame of the decoded samples at the play position.
+    [[nodiscard]] std::size_t decoded_position() const noexcept { return read_index_; }
+    void set_decoded_position(std::size_t position) noexcept { read_index_ = position; }
+
     // The frame at the play position.
     [[nodiscard]] Frame now() const noexcept { return now_; }
     // The frame after it, or silence after the last frame.
@@ -98,7 +108,6 @@ class VoiceSource {
     };
 
     [[nodiscard]] Read read(Frame& out) noexcept;
-    [[nodiscard]] Read read_decoded(Frame& out) noexcept;
     [[nodiscard]] Read read_vorbis(Frame& out) noexcept;
     [[nodiscard]] Read read_stream_wav(Frame& out) noexcept;
     [[nodiscard]] Read read_stream_vorbis(Frame& out) noexcept;
@@ -134,7 +143,7 @@ class VoiceSource {
     // pass ends, so that a broken file cannot loop with no end.
     std::uint64_t pass_frames_ = 0;
 
-    // decoded
+    // decoded: the samples, and the frame at the play position
     const codec::DecodedSound* decoded_ = nullptr;
     std::size_t read_index_ = 0;
 
