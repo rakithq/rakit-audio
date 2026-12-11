@@ -4,6 +4,7 @@
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
 #include "core/name_index.hpp"
 #include "data/event_reader.hpp"
@@ -50,9 +51,20 @@ struct Sound {
 };
 
 struct Event {
+    // The value of last_variant before the first pick.
+    static constexpr std::uint32_t no_variant = 0xFFFFFFFFU;
+
     OwnedText name;
-    // Null when the sound file of the event could not be used.
-    const Sound* sound = nullptr;
+    EventSettings settings;
+    // The variants whose sound file loaded: `variant_count` items of the
+    // variant list of the store from `first_variant`. 0 when the event plays
+    // no sound.
+    std::uint32_t first_variant = 0;
+    std::uint32_t variant_count = 0;
+    // The state of the pick, on the game thread: the last variant that
+    // played, and the next one of a sequence.
+    std::uint32_t last_variant = no_variant;
+    std::uint32_t next_variant = 0;
 };
 
 // The loaded event files: their events and the sounds that the events use.
@@ -82,23 +94,29 @@ class EventStore {
 
     // The event with `event_id`, or Error::invalid_argument for an id that
     // find() never gave.
-    [[nodiscard]] std::expected<const Event*, Error> event(std::uint32_t event_id) const noexcept;
+    [[nodiscard]] std::expected<Event*, Error> event(std::uint32_t event_id) noexcept;
+
+    // The sounds of the variants of `event`, in file order.
+    [[nodiscard]] std::span<const Sound* const> variants(const Event& event) const noexcept {
+        return variants_.span().subspan(event.first_variant, event.variant_count);
+    }
 
   private:
     [[nodiscard]] std::expected<OwnedText, Error> copy_text(std::string_view text) const noexcept;
     void release_text(OwnedText& text) const noexcept;
     [[nodiscard]] std::expected<const Sound*, Error>
-    find_or_load_sound(std::string_view event_file, const data::EventDefinition& definition,
+    find_or_load_sound(std::string_view event_file, const data::VariantDefinition& variant,
                        const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
     [[nodiscard]] std::expected<Sound, Error> read_sound(std::string_view path,
                                                          const rkau_file_interface& files) noexcept;
-    // Removes the events and sounds that a failed load added, and undoes its
-    // reads of older sounds.
-    void undo_load(std::span<Event> added, std::size_t sounds_before) noexcept;
+    // Removes the events, variants and sounds that a failed load added, and
+    // undoes its reads of older sounds.
+    void undo_load(std::span<Event> added, std::size_t variants_before,
+                   std::size_t sounds_before) noexcept;
     [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view path,
                                                          Sound&& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
-    add_events(std::string_view path, std::span<const data::EventDefinition> definitions,
+    add_events(std::string_view path, const data::EventFileDefinition& definitions,
                const rkau_file_interface& files, const DiagnosticSink& sink) noexcept;
 
     // The name of an event and the path of a sound, for the indexes.
@@ -118,6 +136,8 @@ class EventStore {
     HostAllocator allocator_;
     Array<Sound*> sounds_;
     Array<Event> events_;
+    // The variants of all events.
+    Array<const Sound*> variants_;
     Array<OwnedText> files_;
     NameIndex<EventName> event_names_;
     NameIndex<SoundPath> sound_paths_;

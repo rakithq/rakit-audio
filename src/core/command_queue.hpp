@@ -8,8 +8,20 @@
 
 namespace rakit::audio {
 
+// How the voice of a new instance plays its sound.
+struct VoiceStart {
+    const codec::DecodedSound* sound = nullptr;
+    // The step of the play position for each output frame, as a 32.32
+    // fixed-point number of frames of the sound.
+    std::uint64_t step = 0;
+    float gain = 1.0F;
+    std::uint32_t fade_in_frames = 0;
+    bool loop = false;
+};
+
 enum class CommandType : std::uint8_t {
-    // Start `sound` on `voice`.
+    // Start the sound of `start` on `voice`. A voice that plays stops at
+    // once for it.
     start,
     // Fade `voice` out over `fade_frames` frames, then stop it.
     stop,
@@ -19,7 +31,11 @@ enum class CommandType : std::uint8_t {
 struct Command {
     CommandType type = CommandType::start;
     std::uint32_t voice = 0;
-    const codec::DecodedSound* sound = nullptr;
+    // Start: the number of this start, which the mixer writes to the
+    // "finished" value of the voice when the voice stops.
+    std::uint32_t start_number = 0;
+    VoiceStart start;
+    // Stop: the frames of the fade out.
     std::uint32_t fade_frames = 0;
 };
 

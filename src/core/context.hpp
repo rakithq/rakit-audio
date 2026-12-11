@@ -7,6 +7,7 @@
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
+#include "core/random.hpp"
 #include "rakit_audio.h"
 
 #include <cstdint>
@@ -24,8 +25,10 @@ struct ContextSettings {
     std::uint32_t max_voices = 0;
     std::uint32_t max_instances = 0;
     std::uint32_t max_commands = 0;
+    std::uint64_t random_seed = 0;
     rkau_file_interface files{};
     rkau_diagnostic_callback diagnostics{};
+    rkau_notification_callback notifications{};
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -55,6 +58,8 @@ class Context {
 
     // True during load_event_file(), so also in its diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
+    // True during update(), so also in its notification callback.
+    [[nodiscard]] bool is_updating() const noexcept { return updating_; }
 
     // Game thread: loads an event file and its sound files.
     [[nodiscard]] std::expected<void, Error> load_event_file(std::string_view path) noexcept;
@@ -65,7 +70,14 @@ class Context {
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
-    void update() noexcept { instances_.update(); }
+    [[nodiscard]] std::expected<InstanceState, Error>
+    instance_state(std::uint64_t instance) const noexcept {
+        return instances_.state(instance);
+    }
+    // Game thread: moves the game logic forward by `delta_seconds` and
+    // gives the notifications. Gives Error::invalid_argument when a
+    // notification callback calls it.
+    [[nodiscard]] std::expected<void, Error> update(double delta_seconds) noexcept;
 
     // Fills `out_frames` with the next `frame_count` frames of the output:
     // interleaved samples, one for each output channel, for each frame. It
@@ -74,6 +86,9 @@ class Context {
 
   private:
     static void report(void* user_data, const Diagnostic& diagnostic) noexcept;
+    // `seconds` (0 or more) as frames of the output, rounded, at most the
+    // largest count.
+    [[nodiscard]] std::uint32_t seconds_to_frames(double seconds) const noexcept;
 
     HostAllocator allocator_;
     ContextSettings settings_;
@@ -82,9 +97,13 @@ class Context {
     Mixer mixer_;
     InstancePool instances_;
     EventStore events_;
+    Random random_;
     // The path of the file that the diagnostics are about, during a load.
     std::string_view diagnostics_file_;
     bool loading_ = false;
+    bool updating_ = false;
+    // The game time in seconds: the sum of the times of all updates.
+    double game_time_ = 0.0;
 };
 
 } // namespace rakit::audio

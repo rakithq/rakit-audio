@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -132,6 +133,114 @@ TEST_CASE("thread stress: the game thread plays and stops while the audio thread
     CHECK(bad_samples.load() == 0);
     CHECK(blocks.load() > 0);
     CHECK(all_ended);
+    rkau_context_destroy(context);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+namespace {
+
+// The game thread of the steal test: plays the two events in turns, stops
+// some instances and updates, for at least 4000 steps and until the audio
+// thread rendered 2000 blocks. Keeps each handle in `played`. Gives the
+// count of results that are not allowed.
+std::size_t play_steal_and_stop(rkau_context* context, rkau_event_id low, rkau_event_id high,
+                                const std::atomic<std::size_t>& blocks,
+                                std::vector<rkau_instance>& played) {
+    std::size_t unexpected_results = 0;
+    for (std::size_t step = 0; step < 4000 || blocks.load(std::memory_order_relaxed) < 2000;
+         ++step) {
+        rkau_instance instance = 0;
+        const rkau_result result = rkau_event_play(context, step % 3 == 0 ? high : low, &instance);
+        if (result == RKAU_OK) {
+            played.push_back(instance);
+        } else if (result != RKAU_ERROR_POOL_FULL && result != RKAU_ERROR_INSTANCE_LIMIT) {
+            ++unexpected_results;
+        }
+        if (step % 5 == 0 && !played.empty()) {
+            rkau_instance_stop(context, played[(step * 7) % played.size()], RKAU_FADE_EVENT);
+        }
+        if (rkau_context_update(context, 1.0F / 240.0F) != RKAU_OK) {
+            ++unexpected_results;
+        }
+        if (step % 64 == 0) {
+            std::this_thread::yield();
+        }
+    }
+    return unexpected_results;
+}
+
+// The handles of `played` that did not get exactly one ended notification.
+std::size_t wrong_notifications(const std::map<rkau_instance, int>& ended,
+                                const std::vector<rkau_instance>& played) {
+    std::size_t wrong = 0;
+    for (const rkau_instance instance : played) {
+        const auto found = ended.find(instance);
+        if (found == ended.end() || found->second != 1) {
+            ++wrong;
+        }
+    }
+    return wrong;
+}
+
+// Counts the ended notifications of each handle.
+void count_ended(void* user_data, const rkau_notification* notification) {
+    auto& ended = *static_cast<std::map<rkau_instance, int>*>(user_data);
+    ++ended[notification->instance];
+}
+
+} // namespace
+
+TEST_CASE("thread stress: voice steals, instance limits and notifications while rendering") {
+    TestHost host;
+    const std::optional<std::string> tone = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
+    const std::optional<std::string> cd_tone = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_44k_float_mono.wav");
+    REQUIRE(tone.has_value());
+    REQUIRE(cd_tone.has_value());
+    host.files.add("events.toml", "[events.low]\n"
+                                  "sounds = ['tone.wav', 'cd.wav']\n"
+                                  "priority = 0\nmax_instances = 3\nat_limit = 'stop_quietest'\n"
+                                  "volume_db = [-12, 0]\npitch_semitones = [-5, 5]\n"
+                                  "fade_in = 0.001\nfade_out = 0.002\nloop = true\n"
+                                  "[events.high]\n"
+                                  "sounds = ['cd.wav']\npick = 'random_no_repeat'\n"
+                                  "priority = 255\nmax_instances = 2\nat_limit = 'stop_oldest'\n"
+                                  "fade_out = 0.001\n");
+    host.files.add("tone.wav", *tone);
+    host.files.add("cd.wav", *cd_tone);
+    std::map<rkau_instance, int> ended;
+    rkau_context_desc desc = host.context_desc();
+    desc.max_voices = 4;
+    desc.max_instances = 16;
+    desc.max_commands = 8;
+    desc.notifications = rkau_notification_callback{.user_data = &ended, .notify = &count_ended};
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id low = 0;
+    rkau_event_id high = 0;
+    REQUIRE(rkau_event_find(context, "low", 3, &low) == RKAU_OK);
+    REQUIRE(rkau_event_find(context, "high", 4, &high) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+
+    std::vector<rkau_instance> played;
+    const std::size_t unexpected_results = play_steal_and_stop(context, low, high, blocks, played);
+    const bool all_ended = stop_and_wait(context, played);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
+    // Each instance gave exactly one ended notification.
+    CHECK(wrong_notifications(ended, played) == 0);
+    CHECK(ended.size() == played.size());
     rkau_context_destroy(context);
     CHECK(host.allocator.live_allocations() == 0);
 }

@@ -76,7 +76,7 @@ Result get_version() {
 // with a missing sound still plays, but it renders silence.
 void fail_on_diagnostic(void* user_data, const rkau_diagnostic* diagnostic) noexcept {
     *static_cast<bool*>(user_data) = true;
-    std::fprintf(stderr, "render_64_voices: %.*s\n", static_cast<int>(diagnostic->message_length),
+    std::fprintf(stderr, "render benchmark: %.*s\n", static_cast<int>(diagnostic->message_length),
                  diagnostic->message);
 }
 
@@ -118,17 +118,19 @@ struct MemoryFiles {
 };
 
 // 100 samples of 20 render blocks of 512 stereo frames at 48 kHz, with 64
-// voices of a 16-bit mono WAV file that play the whole time. Before each
-// sample, untimed, the voices stop and 64 new ones start.
-Result render_64_voices() {
+// voices of a 16-bit mono WAV file at `file_rate` that play the whole time,
+// with the event settings `settings`. Before each sample, untimed, the
+// voices stop and 64 new ones start.
+Result render_voices(std::string_view name, std::uint32_t file_rate, std::string_view settings) {
     constexpr int samples = 100;
     constexpr int blocks = 20;
     constexpr std::uint32_t block_frames = 512;
     constexpr int voices = 64;
     CountingAllocator allocator;
     MemoryFiles files;
-    files.tone =
-        rakit::test::make_wav(rakit::test::WavSpec{}, rakit::test::sine(48000, 1, 440.0, 0.25));
+    files.events += settings;
+    files.tone = rakit::test::make_wav(rakit::test::WavSpec{.sample_rate = file_rate},
+                                       rakit::test::sine(file_rate, 1, 440.0, 0.25, file_rate));
     rkau_context_desc desc;
     std::memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
@@ -147,7 +149,8 @@ Result render_64_voices() {
     if (rkau_context_create(&desc, &context) != RKAU_OK ||
         rkau_event_file_load(context, "events.toml", 11) != RKAU_OK ||
         rkau_event_find(context, "tone", 4, &event) != RKAU_OK || got_diagnostic) {
-        std::fputs("render_64_voices: the context or its event file did not load\n", stderr);
+        std::fprintf(stderr, "%.*s: the context or its event file did not load\n",
+                     static_cast<int>(name.size()), name.data());
         rkau_context_destroy(context);
         result.times.push_back(0.0);
         result.failed = true;
@@ -180,6 +183,18 @@ Result render_64_voices() {
     return result;
 }
 
+// Sounds at the output rate with no pitch: each frame of the output is a
+// frame of the sound.
+Result render_64_voices() {
+    return render_voices("render_64_voices", 48000, "");
+}
+
+// Sounds at 44.1 kHz with a random pitch: each frame of the output goes
+// through the resampler.
+Result render_64_voices_pitched() {
+    return render_voices("render_64_voices_pitched", 44100, "pitch_semitones = [-3, 3]\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -190,9 +205,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 2> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 3> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
+        {"render_64_voices_pitched", render_64_voices_pitched},
     }};
     int status = 0;
     for (const auto& [name, run] : benchmarks) {

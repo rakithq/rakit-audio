@@ -42,6 +42,8 @@ inline rkau_result to_result(Error error) noexcept {
         return RKAU_ERROR_POOL_FULL;
     case Error::stale_handle:
         return RKAU_ERROR_STALE_HANDLE;
+    case Error::instance_limit:
+        return RKAU_ERROR_INSTANCE_LIMIT;
     }
     std::unreachable();
 }

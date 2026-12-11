@@ -1,34 +1,96 @@
 #pragma once
 
-#include "codec/wav.hpp"
 #include "core/command_queue.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/mixer.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
 
 namespace rakit::audio {
 
+// The rules of an event for a new instance: its priority and its instance
+// limit.
+struct PlayRules {
+    std::uint32_t event = 0;
+    std::uint8_t priority = default_priority;
+    std::uint32_t max_instances = 0;
+    LimitBehavior at_limit = LimitBehavior::skip;
+};
+
+// All that a new instance needs.
+struct InstanceStart {
+    PlayRules rules;
+    VoiceStart voice;
+    // The fade out of the event, for a stop with the fade of the event and
+    // for a stop by the instance limit.
+    std::uint32_t fade_out_frames = 0;
+};
+
+// The fade out of the last stop command of an instance, as the game thread
+// knows it.
+struct StopFade {
+    // A stop command went to the mixer.
+    bool sent = false;
+    // The game time when it went, the fade volume at that time, and the
+    // fade time.
+    double time = 0.0;
+    float volume = 1.0F;
+    double seconds = 0.0;
+};
+
+// The state of an instance on the game thread.
+enum class InstancePhase : std::uint8_t {
+    // The slot has no instance.
+    free,
+    // The instance plays, or starts at the next update.
+    playing,
+    // The instance fades out after a stop.
+    stopping,
+    // The instance ended. Its "ended" notification waits for the next
+    // update, which then frees the slot.
+    ended,
+};
+
 // One event instance. Only the game thread reads or writes it.
 struct Instance {
     // Counts the uses of this slot, so that a handle of an earlier use is
     // stale. Never 0, so that no handle is 0.
     std::uint32_t generation = 1;
-    bool in_use = false;
+    InstancePhase phase = InstancePhase::free;
     // The start command went to the mixer.
     bool start_sent = false;
-    // A stop waits for the next update, with this fade.
+    // A stop command waits for the next update, with this fade.
     bool stop_requested = false;
     std::uint32_t fade_frames = 0;
     bool in_pending = false;
     std::uint32_t next_pending = 0;
     // The voice of the instance, or no_index for an event with no sound.
     std::uint32_t voice = 0;
-    const codec::DecodedSound* sound = nullptr;
+    // The voice came from another instance whose sound can still play on
+    // it, until the start command of this instance replaces that sound.
+    bool voice_busy = false;
+    // The number of the start command of the voice.
+    std::uint32_t start_number = 0;
+    InstanceStart start;
+    // Counts the plays, so that a lower number is an older instance.
+    std::uint64_t play_number = 0;
+    // The game time when the start command went.
+    double start_time = 0.0;
+    // The fade out of the last stop command that went.
+    StopFade stop_fade;
     // The next free slot, while this one is free.
     std::uint32_t next_free = 0;
+};
+
+// The state of an instance for the C API.
+enum class InstanceState : std::uint8_t {
+    ended,
+    playing,
+    stopping,
 };
 
 // The event instances and the voices that they use, on the game thread. Play
@@ -39,32 +101,96 @@ class InstancePool {
     // The value of an index that names nothing.
     static constexpr std::uint32_t no_index = 0xFFFFFFFFU;
 
-    // `free_voices` is work memory with one entry for each voice.
-    InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
-                 std::span<std::uint32_t> free_voices, CommandQueue& commands) noexcept;
+    // What a play must do before its instance can start: which instance the
+    // instance limit stops, and which instance gives its voice.
+    struct PlayPlan {
+        std::uint32_t limit_victim = no_index;
+        std::uint32_t voice_victim = no_index;
+        bool needs_voice = false;
+    };
 
-    // Starts a new instance of a sound at the next update, and gives its
-    // handle. `sound` can be null: the instance then ends at the next update.
-    // Gives Error::pool_full when no instance or no voice is free.
-    [[nodiscard]] std::expected<std::uint64_t, Error>
-    play(const codec::DecodedSound* sound) noexcept;
+    // `free_voices` is work memory with one entry for each voice.
+    // `sample_rate` is the rate of the output, for the fade times.
+    InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
+                 std::span<std::uint32_t> free_voices, CommandQueue& commands,
+                 std::uint32_t sample_rate) noexcept;
+
+    // Checks that a new instance with `rules` can start, and plans the
+    // stops that it needs. Changes nothing. Gives Error::instance_limit
+    // when the event is at its limit and skips new instances, and
+    // Error::pool_full when no instance is free, or no voice is free and
+    // no instance with a lower priority has one.
+    [[nodiscard]] std::expected<PlayPlan, Error> plan(const PlayRules& rules,
+                                                      bool needs_voice) const noexcept;
+
+    // Starts a new instance at the next update, after the stops of `plan`,
+    // and gives its handle. The sound of `start` can be null: the instance
+    // then ends at the next update.
+    std::uint64_t play(const PlayPlan& plan, const InstanceStart& start) noexcept;
 
     // Stops an instance at the next update, with a fade of `fade_frames`
-    // frames. Gives Error::invalid_argument for a handle that was never
-    // given, and Error::stale_handle for an instance that ended.
-    [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle,
-                                                  std::uint32_t fade_frames) noexcept;
+    // frames, or with the fade out of its event when `event_fade` is true.
+    // Gives Error::invalid_argument for a handle that was never given, and
+    // Error::stale_handle for an instance that ended.
+    [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle, std::uint32_t fade_frames,
+                                                  bool event_fade) noexcept;
 
-    // Frees the instances whose voices finished, then sends the waiting
-    // starts and stops in call order. When the queue is full, the rest
-    // waits for the next update.
-    void update() noexcept;
+    // The state of the instance of `handle`. Gives Error::invalid_argument
+    // for a handle that was never given.
+    [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
+
+    // Moves the game time to `time` seconds. Ends the instances whose voices
+    // finished, then sends the waiting starts and stops in call order. When
+    // the queue is full, the rest waits for the next update.
+    void update(double time) noexcept;
+
+    // Calls `notify(handle, event)` for each instance that ended since the
+    // last call, and frees its slot first. `notify` can play and stop.
+    template <class Notify> void notify_ended(const Notify& notify) noexcept {
+        for (std::size_t index = 0; index < instances_.size(); ++index) {
+            if (instances_[index].phase == InstancePhase::ended) {
+                const auto slot = static_cast<std::uint32_t>(index);
+                const std::uint64_t handle = handle_of(slot);
+                const std::uint32_t event = instances_[index].start.rules.event;
+                free_instance(slot);
+                notify(handle, event);
+            }
+        }
+    }
 
   private:
     // The instance of `handle`: Error::invalid_argument for a handle that
     // was never given, Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<Instance*, Error> find(std::uint64_t handle) noexcept;
+    // The slot of `handle`, or Error::invalid_argument for a handle that was
+    // never given: generation 0, an index outside the pool, or a generation
+    // of the slot that no play gave yet.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    issued_slot(std::uint64_t handle) const noexcept;
+    [[nodiscard]] std::uint64_t handle_of(std::uint32_t index) const noexcept;
+    // The instance that the limit of `rules` stops, or no_index.
+    [[nodiscard]] std::uint32_t limit_victim(const PlayRules& rules) const noexcept;
+    // The instance with a lower priority than `priority` that gives its
+    // voice, or no_index.
+    [[nodiscard]] std::uint32_t voice_victim(std::uint8_t priority) const noexcept;
+    // The volume of an instance as the game thread knows it: its gain and
+    // its fade at the game time.
+    [[nodiscard]] float loudness(const Instance& instance) const noexcept;
+    // The fade volume of an instance that the game thread expects: the one
+    // of the mixer, or 0 for a stop with no fade that waits for the next
+    // update.
+    [[nodiscard]] float fade_volume(const Instance& instance) const noexcept;
+    // The fade volume that the mixer plays at the game time: a stop that
+    // waits for the next update does not change it yet.
+    [[nodiscard]] float mixer_fade_volume(const Instance& instance) const noexcept;
+    // Sends the waiting start and stop of a pending instance, or ends an
+    // instance that never started. Gives false when the queue is full.
+    [[nodiscard]] bool send_commands(std::uint32_t index) noexcept;
+    // Marks an instance to stop with `fade_frames` at the next update.
+    void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     void add_pending(std::uint32_t index) noexcept;
+    // Ends an instance: its voice is free, and its notification waits.
+    void end_instance(std::uint32_t index) noexcept;
     void free_instance(std::uint32_t index) noexcept;
     void free_voice(std::uint32_t voice) noexcept;
 
@@ -76,6 +202,13 @@ class InstancePool {
     std::uint32_t first_free_ = no_index;
     std::uint32_t first_pending_ = no_index;
     std::uint32_t last_pending_ = no_index;
+    // The number of the last start command. 0 is never a start number, so
+    // that the "finished" value of a voice that never played matches none.
+    std::uint32_t start_count_ = 0;
+    std::uint64_t play_count_ = 0;
+    double sample_rate_;
+    // The game time in seconds: the sum of the times of all updates.
+    double time_ = 0.0;
 };
 
 } // namespace rakit::audio

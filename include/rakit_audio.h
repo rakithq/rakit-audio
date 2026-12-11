@@ -112,7 +112,12 @@ enum {
      * @brief A handle names an event instance that ended. The function
      * changes nothing.
      */
-    RKAU_ERROR_STALE_HANDLE = 10
+    RKAU_ERROR_STALE_HANDLE = 10,
+    /**
+     * @brief The event has its max_instances playing instances, and its
+     * at_limit is "skip": the new instance does not start.
+     */
+    RKAU_ERROR_INSTANCE_LIMIT = 11
 };
 
 /* ------------------------------------------------------------------------
@@ -129,7 +134,10 @@ enum {
      * and commands. Their sizes come from rkau_context_desc.
      */
     RKAU_MEMORY_TAG_POOL = 1,
-    /** @brief The events of loaded event files, with their names and paths. */
+    /**
+     * @brief The events of loaded event files, with their names, settings,
+     * variants and paths.
+     */
     RKAU_MEMORY_TAG_EVENT = 2,
     /** @brief The decoded samples of sound files. */
     RKAU_MEMORY_TAG_SOUND = 3,
@@ -260,6 +268,70 @@ typedef struct rkau_diagnostic_callback {
 } rkau_diagnostic_callback;
 
 /* ------------------------------------------------------------------------
+ * Ids, handles and notifications
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a sound event of a context. 0 is never an event id.
+ */
+typedef uint32_t rkau_event_id;
+
+/**
+ * @brief Names one event instance. 0 is never a handle. A handle of an
+ * instance that ended is stale: functions give RKAU_ERROR_STALE_HANDLE for it
+ * and change nothing, except rkau_instance_get_state.
+ */
+typedef uint64_t rkau_instance;
+
+/** @brief What a notification tells. */
+typedef uint32_t rkau_notification_type;
+enum {
+    /**
+     * @brief An event instance ended: its sound finished, or it stopped, or
+     * it never started. Each instance gives this notification once.
+     */
+    RKAU_NOTIFICATION_ENDED = 0
+};
+
+/**
+ * @brief A message from the library to the game, for example "this instance
+ * ended".
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The struct is valid only during the call to
+ * the callback.
+ */
+typedef struct rkau_notification {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief What the notification tells, for example RKAU_NOTIFICATION_ENDED. */
+    rkau_notification_type type;
+    /** @brief The handle of the instance. It is stale at the time of the call. */
+    rkau_instance instance;
+    /** @brief The event of the instance. */
+    rkau_event_id event;
+} rkau_notification;
+
+/**
+ * @brief The host callback for notifications. The library calls it only on
+ * the game thread, during rkau_context_update.
+ *
+ * The callback can call rkau_event_play, rkau_instance_stop,
+ * rkau_instance_get_state and the other game thread functions of the
+ * context, except rkau_context_update, rkau_event_file_load and
+ * rkau_context_destroy: these give RKAU_ERROR_INVALID_ARGUMENT and do
+ * nothing. A play in the callback starts at the next rkau_context_update.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_notification_callback {
+    /** @brief A value that the library gives back to the callback. */
+    void* user_data;
+    /** @brief Gets one notification. Null: the library gives no notifications. */
+    void (*notify)(void* user_data, const rkau_notification* notification);
+} rkau_notification_callback;
+
+/* ------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------ */
 
@@ -342,6 +414,17 @@ typedef struct rkau_context_desc {
      * Changes that do not fit wait for the next rkau_context_update.
      */
     uint32_t max_commands;
+    /**
+     * @brief The seed of the random values of the context: variant picks,
+     * volumes and pitches. The same seed and the same calls give the same
+     * sound. 0 gives a fixed default seed.
+     */
+    uint64_t random_seed;
+    /**
+     * @brief The callback for notifications, for example when an instance
+     * ends. All zero: no notifications.
+     */
+    rkau_notification_callback notifications;
 } rkau_context_desc;
 
 /**
@@ -364,8 +447,9 @@ RKAU_API rkau_result rkau_context_create(const rkau_context_desc* desc, rkau_con
  *
  * @param context The context, or null. A null context does nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT when the diagnostics
- * callback of a load of this context calls it: the load still uses the
- * context, so the function does nothing.
+ * callback of a load or the notification callback of an update of this
+ * context calls it: the load or the update still uses the context, so the
+ * function does nothing.
  */
 RKAU_API rkau_result rkau_context_destroy(rkau_context* context);
 
@@ -393,12 +477,17 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * frame of the game, on the game thread.
  *
  * It sends the plays and stops since the last update to the audio thread,
- * and ends the event instances whose sound stopped. It allocates no memory.
+ * ends the event instances whose sound stopped, and gives an
+ * RKAU_NOTIFICATION_ENDED notification for each instance that ended since
+ * the last update. These notifications come from the states of the
+ * instances, not from a queue, so none is ever lost. It allocates no memory.
  *
  * @param context The context.
  * @param delta_seconds The game time since the last update, 0 or more. The
- * host controls the time, so that it can pause the game logic.
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ * host controls the time, so that it can pause the game logic. Fades in
+ * game time give the volume that "stop_quietest" and the priority compare.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
+ * notification callback calls it).
  */
 RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seconds);
 
@@ -407,28 +496,42 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief Names a sound event of a context. 0 is never an event id.
- */
-typedef uint32_t rkau_event_id;
-
-/**
- * @brief Names one event instance. 0 is never a handle. A handle of an
- * instance that ended is stale: functions give RKAU_ERROR_STALE_HANDLE for it
- * and change nothing.
- */
-typedef uint64_t rkau_instance;
-
-/**
  * @brief Loads an event file (TOML) and the sound files of its events
  * through the file interface of the context.
  *
- * Each event is a table [events.NAME] with `sounds`, a list of paths
- * relative to the folder of the event file, and an optional `bus`. A sound
- * file is a WAV file with 16-bit or 24-bit PCM or 32-bit float samples, 1
- * or 2 channels, and 1000 to 384000 frames per second. The diagnostics
- * callback gets each warning and error. A missing or broken sound file, or
- * an event with no sound path, is a warning: the event loads and plays no
- * sound. On failure, the context does not change.
+ * Each event is a table [events.NAME] with these keys, all optional:
+ *
+ * - `sounds`: a list of paths relative to the folder of the event file, the
+ *   variants of the event.
+ * - `pick`: how each new instance picks its variant: "random" (the
+ *   default), "random_no_repeat" (never the last variant again) or
+ *   "sequence" (file order, then again from the first).
+ * - `volume_db`: a number, or a list [min, max] for a random value for each
+ *   new instance, from -96 to 24. The default is 0.
+ * - `pitch_semitones`: a number, or a list [min, max] for a random value
+ *   for each new instance, from -24 to 24. The default is 0.
+ * - `fade_in`, `fade_out`: seconds, 0 or more. `fade_out` applies to a
+ *   stop with RKAU_FADE_EVENT and to a stop by the instance limit.
+ * - `loop`: true plays the picked variant again with no gap until a stop.
+ * - `priority`: 0 to 255, the default is 128. When all voices play, a new
+ *   instance takes the voice of an instance with a lower priority.
+ * - `max_instances`: the most playing instances of the event, 0 (the
+ *   default) for no limit. Instances that fade out after a stop do not
+ *   count.
+ * - `at_limit`: what a play at the limit does: "skip" (the default: the
+ *   play gives RKAU_ERROR_INSTANCE_LIMIT), "stop_oldest" or
+ *   "stop_quietest" (that instance fades out with `fade_out`). When no voice
+ *   is free, that instance gives its voice to the new instance and ends at
+ *   once if `fade_out` is 0, or if no instance with a lower priority has a
+ *   voice.
+ * - `bus`: only "master" in this version.
+ *
+ * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
+ * samples, 1 or 2 channels, and 1000 to 384000 frames per second. The
+ * diagnostics callback gets each warning and error. A missing or broken
+ * sound file is a warning: the event loads without that variant. An event
+ * with no usable variant loads and plays no sound. A known key with a wrong
+ * type or value is an error. On failure, the context does not change.
  *
  * @param context The context.
  * @param path The path of the event file (UTF-8, `path_length` bytes, with
@@ -459,12 +562,24 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * @brief Plays a new instance of a sound event. The sound starts at the
  * next rkau_context_update.
  *
+ * The play picks a variant and draws the random volume and pitch, in this
+ * order, from the random values of the context (rkau_context_desc,
+ * `random_seed`). At the instance limit of the event, it skips or stops an
+ * instance as `at_limit` says. When no voice is free, the new instance
+ * takes the voice of the playing instance with the lowest priority below
+ * its own, the quietest of those, then the oldest. That instance ends at
+ * once, with no fade. At the instance limit, the instance that the limit
+ * stops can give its voice first (see `at_limit` in rkau_event_file_load). A play that fails
+ * changes nothing and draws no random value.
+ *
  * @param context The context.
  * @param event An id from rkau_event_find.
  * @param out_instance Gets the handle of the new instance, or 0 on failure.
  * Can be null when the host does not need the handle (fire and forget).
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_POOL_FULL
- * (no free instance or voice).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT, RKAU_ERROR_POOL_FULL (no
+ * free instance, or no free voice and no voice of a lower priority; an
+ * instance that ended keeps its slot until the next rkau_context_update
+ * gives its notification) or RKAU_ERROR_INSTANCE_LIMIT.
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);
@@ -474,19 +589,60 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  * ------------------------------------------------------------------------ */
 
 /**
+ * @brief A fade time for rkau_instance_stop: the `fade_out` of the event of
+ * the instance.
+ */
+#define RKAU_FADE_EVENT (-1.0f)
+
+/**
  * @brief Stops an event instance with a fade out. The fade starts at the
  * next rkau_context_update. A second stop starts a new fade from the volume
  * at that time.
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play.
- * @param fade_seconds The time of the fade, 0 or more. The volume goes down
- * in a straight line to 0. 0 stops the instance at once.
+ * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
+ * the `fade_out` of the event. The volume goes down in a straight line to
+ * 0. 0 stops the instance at once.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
  * RKAU_ERROR_STALE_HANDLE.
  */
 RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
                                         float fade_seconds);
+
+/** @brief The state of an event instance. */
+typedef uint32_t rkau_instance_state;
+enum {
+    /**
+     * @brief The instance ended: its sound finished, it stopped, or it never
+     * started. Its handle is stale.
+     */
+    RKAU_INSTANCE_STATE_ENDED = 0,
+    /** @brief The instance plays, or starts at the next rkau_context_update. */
+    RKAU_INSTANCE_STATE_PLAYING = 1,
+    /**
+     * @brief The instance keeps its play position but makes no sound. This
+     * version makes no virtual instances.
+     */
+    RKAU_INSTANCE_STATE_VIRTUAL = 2,
+    /** @brief The instance fades out after a stop, and then ends. */
+    RKAU_INSTANCE_STATE_STOPPING = 3
+};
+
+/**
+ * @brief Gives the state of an event instance, as the game thread knows it.
+ * The function does no work with the audio thread: the state changes only at
+ * rkau_event_play, rkau_instance_stop and rkau_context_update.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play. A handle of an instance that
+ * ended gives RKAU_INSTANCE_STATE_ENDED, not an error.
+ * @param out_state Gets the state, or RKAU_INSTANCE_STATE_ENDED on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0 and
+ * for a handle that rkau_event_play never gave).
+ */
+RKAU_API rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
+                                             rkau_instance_state* out_state);
 
 #ifdef __cplusplus
 }
