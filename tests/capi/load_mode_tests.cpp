@@ -343,3 +343,27 @@ TEST_CASE("render allocates no memory while compressed and stream sounds play an
     CHECK(rakit::test::global_new_calls() == new_before);
     CHECK(std::ranges::any_of(block, [](float sample) { return sample != 0.0F; }));
 }
+
+TEST_CASE("a looped vorbis event with no audio ends, in each load mode") {
+    const std::string bytes = fixture("input_vorbis_loop_stereo.ogg");
+    // The first two pages hold the three headers.
+    const std::string headers = bytes.substr(0, 4376);
+    for (const std::string_view mode : {"compressed", "decoded", "stream"}) {
+        TestHost host;
+        host.files.add("events.toml", "[events.a]\nsounds = ['a.ogg']\nloop = true\nload = '" +
+                                          std::string(mode) + "'\n");
+        host.files.add("a.ogg", headers);
+        host.streams.add("a.ogg", headers);
+        const Context context(host.context_desc());
+        REQUIRE(context.ok());
+        REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
+        CHECK(host.diagnostics.text().empty());
+        rkau_instance instance = 0;
+        REQUIRE(rkau_event_play(context.get(), find(context.get(), "a"), &instance) == RKAU_OK);
+        for (int step = 0; step < 3; ++step) {
+            rkau_context_update(context.get(), 0.0F);
+            CHECK(peak(render(context.get(), 1024)) == 0.0F);
+        }
+        CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    }
+}

@@ -244,6 +244,11 @@ void MemoryStreams::refuse_reads(bool refused) {
     refused_ = refused;
 }
 
+void MemoryStreams::short_reads(bool short_read) {
+    const std::scoped_lock lock(mutex_);
+    short_ = short_read;
+}
+
 rkau_stream_interface MemoryStreams::interface() noexcept {
     return rkau_stream_interface{
         .user_data = this,
@@ -379,8 +384,16 @@ void MemoryStreams::close(void* user_data, void* stream) noexcept {
 
 void MemoryStreams::finish(const Read& read, bool failed) {
     std::size_t copied = 0;
+    bool short_read = false;
+    {
+        const std::scoped_lock lock(mutex_);
+        short_read = short_;
+    }
     if (!failed && read.offset <= read.file->size()) {
         copied = std::min<std::size_t>(read.size, read.file->size() - read.offset);
+        if (short_read && copied > 0) {
+            --copied;
+        }
         std::memcpy(read.buffer, read.file->data() + read.offset, copied);
     }
     // The count goes down first: the library can close the stream as soon

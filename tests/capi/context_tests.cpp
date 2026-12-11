@@ -281,3 +281,75 @@ TEST_CASE("context create makes contexts that do not share memory") {
     CHECK(first_host.allocator.live_allocations() == 0);
     CHECK(second_host.allocator.live_allocations() == 0);
 }
+
+TEST_CASE("context create takes the stream and decoder settings at their limits") {
+    TestHost host;
+    rkau_context* context = nullptr;
+    rkau_context_desc desc = host.context_desc();
+    desc.max_streams = 1;
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    desc.max_decoders = 1;
+    desc.decoder_memory_size = RKAU_MIN_DECODER_MEMORY_SIZE;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_STREAM) >=
+          std::size_t{RKAU_MIN_STREAM_BLOCK_SIZE} * (RKAU_MIN_STREAM_BLOCKS_AHEAD + 1));
+    CHECK(rkau_context_destroy(context) == RKAU_OK);
+    desc.stream_block_size = RKAU_MAX_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MAX_STREAM_BLOCKS_AHEAD;
+    desc.decoder_memory_size = RKAU_MAX_DECODER_MEMORY_SIZE;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    CHECK(rkau_context_destroy(context) == RKAU_OK);
+    // The defaults: 16 streams of 5 blocks of 32 KiB.
+    const rkau_context_desc defaults = host.context_desc();
+    CHECK(rkau_context_create(&defaults, &context) == RKAU_OK);
+    CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_STREAM) >= std::size_t{16} * 5 * 32768);
+    CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_POOL) >= std::size_t{32} * 262144);
+    CHECK(rkau_context_destroy(context) == RKAU_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("context create rejects stream and decoder settings out of range") {
+    TestHost host;
+    for (int field = 0; field < 9; ++field) {
+        rkau_context_desc desc = host.context_desc();
+        switch (field) {
+        case 0:
+            desc.max_streams = RKAU_MAX_POOL_SIZE + 1;
+            break;
+        case 1:
+            desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE - 1;
+            break;
+        case 2:
+            desc.stream_block_size = RKAU_MAX_STREAM_BLOCK_SIZE + 1;
+            break;
+        case 3:
+            desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD - 1;
+            break;
+        case 4:
+            desc.stream_blocks_ahead = RKAU_MAX_STREAM_BLOCKS_AHEAD + 1;
+            break;
+        case 5:
+            desc.max_decoders = RKAU_MAX_POOL_SIZE + 1;
+            break;
+        case 6:
+            desc.decoder_memory_size = RKAU_MIN_DECODER_MEMORY_SIZE - 1;
+            break;
+        case 7:
+            desc.decoder_memory_size = RKAU_MAX_DECODER_MEMORY_SIZE + 1;
+            break;
+        default:
+            // A stream interface needs all three functions.
+            desc.streams.close = nullptr;
+            break;
+        }
+        rkau_context* context = nullptr;
+        CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_ARGUMENT);
+        CHECK(context == nullptr);
+    }
+    rkau_context_desc desc = host.context_desc();
+    desc.streams.read = nullptr;
+    rkau_context* context = nullptr;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(host.allocator.total_allocations() == 0);
+}

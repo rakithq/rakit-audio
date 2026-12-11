@@ -339,6 +339,23 @@ TEST_CASE("a failed stream read stops the sound of the stream") {
     CHECK(streamed.host.streams.errors() == 0);
 }
 
+TEST_CASE("a stream read with fewer bytes than asked stops the sound of the stream") {
+    StreamHost streamed("sweep.ogg", fixture("input_vorbis_sweep_mono.ogg"), "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = 2;
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    streamed.update();
+    CHECK(peak(render(streamed.context, 4096)) > 0.0F);
+    streamed.host.streams.short_reads(true);
+    for (int step = 0; step < 50; ++step) {
+        streamed.update();
+        render(streamed.context, 4096);
+    }
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    CHECK(streamed.host.streams.open_streams() == 0);
+}
+
 TEST_CASE("a failed first stream read ends the instance, and the stream closes") {
     StreamHost streamed("loop.ogg", fixture("input_vorbis_loop_stereo.ogg"), "");
     streamed.host.streams.fail_reads(true);

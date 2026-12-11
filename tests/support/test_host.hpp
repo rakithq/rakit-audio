@@ -145,6 +145,8 @@ class MemoryStreams {
     void fail_reads(bool failed);
     // When true, each read call returns an error and takes no read.
     void refuse_reads(bool refused);
+    // When true, each later read completes with one byte less than asked.
+    void short_reads(bool short_read);
 
     // The C API view of these streams.
     rkau_stream_interface interface() noexcept;
@@ -198,6 +200,7 @@ class MemoryStreams {
     bool held_ = false;
     bool failed_ = false;
     bool refused_ = false;
+    bool short_ = false;
     bool stopping_ = false;
     std::size_t total_reads_ = 0;
     std::size_t open_count_ = 0;
