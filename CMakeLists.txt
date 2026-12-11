@@ -31,6 +31,7 @@ add_library(rakit_audio_core OBJECT
     src/core/instance_pool.cpp
     src/core/mixer.cpp
     src/data/event_reader.cpp
+    src/data/mix_reader.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE

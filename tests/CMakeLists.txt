@@ -130,6 +130,7 @@ rakit_add_test(rakit_audio_module_tests
         core/effects_tests.cpp
         core/resampler_tests.cpp
         data/event_reader_tests.cpp
+        data/mix_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host)
 # Sanitizers and debug builds make stack frames much larger, so a test of
