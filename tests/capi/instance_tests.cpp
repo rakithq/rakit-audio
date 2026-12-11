@@ -719,6 +719,27 @@ TEST_CASE("the voice steal counts the fade out of a stopping instance in game ti
     CHECK(std::string_view(stolen_after(0.5F, 0.25F)) == "soft");
 }
 
+TEST_CASE("the voice steal counts a stop whose command waits as still at full volume") {
+    TestHost host;
+    LimitContext context(host,
+                         "[events.loud]\nsounds = ['half.wav']\npriority = 0\nfade_out = 1\n"
+                         "[events.soft]\nsounds = ['half.wav']\npriority = 0\n"
+                         "volume_db = -6.0206\n"
+                         "[events.high]\nsounds = ['half.wav']\n",
+                         2);
+    REQUIRE(context.ok());
+    const rkau_instance loud = context.play("loud");
+    const rkau_instance soft = context.play("soft");
+    context.update(0.75F);
+    // The fade starts only at the next update, so the loud instance is
+    // still louder than the soft one.
+    REQUIRE(rkau_instance_stop(context.get(), loud, RKAU_FADE_EVENT) == RKAU_OK);
+    context.play("high");
+    REQUIRE(context.last() == RKAU_OK);
+    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_STOPPING);
+}
+
 TEST_CASE("the voice steal counts a stop with no fade as silent before the next update") {
     TestHost host;
     LimitContext context(host,
