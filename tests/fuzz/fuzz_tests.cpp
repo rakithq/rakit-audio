@@ -2,7 +2,7 @@
 // fixtures with a fixed seed, give an error or a safe sound, and no crash.
 // CI runs it in each job, with the sanitizers in the sanitizer jobs. The
 // libFuzzer program (libfuzzer_main.cpp) runs the same check for longer.
-#include "golden_wav.hpp"
+#include "golden_audio.hpp"
 #include "rakit_test.hpp"
 #include "sound_fuzz.hpp"
 
@@ -11,9 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -44,10 +44,9 @@ std::vector<std::string> seed_files() {
         "input_tone_24k_float_mono.wav",
     };
     for (const std::string_view name : names) {
-        const std::optional<std::string> bytes = rakit::test::read_file_bytes(
-            std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/" + std::string(name));
-        if (bytes) {
-            files.push_back(*bytes);
+        std::string bytes = rakit::test::golden_bytes(name);
+        if (!bytes.empty()) {
+            files.push_back(std::move(bytes));
         }
     }
     return files;

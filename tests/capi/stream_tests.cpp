@@ -492,13 +492,6 @@ struct ReentrantStreams {
     }
 };
 
-} // namespace
-
-// The stream callbacks run inside rkau_event_file_load,
-// rkau_context_update and rkau_context_destroy, which still use the
-// context.
-namespace {
-
 // Makes the context of `streams` with its stream interface, loads an event
 // file with a stream event, and gives the id of the event, or 0.
 rkau_event_id start_reentrant(TestHost& host, ReentrantStreams& streams) {
@@ -681,4 +674,34 @@ TEST_CASE("a short read of a block that holds a whole pass stops the sound of th
     }
     CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
     CHECK(streamed.host.streams.open_streams() == 0);
+}
+
+// A WAV stream at a high data rate runs out of its blocks in the middle of a
+// render block while it fades out.
+TEST_CASE("a fade out that meets a late block in the middle of a render block ends in time") {
+    std::vector<double> values;
+    values.reserve(std::size_t{2} * 48000);
+    for (int index = 0; index < 2 * 48000; ++index) {
+        values.push_back(0.4 * std::sin(index * 0.01));
+    }
+    const std::string wav = rakit::test::make_wav(
+        rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::pcm24, .channel_count = 2},
+        values);
+    StreamHost streamed("a.wav", wav, "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    streamed.update();
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    // A stop with a fade of 0.1 seconds (4800 frames). The three blocks hold
+    // about 2000 frames, and the disk completes no more reads.
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.1F) == RKAU_OK);
+    streamed.update();
+    CHECK(peak(render(streamed.context, 4800)) > 0.0F);
+    CHECK(underruns(streamed.context) == 1);
+    streamed.update();
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
 }

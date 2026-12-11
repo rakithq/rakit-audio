@@ -121,11 +121,12 @@ void Mixer::mix(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexce
     }
 }
 
-// The same mix as mix_frames(), for decoded samples that the loop reads
-// directly: it is the most common voice, and this form is much faster
-// with GCC and Clang. A loop is a template argument, so that the loop of a
-// sound with no loop has no extra test. The whole frames of the play
-// position stay in voice.position too.
+// The same mix as mix_frames(), for decoded samples that this function
+// reads directly: they are the most common voice, and this form is much
+// faster with GCC and Clang. `Loop` (the sound starts again at its end) is
+// a template argument, so that the code for each frame of a sound with no
+// loop has no extra test. The whole frames of the play position stay in
+// voice.position too.
 template <bool Loop>
 void Mixer::mix_decoded(VoiceSlot& slot, float* block, std::uint32_t frame_count) noexcept {
     Voice& voice = slot.voice;

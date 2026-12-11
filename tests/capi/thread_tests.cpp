@@ -2,6 +2,7 @@
 // while an audio thread renders, and a third thread completes stream reads.
 // CI runs it with ThreadSanitizer.
 #include "capi/capi.hpp"
+#include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -155,11 +156,7 @@ void render_at_device_pace(rkau_context* context, int count, std::atomic<std::si
     auto next = std::chrono::steady_clock::now();
     for (int index = 0; index < count; ++index) {
         rkau_context_render(context, block.data(), 256);
-        float largest = 0.0F;
-        for (const float sample : block) {
-            largest = std::fmax(largest, std::fabs(sample));
-        }
-        if (largest > 0.05F) {
+        if (rakit::test::peak(block) > 0.05F) {
             loud_blocks.fetch_add(1, std::memory_order_relaxed);
         }
         next += std::chrono::microseconds(5333);
@@ -210,13 +207,12 @@ TEST_CASE("thread stress: the game thread plays and stops while the audio thread
 
 TEST_CASE("thread stress: streams play, loop and stop while a third thread completes reads") {
     TestHost host;
-    const std::optional<std::string> music = rakit::test::read_file_bytes(
-        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_vorbis_sweep_mono.ogg");
-    REQUIRE(music.has_value());
+    const std::string music = rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg");
+    REQUIRE(!music.empty());
     host.files.add("events.toml", "[events.once]\nsounds = ['music.ogg']\nload = 'stream'\n"
                                   "[events.loop]\nsounds = ['music.ogg']\nload = 'stream'\n"
                                   "loop = true\n");
-    host.streams.add("music.ogg", *music);
+    host.streams.add("music.ogg", music);
     host.streams.set_mode(MemoryStreams::Mode::threaded);
     rkau_context_desc desc = host.context_desc();
     // Small blocks and few streams, so that reads, full pools and late
@@ -263,12 +259,11 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
 // at its own pace, and the host completes reads on its own thread.
 TEST_CASE("streamed music at normal timing has no underrun") {
     TestHost host;
-    const std::optional<std::string> music = rakit::test::read_file_bytes(
-        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_vorbis_loop_stereo.ogg");
-    REQUIRE(music.has_value());
+    const std::string music = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+    REQUIRE(!music.empty());
     host.files.add("events.toml", "[events.music]\nsounds = ['music.ogg']\nload = 'stream'\n"
                                   "loop = true\n");
-    host.streams.add("music.ogg", *music);
+    host.streams.add("music.ogg", music);
     host.streams.set_mode(MemoryStreams::Mode::threaded);
     const rkau_context_desc desc = host.context_desc();
     rkau_context* context = nullptr;
