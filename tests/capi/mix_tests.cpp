@@ -139,6 +139,18 @@ double amplitude_at(const std::vector<float>& samples, double frequency, std::si
     return rakit::test::amplitude_of(samples, frequency, first, sample_rate);
 }
 
+// The left channel of ramp.wav after a resume from frame `position`: the
+// volume goes from 1/240 up to 1 over the ramp.
+std::vector<float> expected_resume(std::size_t position, std::size_t frames) {
+    std::vector<float> expected(frames);
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const float volume =
+            std::min(static_cast<float>(frame + 1) / static_cast<float>(ramp_frames), 1.0F);
+        expected[frame] = ramp_at(position + frame) * volume;
+    }
+    return expected;
+}
+
 // The largest step between two frames that follow each other.
 float largest_step(const std::vector<float>& samples) {
     float step = 0.0F;
@@ -573,13 +585,7 @@ TEST_CASE(
     }
     CHECK(count_differences(paused, expected_paused, 1e-7F) == 0);
     // The resume: from frame 1240, with a volume from 1/240 up to 1.
-    std::vector<float> expected_resumed(1000);
-    for (std::size_t frame = 0; frame < 1000; ++frame) {
-        const float volume =
-            std::min(static_cast<float>(frame + 1) / static_cast<float>(ramp_frames), 1.0F);
-        expected_resumed[frame] = ramp_at(1240 + frame) * volume;
-    }
-    CHECK(count_differences(resumed, expected_resumed, 1e-7F) == 0);
+    CHECK(count_differences(resumed, expected_resume(1240, 1000), 1e-7F) == 0);
 }
 
 TEST_CASE("mix bus pause of a parent pauses its children, and other buses play on") {
@@ -767,7 +773,7 @@ TEST_CASE("mix fade stop at the last frame of a pause ramp still plays that fram
     // the first frame of the 2 s stop fade.
     const float stop_fade = 1.0F - (1.0F / 96000.0F);
     CHECK(std::abs(last[0] - (ramp_at(1239) / static_cast<float>(ramp_frames) * stop_fade)) <
-          1e-9F);
+          1e-10F);
     CHECK(last[1] == 0.0F);
 }
 
@@ -788,13 +794,7 @@ TEST_CASE("mix resume in small render blocks ramps in a straight line") {
         const std::vector<float> part = context.render_left(64);
         resumed.insert(resumed.end(), part.begin(), part.end());
     }
-    std::vector<float> expected(resumed.size());
-    for (std::size_t frame = 0; frame < expected.size(); ++frame) {
-        const float volume =
-            std::min(static_cast<float>(frame + 1) / static_cast<float>(ramp_frames), 1.0F);
-        expected[frame] = ramp_at(1240 + frame) * volume;
-    }
-    CHECK(count_differences(resumed, expected, 1e-7F) == 0);
+    CHECK(count_differences(resumed, expected_resume(1240, resumed.size()), 1e-7F) == 0);
 }
 
 TEST_CASE("mix load keeps a stopped master bus stopped, with no new ramp out") {
@@ -810,6 +810,28 @@ TEST_CASE("mix load keeps a stopped master bus stopped, with no new ramp out") {
     context.update();
     const std::vector<float> after = context.render(1000);
     CHECK(std::ranges::all_of(after, [](float sample) { return sample == 0.0F; }));
+}
+
+TEST_CASE("mix stop of a paused voice ends it at once, also with a resume in the same update") {
+    MixContext context;
+    REQUIRE(context.load_mix(game_and_menu_mix) == RKAU_OK);
+    REQUIRE(context.load_events(game_and_menu_events) == RKAU_OK);
+    const rkau_instance step = context.play("step");
+    REQUIRE(step != 0);
+    context.update();
+    context.skip(1000);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 1) == RKAU_OK);
+    context.update();
+    context.skip(ramp_frames + 10);
+    REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 0) == RKAU_OK);
+    context.update();
+    const std::vector<float> after = context.render_left(4800);
+    CHECK(std::ranges::all_of(after, [](float sample) { return sample == 0.0F; }));
+    context.update();
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
 }
 
 TEST_CASE("mix stop of an instance that waits for the resume of its bus ends it at once") {
