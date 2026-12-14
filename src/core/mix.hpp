@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 
 namespace rakit::audio {
@@ -79,6 +80,11 @@ class Mix {
     // Gives Error::invalid_argument for an id that find() never gave.
     [[nodiscard]] std::expected<void, Error> set_paused(std::uint32_t bus_id, bool paused) noexcept;
 
+    // For each bus index, whether the game paused the bus or a parent of
+    // it, with the pauses of set_paused() that wait for the next
+    // send_commands() too. The view stays valid for the life of the mix.
+    [[nodiscard]] std::span<const bool> paused_buses() const noexcept { return paused_buses_; }
+
     // Sends the new bus graph and the pause changes to the audio thread, in
     // this order. Gives false when the queue is full: the rest waits for the
     // next call, and the caller must not send commands that use the new
@@ -86,6 +92,9 @@ class Mix {
     [[nodiscard]] bool send_commands(CommandQueue& commands) noexcept;
 
   private:
+    // Sets paused_buses_ from wanted_paused_ and the parents.
+    void find_paused_buses() noexcept;
+
     // The name of a bus, for the name index.
     struct BusName {
         const MixMemory* memory;
@@ -119,6 +128,10 @@ class Mix {
     std::array<bool, data::max_buses> wanted_paused_{};
     std::array<bool, data::max_buses> sent_paused_{};
     bool pauses_changed_ = false;
+    // The parent of each bus, for the game thread, and the pause of each bus
+    // from its own pause and the pauses of its parents.
+    std::array<std::uint16_t, data::max_buses> parents_{};
+    std::array<bool, data::max_buses> paused_buses_{};
 };
 
 } // namespace rakit::audio

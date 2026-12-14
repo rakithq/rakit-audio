@@ -75,7 +75,11 @@ the same position.
    running, so their tails die away. A stop of a voice that does not play
    because of a pause ends the voice at once, also when the bus resumes in
    an update before the next render; a voice that fades out for a stop ends at the end of its
-   fade or of the ramp out of its bus, which comes first.
+   fade or of the ramp out of its bus, which comes first. On the game
+   thread, an instance on a bus that the game paused counts as silent for
+   "stop_quietest" and voice steals, and an instance that the instance
+   limit stops gives its voice at once when its bus is paused, because its
+   fade out would make no sound.
 6. A change of the volume of a bus ramps in a straight line over R frames.
    Volumes change only when the graph changes now: the master bus of the
    new graph takes the volume and the pause of the master bus before, and

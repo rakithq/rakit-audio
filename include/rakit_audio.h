@@ -654,7 +654,8 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * @param context The context.
  * @param delta_seconds The game time since the last update, 0 or more. The
  * host controls the time, so that it can pause the game logic. Fades in
- * game time give the volume that "stop_quietest" and the priority compare.
+ * game time give the volume that "stop_quietest" and the priority compare;
+ * an instance on a paused bus counts as silent.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
  * notification callback, or a stream callback of an update or a destroy,
  * calls it).
@@ -692,8 +693,8 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   play gives RKAU_ERROR_INSTANCE_LIMIT), "stop_oldest" or
  *   "stop_quietest" (that instance fades out with `fade_out`). When no voice
  *   is free, that instance gives its voice to the new instance and ends at
- *   once if `fade_out` is 0, or if no instance with a lower priority has a
- *   voice.
+ *   once if `fade_out` is 0, if its bus is paused (rkau_bus_set_paused), or
+ *   if no instance with a lower priority has a voice.
  * - `load`: the load mode of all sounds of the event: "compressed" (the
  *   default: the file stays in memory and decodes while it plays),
  *   "decoded" (the file decodes at load) or "stream" (the file comes in
@@ -754,7 +755,8 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * `random_seed`). At the instance limit of the event, it skips or stops an
  * instance as `at_limit` says. When no voice is free, the new instance
  * takes the voice of the playing instance with the lowest priority below
- * its own, the quietest of those, then the oldest. That instance ends at
+ * its own, the quietest of those (an instance on a paused bus counts as
+ * silent), then the oldest. That instance ends at
  * once, with no fade. At the instance limit, the instance that the limit
  * stops can give its voice first (see `at_limit` in rkau_event_file_load). A play that fails
  * changes nothing and draws no random value.

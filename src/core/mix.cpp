@@ -61,9 +61,15 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
     }
     memory_ = memory;
     bus_count_ = static_cast<std::uint32_t>(memory.bus_count);
+    const std::span<std::uint16_t> parents(parents_);
     for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
         names_.insert(bus);
+        // The master bus has no parent: it is its own here.
+        const std::uint32_t parent = definition.buses[bus].parent;
+        parents[bus] =
+            static_cast<std::uint16_t>(parent == data::BusDefinition::no_parent ? 0 : parent);
     }
+    find_paused_buses();
     graph_ = BusGraph(std::span(memory.buses, memory.bus_count),
                       std::span(memory.buffers, memory.buffer_size), memory.limiter, channel_count_,
                       ramp_frames_);
@@ -182,7 +188,18 @@ std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) no
     const std::span<bool> wanted(wanted_paused_);
     wanted[bus_id - 1] = paused;
     pauses_changed_ = true;
+    find_paused_buses();
     return {};
+}
+
+void Mix::find_paused_buses() noexcept {
+    const std::span<const bool> wanted(wanted_paused_);
+    const std::span<const std::uint16_t> parents(parents_);
+    const std::span<bool> paused(paused_buses_);
+    // Each parent comes before its children.
+    for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
+        paused[bus] = wanted[bus] || (bus != 0 && paused[parents[bus]]);
+    }
 }
 
 bool Mix::send_commands(CommandQueue& commands) noexcept {

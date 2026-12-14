@@ -47,9 +47,11 @@ bool counts_for_limit(const Instance& instance, std::uint32_t event) noexcept {
 
 InstancePool::InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
                            std::span<std::uint32_t> free_voices, CommandQueue& commands,
-                           SourcePool& sources, std::uint32_t sample_rate) noexcept
+                           SourcePool& sources, std::span<const bool> paused_buses,
+                           std::uint32_t sample_rate) noexcept
     : instances_(instances), voices_(voices), free_voices_(free_voices), commands_(&commands),
-      sources_(&sources), output_rate_(sample_rate), sample_rate_(sample_rate) {
+      paused_buses_(paused_buses), sources_(&sources), output_rate_(sample_rate),
+      sample_rate_(sample_rate) {
     // Free lists that give the lowest index first.
     for (std::size_t index = instances_.size(); index-- > 0;) {
         instances_[index].next_free = first_free_;
@@ -84,11 +86,14 @@ std::expected<InstancePool::PlayPlan, Error> InstancePool::plan(const PlayRules&
         // A voice of a lower priority comes first when the limit stops no
         // instance with a voice. It also comes first when that instance has
         // a fade out, so that the fade can play. When that instance has no
-        // fade out, or no lower priority has a voice, it gives its voice at
-        // once.
+        // fade out, or its bus is paused (the fade would make no sound), or
+        // no lower priority has a voice, it gives its voice at once.
         const bool victim_has_voice =
             plan.limit_victim != no_index && instances_[plan.limit_victim].voice != no_index;
-        if (!victim_has_voice || instances_[plan.limit_victim].start.fade_out_frames > 0) {
+        const bool victim_fade_plays = victim_has_voice &&
+                                       instances_[plan.limit_victim].start.fade_out_frames > 0 &&
+                                       !is_paused(instances_[plan.limit_victim]);
+        if (!victim_has_voice || victim_fade_plays) {
             plan.voice_victim = voice_victim(rules.priority);
         }
         if (plan.voice_victim == no_index && victim_has_voice) {
@@ -397,7 +402,16 @@ std::uint32_t InstancePool::voice_victim(std::uint8_t priority) const noexcept {
 }
 
 float InstancePool::loudness(const Instance& instance) const noexcept {
+    // An instance on a paused bus makes no sound.
+    if (is_paused(instance)) {
+        return 0.0F;
+    }
     return instance.start.voice.gain * fade_volume(instance);
+}
+
+bool InstancePool::is_paused(const Instance& instance) const noexcept {
+    const std::uint32_t bus = instance.start.voice.bus;
+    return bus < paused_buses_.size() && paused_buses_[bus];
 }
 
 float InstancePool::fade_volume(const Instance& instance) const noexcept {

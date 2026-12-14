@@ -256,7 +256,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                                       },
                                       streams_, pools.voices),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
-                 settings.sample_rate),
+                 mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,

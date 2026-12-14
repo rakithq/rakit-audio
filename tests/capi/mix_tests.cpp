@@ -1020,3 +1020,95 @@ TEST_CASE("mix load from a callback of a load or an update gives an error and do
     rkau_context_destroy(reentrant.context);
     CHECK(reentrant.host.allocator.live_allocations() == 0);
 }
+
+namespace {
+
+// A context with 2 voices, the bus "sfx", and the events "bg" (priority 0,
+// a loop on master), "sfx" (on sfx, at most 1 instance, stop_oldest with a
+// fade out of 1 s), "x" (priority 0 on sfx) and "y" (priority 0, -6 dB, on
+// master) and "z" (priority 128).
+struct VoiceLimitContext {
+    TestHost host;
+    rkau_context* context = nullptr;
+
+    VoiceLimitContext() {
+        host.files.add("tone.wav", tone_wav(1000.0, 0.5, 48000));
+        host.files.add("mix.toml", "[bus.sfx]\n");
+        host.files.add("events.toml",
+                       "[events.bg]\nsounds = ['tone.wav']\npriority = 0\nloop = true\n"
+                       "[events.sfx]\nsounds = ['tone.wav']\nbus = 'sfx'\nmax_instances = 1\n"
+                       "at_limit = 'stop_oldest'\nfade_out = 1.0\n"
+                       "[events.x]\nsounds = ['tone.wav']\npriority = 0\nbus = 'sfx'\n"
+                       "[events.y]\nsounds = ['tone.wav']\npriority = 0\nvolume_db = -6\n"
+                       "[events.z]\nsounds = ['tone.wav']\n");
+        rkau_context_desc desc = host.context_desc();
+        desc.max_voices = 2;
+        if (rkau_context_create(&desc, &context) == RKAU_OK) {
+            rkau_mix_load(context, "mix.toml", 8);
+            rkau_event_file_load(context, "events.toml", 11);
+        }
+    }
+    ~VoiceLimitContext() { rkau_context_destroy(context); }
+    VoiceLimitContext(const VoiceLimitContext&) = delete;
+    VoiceLimitContext& operator=(const VoiceLimitContext&) = delete;
+    VoiceLimitContext(VoiceLimitContext&&) = delete;
+    VoiceLimitContext& operator=(VoiceLimitContext&&) = delete;
+
+    [[nodiscard]] rkau_instance play(std::string_view name) const {
+        rkau_event_id event = 0;
+        rkau_instance instance = 0;
+        rkau_event_find(context, name.data(), name.size(), &event);
+        rkau_event_play(context, event, &instance);
+        return instance;
+    }
+    void pause_sfx() const {
+        rkau_bus_id bus = 0;
+        rkau_bus_find(context, "sfx", 3, &bus);
+        rkau_bus_set_paused(context, bus, 1);
+    }
+    void step() const {
+        std::vector<float> block(std::size_t{512} * 2);
+        rkau_context_update(context, 0.0F);
+        rkau_context_render(context, block.data(), 512);
+    }
+    [[nodiscard]] rkau_instance_state state(rkau_instance instance) const {
+        rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+        rkau_instance_get_state(context, instance, &state);
+        return state;
+    }
+};
+
+} // namespace
+
+TEST_CASE("mix limit victim on a paused bus gives its voice, and an audible voice plays on") {
+    const VoiceLimitContext limits;
+    const rkau_instance background = limits.play("bg");
+    REQUIRE(background != 0);
+    REQUIRE(limits.play("sfx") != 0);
+    limits.step();
+    limits.pause_sfx();
+    limits.step();
+    // No voice is free. The paused instance makes no sound, so its fade out
+    // cannot play: it gives its voice, and "bg" keeps its own.
+    REQUIRE(limits.play("sfx") != 0);
+    limits.step();
+    limits.step();
+    CHECK(limits.state(background) == RKAU_INSTANCE_STATE_PLAYING);
+}
+
+TEST_CASE("mix voice steal takes the voice of a paused instance before an audible one") {
+    const VoiceLimitContext limits;
+    const rkau_instance paused = limits.play("x");
+    const rkau_instance audible = limits.play("y");
+    REQUIRE(paused != 0);
+    REQUIRE(audible != 0);
+    limits.step();
+    limits.pause_sfx();
+    limits.step();
+    // "x" has the higher volume, but it is on a paused bus: it is silent.
+    REQUIRE(limits.play("z") != 0);
+    limits.step();
+    limits.step();
+    CHECK(limits.state(paused) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(limits.state(audible) == RKAU_INSTANCE_STATE_PLAYING);
+}
