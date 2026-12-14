@@ -95,6 +95,28 @@ void read_bus(const TomlValue& bus, Reporter& reporter) noexcept {
     }
 }
 
+void read_load(const TomlValue& load, EventDefinition& event, Reporter& reporter) noexcept {
+    struct Mode {
+        std::string_view name;
+        LoadMode mode;
+    };
+    constexpr std::array<Mode, 3> modes = {
+        Mode{.name = "compressed", .mode = LoadMode::compressed},
+        Mode{.name = "decoded", .mode = LoadMode::decoded},
+        Mode{.name = "stream", .mode = LoadMode::stream},
+    };
+    if (load.type == TomlType::string) {
+        for (const Mode& mode : modes) {
+            if (load.string == mode.name) {
+                event.load = mode.mode;
+                return;
+            }
+        }
+    }
+    reporter.error(load.position, MessageBuilder().append(
+                                      R"('load' must be "compressed", "decoded" or "stream")"));
+}
+
 // The value of a TOML integer or float as a double, or no value for another
 // type.
 bool number_value(const TomlValue& value, double& out) noexcept {
@@ -286,6 +308,8 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
             }
         } else if (key->key == "bus") {
             read_bus(*key, reporter);
+        } else if (key->key == "load") {
+            read_load(*key, event, reporter);
         } else if (!read_setting(*key, event.settings, reporter)) {
             reporter.unknown_key(*key);
         }

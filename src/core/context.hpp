@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codec/vorbis.hpp"
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
@@ -8,8 +9,12 @@
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
 #include "core/random.hpp"
+#include "core/source_pool.hpp"
+#include "core/stream_calls.hpp"
+#include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -29,6 +34,14 @@ struct ContextSettings {
     rkau_file_interface files{};
     rkau_diagnostic_callback diagnostics{};
     rkau_notification_callback notifications{};
+    rkau_stream_interface streams{};
+    std::uint32_t max_streams = 0;
+    std::uint32_t stream_block_size = 0;
+    // The blocks of each stream ring: the blocks ahead plus the one that
+    // plays.
+    std::uint32_t stream_ring_blocks = 0;
+    std::uint32_t max_decoders = 0;
+    std::uint32_t decoder_memory_size = 0;
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -37,6 +50,13 @@ struct ContextPools {
     std::span<VoiceSlot> voices;
     std::span<std::uint32_t> free_voices;
     std::span<Command> commands;
+    std::span<codec::VorbisMemoryUnit> decoders;
+    std::span<std::uint32_t> free_decoders;
+    std::span<Retired> retired_decoders;
+    std::span<StreamSlot> streams;
+    std::span<StreamReader> readers;
+    std::span<StreamBlock> blocks;
+    std::span<std::byte> rings;
 };
 
 // All state of one context. The C API handle rkau_context points to it.
@@ -58,6 +78,13 @@ class Context {
 
     // True during load_event_file(), so also in its diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
+    // True while the host has a stream read that it did not complete: the
+    // context cannot be destroyed then.
+    [[nodiscard]] bool has_pending_reads() const noexcept { return sources_.has_pending_reads(); }
+    // The times that a stream had no data in time (Mixer::stream_underruns).
+    [[nodiscard]] std::uint32_t stream_underruns() const noexcept {
+        return mixer_.stream_underruns();
+    }
     // True during update(), so also in its notification callback.
     [[nodiscard]] bool is_updating() const noexcept { return updating_; }
 
@@ -70,6 +97,12 @@ class Context {
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
+    // True during update() and destroy(), which call the host callbacks
+    // (notifications, streams), and during a stream callback: these cannot
+    // update or destroy the context then.
+    [[nodiscard]] bool is_busy() const noexcept {
+        return updating_ || destroying_ || streams_.in_call();
+    }
     [[nodiscard]] std::expected<InstanceState, Error>
     instance_state(std::uint64_t instance) const noexcept {
         return instances_.state(instance);
@@ -95,6 +128,8 @@ class Context {
     ContextPools pools_;
     CommandQueue commands_;
     Mixer mixer_;
+    StreamCalls streams_;
+    SourcePool sources_;
     InstancePool instances_;
     EventStore events_;
     Random random_;
@@ -102,6 +137,7 @@ class Context {
     std::string_view diagnostics_file_;
     bool loading_ = false;
     bool updating_ = false;
+    bool destroying_ = false;
     // The game time in seconds: the sum of the times of all updates.
     double game_time_ = 0.0;
 };

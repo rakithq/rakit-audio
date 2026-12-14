@@ -1,6 +1,6 @@
 #include "core/context.hpp"
 
-#include "codec/wav.hpp"
+#include "codec/vorbis.hpp"
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
@@ -10,6 +10,9 @@
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
 #include "core/play_values.hpp"
+#include "core/source_pool.hpp"
+#include "core/stream_ring.hpp"
+#include "core/voice_source.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -67,6 +70,75 @@ class PoolMaker {
             return std::unexpected(commands.error());
         }
         pools_.commands = std::span(*commands, command_count);
+        return make_sources(settings);
+    }
+
+    // The decoder and stream memory.
+    std::expected<void, Error> make_sources(const ContextSettings& settings) noexcept {
+        const std::size_t units = codec::vorbis_memory_units(settings.decoder_memory_size);
+        if (units > std::numeric_limits<std::size_t>::max() / settings.max_decoders) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const std::expected<codec::VorbisMemoryUnit*, Error> decoders =
+            allocator_.allocate_array<codec::VorbisMemoryUnit>(units * settings.max_decoders,
+                                                               RKAU_MEMORY_TAG_POOL);
+        if (!decoders) {
+            return std::unexpected(decoders.error());
+        }
+        pools_.decoders = std::span(*decoders, units * settings.max_decoders);
+        const std::expected<std::uint32_t*, Error> free_decoders =
+            allocator_.allocate_array<std::uint32_t>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
+        if (!free_decoders) {
+            return std::unexpected(free_decoders.error());
+        }
+        pools_.free_decoders = std::span(*free_decoders, settings.max_decoders);
+        const std::expected<Retired*, Error> retired =
+            allocator_.create_array<Retired>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
+        if (!retired) {
+            return std::unexpected(retired.error());
+        }
+        pools_.retired_decoders = std::span(*retired, settings.max_decoders);
+        const std::expected<StreamSlot*, Error> streams =
+            allocator_.create_array<StreamSlot>(settings.max_streams, RKAU_MEMORY_TAG_POOL);
+        if (!streams) {
+            return std::unexpected(streams.error());
+        }
+        pools_.streams = std::span(*streams, settings.max_streams);
+        const std::expected<StreamReader*, Error> readers =
+            allocator_.create_array<StreamReader>(settings.max_streams, RKAU_MEMORY_TAG_POOL);
+        if (!readers) {
+            return std::unexpected(readers.error());
+        }
+        pools_.readers = std::span(*readers, settings.max_streams);
+        const std::size_t block_count =
+            std::size_t{settings.max_streams} * settings.stream_ring_blocks;
+        const std::expected<StreamBlock*, Error> blocks =
+            allocator_.create_array<StreamBlock>(block_count, RKAU_MEMORY_TAG_STREAM);
+        if (!blocks) {
+            return std::unexpected(blocks.error());
+        }
+        pools_.blocks = std::span(*blocks, block_count);
+        // Each ring has one more block for the mirror.
+        const std::size_t ring_size =
+            (std::size_t{settings.stream_ring_blocks} + 1) * settings.stream_block_size;
+        if (ring_size / settings.stream_block_size !=
+                settings.stream_ring_blocks + std::size_t{1} ||
+            ring_size > std::numeric_limits<std::size_t>::max() / settings.max_streams) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const std::expected<std::byte*, Error> rings = allocator_.allocate_array<std::byte>(
+            ring_size * settings.max_streams, RKAU_MEMORY_TAG_STREAM);
+        if (!rings) {
+            return std::unexpected(rings.error());
+        }
+        pools_.rings = std::span(*rings, ring_size * settings.max_streams);
+        for (std::size_t index = 0; index < pools_.streams.size(); ++index) {
+            StreamSlot& slot = pools_.streams[index];
+            slot.ring = pools_.rings.subspan(index * ring_size, ring_size);
+            slot.blocks = pools_.blocks.subspan(index * settings.stream_ring_blocks,
+                                                settings.stream_ring_blocks);
+            slot.block_size = settings.stream_block_size;
+        }
         return {};
     }
 
@@ -93,6 +165,39 @@ class PoolMaker {
             allocator.deallocate_array(pools.commands.data(), pools.commands.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
+        release_sources(allocator, pools);
+    }
+
+    static void release_sources(const HostAllocator& allocator,
+                                const ContextPools& pools) noexcept {
+        if (pools.decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.decoders.data(), pools.decoders.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.free_decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.free_decoders.data(), pools.free_decoders.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.retired_decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.retired_decoders.data(), pools.retired_decoders.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.streams.data() != nullptr) {
+            allocator.deallocate_array(pools.streams.data(), pools.streams.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.readers.data() != nullptr) {
+            allocator.deallocate_array(pools.readers.data(), pools.readers.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.blocks.data() != nullptr) {
+            allocator.deallocate_array(pools.blocks.data(), pools.blocks.size(),
+                                       RKAU_MEMORY_TAG_STREAM);
+        }
+        if (pools.rings.data() != nullptr) {
+            allocator.deallocate_array(pools.rings.data(), pools.rings.size(),
+                                       RKAU_MEMORY_TAG_STREAM);
+        }
     }
 
   private:
@@ -100,6 +205,13 @@ class PoolMaker {
     ContextPools pools_;
     bool kept_ = false;
 };
+
+// The bytes of one decoder slot: decoder_memory_size, rounded up to whole
+// memory units.
+std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
+    return codec::vorbis_memory_units(settings.decoder_memory_size) *
+           sizeof(codec::VorbisMemoryUnit);
+}
 
 } // namespace
 
@@ -119,17 +231,39 @@ std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
 }
 
 void Context::destroy(Context* context) noexcept {
+    // The destructor closes the open streams through the host.
+    context->destroying_ = true;
     context->allocator_.destroy(context, RKAU_MEMORY_TAG_CONTEXT);
 }
 
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mixer_(pools.voices, commands_, settings.channel_count),
-      instances_(pools.instances, pools.voices, pools.free_voices, commands_, settings.sample_rate),
-      events_(allocator), random_(settings.random_seed) {}
+      mixer_(pools.voices, commands_, settings.channel_count), streams_(settings.streams),
+      sources_(
+          SourceMemory{
+              .decoders = std::as_writable_bytes(pools.decoders),
+              .decoder_stride = decoder_slot_size(settings),
+              .free_decoders = pools.free_decoders,
+              .retired_decoders = pools.retired_decoders,
+              .streams = pools.streams,
+              .readers = pools.readers,
+          },
+          streams_, pools.voices),
+      instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
+                 settings.sample_rate),
+      events_(allocator,
+              SoundSettings{
+                  .files = settings.files,
+                  .streams = &streams_,
+                  .decoder_memory_size = decoder_slot_size(settings),
+              }),
+      random_(settings.random_seed) {}
 
 Context::~Context() {
+    // The host gets each stream back. The C API layer checked that no read
+    // is pending.
+    sources_.close_all();
     PoolMaker::release(allocator_, pools_);
 }
 
@@ -137,20 +271,26 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
     // A load from inside the diagnostics callback of a load would change the
     // lists that the outer load reserved room in. A load from inside a
     // notification callback would read sound files in the middle of the
-    // update.
-    if (loading_ || updating_) {
+    // update, and one from a stream callback in the middle of a change of
+    // the instances and their streams, also during a destroy.
+    if (loading_ || updating_ || destroying_ || streams_.in_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     loading_ = true;
     diagnostics_file_ = path;
     const std::expected<void, Error> loaded =
-        events_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
+        events_.load(path, DiagnosticSink(&Context::report, this));
     diagnostics_file_ = {};
     loading_ = false;
     return loaded;
 }
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
+    // A stream callback runs in the middle of a change of the instances: a
+    // play could take the voice of the instance that the change is about.
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
     const std::expected<Event*, Error> found = events_.event(event);
     if (!found) {
         return std::unexpected(found.error());
@@ -165,30 +305,46 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     };
     const std::span<const Sound* const> variants = events_.variants(found_event);
     // The plan comes first, so that a play that fails draws no random values
-    // and does not move the pick on.
+    // and does not move the pick on. The decoder and the stream that a
+    // variant can need are free before the pick, too.
     const std::expected<InstancePool::PlayPlan, Error> plan =
         instances_.plan(rules, !variants.empty());
     if (!plan) {
         return std::unexpected(plan.error());
     }
+    bool needs_decoder = false;
+    bool needs_stream = false;
+    for (const Sound* variant : variants) {
+        needs_decoder = needs_decoder || variant->data.kind != SourceKind::decoded;
+        needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
+    }
+    if (!sources_.can_reserve(needs_decoder, needs_stream)) {
+        return std::unexpected(Error::pool_full);
+    }
     InstanceStart start{
         .rules = rules,
-        .voice = VoiceStart(),
+        .voice = VoicePlan(),
         .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
     };
+    SourceTicket source;
     if (!variants.empty()) {
         const PlayValues values = draw_play_values(found_event, random_);
-        const codec::DecodedSound& sound = variants[values.variant]->decoded;
-        start.voice = VoiceStart{
+        const SoundData& sound = variants[values.variant]->data;
+        // can_reserve() checked that this cannot fail.
+        const std::expected<SourceTicket, Error> reserved = sources_.reserve(sound);
+        if (!reserved) {
+            return std::unexpected(reserved.error());
+        }
+        source = *reserved;
+        start.voice = VoicePlan{
             .sound = &sound,
-            .step =
-                position_step(sound.sample_rate(), settings_.sample_rate, values.pitch_semitones),
+            .pitch_semitones = values.pitch_semitones,
             .gain = gain_of_db(values.volume_db),
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
             .loop = event_settings.loop,
         };
     }
-    return instances_.play(*plan, start);
+    return instances_.play(*plan, start, source);
 }
 
 std::expected<void, Error> Context::update(double delta_seconds) noexcept {
@@ -197,6 +353,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     }
     updating_ = true;
     game_time_ += delta_seconds;
+    sources_.update();
     instances_.update(game_time_);
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
@@ -217,6 +374,9 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
     const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
     if (!event_fade && (!std::isfinite(fade_seconds) || fade_seconds < 0.0F)) {
         return std::unexpected(Error::invalid_argument);
