@@ -123,6 +123,89 @@ jobs:
         if: matrix.clang-tidy
         run: sh scripts/run-clang-tidy.sh build/${{ matrix.preset }}
 
+  # The SDL3 backend adapter and the samples. The runners have no audio
+  # device, so the tests use the dummy audio and video drivers of SDL3: the
+  # adapter test sees its callback render, and the tiny sample runs its --auto
+  # script. A real device is checked by hand.
+  sdl3:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux SDL3 adapter and samples
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+          - name: macOS SDL3 adapter and samples
+            os: macos-15
+            cc: clang
+            cxx: clang++
+          - name: Windows SDL3 adapter and samples
+            os: windows-2025
+            cc: cl
+            cxx: cl
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      SDL_TAG: release-3.4.20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Set up MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+
+      # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
+      # a path with "..", so it is not next to the checkout.
+      - name: Set the SDL3 folder
+        shell: bash
+        run: echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
+
+      # The runners have no SDL3 package, so build the pinned release once and
+      # keep it in the cache.
+      - name: Cache SDL3
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-${{ matrix.os }}-${{ matrix.cc }}
+
+      # The SDL3 CMake files on macOS need the build folder in the source
+      # folder. Linux needs no window system: the tests use the dummy drivers.
+      - name: Build SDL3
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          options=""
+          if [ "$RUNNER_OS" = "Linux" ]; then options="-DSDL_UNIX_CONSOLE_BUILD=ON"; fi
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/SDL/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3_ROOT" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF $options
+          cmake --build "$RUNNER_TEMP/SDL/build"
+          cmake --install "$RUNNER_TEMP/SDL/build"
+
+      - name: Configure, build and test
+        run: cmake --workflow --preset ci-samples
+
   format:
     name: Format (clang-format)
     runs-on: ubuntu-24.04
