@@ -472,6 +472,30 @@ std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>
     return unexpected_results;
 }
 
+// Updates until all 16 voices of the mix test are free again: the sounds
+// are short. Gives false when they are not free in time.
+bool wait_until_voices_free(rkau_context* context) {
+    bool all_ended = false;
+    for (int round = 0; round < 30000 && !all_ended; ++round) {
+        rkau_context_update(context, 0.0F);
+        rkau_instance instance = 0;
+        rkau_event_id event = 0;
+        rkau_event_find(context, "e0", 2, &event);
+        // With all instances ended, all 16 voices are free.
+        std::vector<rkau_instance> probes;
+        while (rkau_event_play(context, event, &instance) == RKAU_OK) {
+            probes.push_back(instance);
+        }
+        all_ended = probes.size() == 16;
+        for (const rkau_instance probe : probes) {
+            rkau_instance_stop(context, probe, 0.0F);
+        }
+        rkau_context_update(context, 0.0F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return all_ended;
+}
+
 } // namespace
 
 TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while rendering") {
@@ -479,9 +503,18 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
     const std::optional<std::string> tone = rakit::test::read_file_bytes(
         std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
     REQUIRE(tone.has_value());
+    const std::optional<std::string> vorbis = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_vorbis_tone_mono.ogg");
+    REQUIRE(vorbis.has_value());
+    // A decoded WAV file, a compressed Vorbis file and a Vorbis stream, whose
+    // reads a third thread completes.
     host.files.add("events.toml", "[events.e0]\nsounds = ['tone.wav']\nbus = 'steps'\n"
-                                  "[events.e1]\nsounds = ['tone.wav']\nbus = 'music'\n"
-                                  "[events.e2]\nsounds = ['tone.wav']\nbus = 'game'\n");
+                                  "[events.e1]\nsounds = ['tone.ogg']\nbus = 'music'\n"
+                                  "[events.e2]\nsounds = ['tone.ogg']\nload = 'stream'\n"
+                                  "bus = 'game'\n");
+    host.files.add("tone.ogg", *vorbis);
+    host.streams.add("tone.ogg", *vorbis);
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
     host.files.add("mix.toml", "[bus.game]\nhigh_pass_hz = 100\n"
                                "[bus.steps]\nparent = 'game'\nlow_pass_hz = 2000\n"
                                "[bus.music]\nvolume_db = -6\n"
@@ -501,31 +534,19 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
     std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
                       std::ref(blocks));
     const std::size_t unexpected_results = play_and_pause(context, blocks);
-    // The sounds are 0.25 seconds long: wait until all instances ended.
-    bool all_ended = false;
-    for (int round = 0; round < 30000 && !all_ended; ++round) {
-        rkau_context_update(context, 0.0F);
-        rkau_instance instance = 0;
-        rkau_event_id event = 0;
-        rkau_event_find(context, "e0", 2, &event);
-        // With all instances ended, all 16 voices are free.
-        std::vector<rkau_instance> probes;
-        while (rkau_event_play(context, event, &instance) == RKAU_OK) {
-            probes.push_back(instance);
-        }
-        all_ended = probes.size() == 16;
-        for (const rkau_instance probe : probes) {
-            rkau_instance_stop(context, probe, 0.0F);
-        }
+    const bool all_ended = wait_until_voices_free(context);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    // The streams close when their last reads are complete.
+    for (int round = 0; round < 30000 && host.streams.open_streams() > 0; ++round) {
         rkau_context_update(context, 0.0F);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    stop.store(true, std::memory_order_release);
-    audio.join();
 
     CHECK(unexpected_results == 0);
     CHECK(bad_samples.load() == 0);
     CHECK(all_ended);
-    rkau_context_destroy(context);
+    CHECK(rkau_context_destroy(context) == RKAU_OK);
     CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.streams.errors() == 0);
 }
