@@ -118,8 +118,10 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_voices = pool_size(settings->max_voices, RKAU_DEFAULT_MAX_VOICES),
             .max_instances = pool_size(settings->max_instances, RKAU_DEFAULT_MAX_INSTANCES),
             .max_commands = pool_size(settings->max_commands, RKAU_DEFAULT_MAX_COMMANDS),
+            .random_seed = settings->random_seed,
             .files = settings->files,
             .diagnostics = settings->diagnostics,
+            .notifications = settings->notifications,
             .streams = streams,
             .max_streams = pool_size(settings->max_streams, RKAU_DEFAULT_MAX_STREAMS),
             .stream_block_size =
@@ -152,9 +154,9 @@ extern "C" rkau_result rkau_context_destroy(rkau_context* context) {
     if (context == nullptr) {
         return RKAU_OK;
     }
-    // A load, an update or a destroy that calls a host callback still uses
-    // the context, and the host can still write a stream read into its
-    // memory.
+    // A load, an update or a destroy that calls a host callback (diagnostics,
+    // notifications, streams) still uses the context, and the host can
+    // still write a stream read into its memory.
     const Context* core = from_handle(context);
     if (core->is_loading() || core->is_busy() || core->has_pending_reads()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
@@ -177,8 +179,9 @@ extern "C" rkau_result rkau_context_update(rkau_context* context, float delta_se
         from_handle(context)->is_busy()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    from_handle(context)->update();
-    return RKAU_OK;
+    const std::expected<void, Error> updated =
+        from_handle(context)->update(static_cast<double>(delta_seconds));
+    return updated ? RKAU_OK : to_result(updated.error());
 }
 
 extern "C" rkau_result rkau_stream_read_complete(rkau_stream_request* request, rkau_result result,

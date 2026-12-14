@@ -4,12 +4,15 @@
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
 #include "core/mixer.hpp"
+#include "core/play_values.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
+#include "core/voice_source.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -89,6 +92,12 @@ class PoolMaker {
             return std::unexpected(free_decoders.error());
         }
         pools_.free_decoders = std::span(*free_decoders, settings.max_decoders);
+        const std::expected<Retired*, Error> retired =
+            allocator_.create_array<Retired>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
+        if (!retired) {
+            return std::unexpected(retired.error());
+        }
+        pools_.retired_decoders = std::span(*retired, settings.max_decoders);
         const std::expected<StreamSlot*, Error> streams =
             allocator_.create_array<StreamSlot>(settings.max_streams, RKAU_MEMORY_TAG_POOL);
         if (!streams) {
@@ -169,6 +178,10 @@ class PoolMaker {
             allocator.deallocate_array(pools.free_decoders.data(), pools.free_decoders.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
+        if (pools.retired_decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.retired_decoders.data(), pools.retired_decoders.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
         if (pools.streams.data() != nullptr) {
             allocator.deallocate_array(pools.streams.data(), pools.streams.size(),
                                        RKAU_MEMORY_TAG_POOL);
@@ -219,29 +232,33 @@ std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
 
 void Context::destroy(Context* context) noexcept {
     // The destructor closes the open streams through the host.
-    context->busy_ = true;
+    context->destroying_ = true;
     context->allocator_.destroy(context, RKAU_MEMORY_TAG_CONTEXT);
 }
 
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mixer_(pools.voices, commands_, settings.sample_rate, settings.channel_count),
+      mixer_(pools.voices, commands_, settings.channel_count),
       sources_(
           SourceMemory{
               .decoders = std::as_writable_bytes(pools.decoders),
               .decoder_stride = decoder_slot_size(settings),
               .free_decoders = pools.free_decoders,
+              .retired_decoders = pools.retired_decoders,
               .streams = pools.streams,
               .readers = pools.readers,
           },
-          settings.streams),
-      instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_),
-      events_(allocator, SoundSettings{
-                             .files = settings.files,
-                             .streams = settings.streams,
-                             .decoder_memory_size = decoder_slot_size(settings),
-                         }) {}
+          settings.streams, pools.voices),
+      instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
+                 settings.sample_rate),
+      events_(allocator,
+              SoundSettings{
+                  .files = settings.files,
+                  .streams = settings.streams,
+                  .decoder_memory_size = decoder_slot_size(settings),
+              }),
+      random_(settings.random_seed) {}
 
 Context::~Context() {
     // The host gets each stream back. The C API layer checked that no read
@@ -252,8 +269,10 @@ Context::~Context() {
 
 std::expected<void, Error> Context::load_event_file(std::string_view path) noexcept {
     // A load from inside the diagnostics callback of a load would change the
-    // lists that the outer load reserved room in.
-    if (loading_) {
+    // lists that the outer load reserved room in. A load from inside a
+    // notification callback would read sound files in the middle of the
+    // update.
+    if (loading_ || updating_) {
         return std::unexpected(Error::invalid_argument);
     }
     loading_ = true;
@@ -266,23 +285,103 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
 }
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
-    const std::expected<const Event*, Error> found = events_.event(event);
+    const std::expected<Event*, Error> found = events_.event(event);
     if (!found) {
         return std::unexpected(found.error());
     }
-    const Sound* sound = (*found)->sound;
-    return instances_.play(sound == nullptr ? nullptr : &sound->data, (*found)->loop);
+    Event& found_event = **found;
+    const EventSettings& event_settings = found_event.settings;
+    const PlayRules rules{
+        .event = event,
+        .priority = event_settings.priority,
+        .max_instances = event_settings.max_instances,
+        .at_limit = event_settings.at_limit,
+    };
+    const std::span<const Sound* const> variants = events_.variants(found_event);
+    // The plan comes first, so that a play that fails draws no random values
+    // and does not move the pick on. The decoder and the stream that a
+    // variant can need are free before the pick, too.
+    const std::expected<InstancePool::PlayPlan, Error> plan =
+        instances_.plan(rules, !variants.empty());
+    if (!plan) {
+        return std::unexpected(plan.error());
+    }
+    bool needs_decoder = false;
+    bool needs_stream = false;
+    for (const Sound* variant : variants) {
+        needs_decoder = needs_decoder || variant->data.kind != SourceKind::decoded;
+        needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
+    }
+    if (!sources_.can_reserve(needs_decoder, needs_stream)) {
+        return std::unexpected(Error::pool_full);
+    }
+    InstanceStart start{
+        .rules = rules,
+        .voice = VoicePlan(),
+        .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
+    };
+    SourceTicket source;
+    if (!variants.empty()) {
+        const PlayValues values = draw_play_values(found_event, random_);
+        const SoundData& sound = variants[values.variant]->data;
+        // can_reserve() checked that this cannot fail.
+        const std::expected<SourceTicket, Error> reserved = sources_.reserve(sound);
+        if (!reserved) {
+            return std::unexpected(reserved.error());
+        }
+        source = *reserved;
+        start.voice = VoicePlan{
+            .sound = &sound,
+            .pitch_semitones = values.pitch_semitones,
+            .gain = gain_of_db(values.volume_db),
+            .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
+            .loop = event_settings.loop,
+        };
+    }
+    return instances_.play(*plan, start, source);
+}
+
+std::expected<void, Error> Context::update(double delta_seconds) noexcept {
+    if (updating_) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    updating_ = true;
+    game_time_ += delta_seconds;
+    sources_.update();
+    instances_.update(game_time_);
+    const rkau_notification_callback& callback = settings_.notifications;
+    instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
+        if (callback.notify == nullptr) {
+            return;
+        }
+        const rkau_notification notification{
+            .struct_size = sizeof(rkau_notification),
+            .type = RKAU_NOTIFICATION_ENDED,
+            .instance = instance,
+            .event = event,
+        };
+        callback.notify(callback.user_data, &notification);
+    });
+    updating_ = false;
+    return {};
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
-    if (!std::isfinite(fade_seconds) || fade_seconds < 0.0F) {
+    const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
+    if (!event_fade && (!std::isfinite(fade_seconds) || fade_seconds < 0.0F)) {
         return std::unexpected(Error::invalid_argument);
     }
+    return instances_.stop(instance,
+                           event_fade ? 0 : seconds_to_frames(static_cast<double>(fade_seconds)),
+                           event_fade);
+}
+
+std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
     // Frames rounded to the nearest one, at most the largest count.
     constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
-    const double frames = std::round(static_cast<double>(fade_seconds) * settings_.sample_rate);
-    return instances_.stop(instance, static_cast<std::uint32_t>(std::min(frames, max_frames)));
+    const double frames = std::round(seconds * settings_.sample_rate);
+    return static_cast<std::uint32_t>(std::min(frames, max_frames));
 }
 
 void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {

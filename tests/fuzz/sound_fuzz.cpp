@@ -24,6 +24,9 @@ using audio::codec::DecodedSound;
 
 // The largest sample that a decoder may give (codec::safe_sample).
 constexpr float max_sample = 65536.0F;
+// The Hermite curve of the resampler goes up to 1.25 times past the largest
+// of its four samples.
+constexpr float max_resampled = 1.25F * max_sample;
 constexpr std::size_t work_size = std::size_t{256} * 1024;
 
 bool samples_are_safe(const DecodedSound& sound) {
@@ -144,7 +147,7 @@ bool check_context(std::string_view bytes) {
         passed = rkau_context_update(context, 0.0F) == RKAU_OK &&
                  rkau_context_render(context, block.data(), 4096) == RKAU_OK &&
                  std::ranges::all_of(block, [](float sample) {
-                     return std::isfinite(sample) && std::fabs(sample) <= 3.0F * max_sample;
+                     return std::isfinite(sample) && std::fabs(sample) <= 3.0F * max_resampled;
                  });
     }
     passed = rkau_context_destroy(context) == RKAU_OK && passed;

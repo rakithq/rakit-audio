@@ -12,22 +12,20 @@
 
 namespace rakit::audio {
 
-void VoiceSource::start(const SourceStart& start) noexcept {
+void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
     *this = VoiceSource();
     kind_ = start.kind;
-    loop_ = start.loop;
+    loop_ = loop;
     switch (start.kind) {
     case SourceKind::decoded:
-        decoded_ = start.decoded;
-        channel_count_ = decoded_->channel_count();
-        sample_rate_ = decoded_->sample_rate();
+        // The mixer reads decoded samples directly.
+        exhausted_ = true;
         break;
     case SourceKind::vorbis:
         decoder_ = start.decoder;
         file_ = start.file;
         file_offset_ = decoder_.header_size();
         channel_count_ = decoder_.channel_count();
-        sample_rate_ = decoder_.sample_rate();
         break;
     case SourceKind::stream:
         stream_ = start.stream;
@@ -35,51 +33,50 @@ void VoiceSource::start(const SourceStart& start) noexcept {
         block_ = stream_->start_block;
         offset_ = stream_->start_offset;
         channel_count_ = stream_->channel_count;
-        sample_rate_ = stream_->sample_rate;
         break;
     }
 }
 
 SourceState VoiceSource::resume() noexcept {
-    if (!primed_) {
-        const Read first = read(now_);
-        if (first == Read::late) {
-            return SourceState::late;
-        }
-        if (first == Read::end) {
-            return SourceState::ended;
-        }
-        primed_ = true;
-        next_needed_ = true;
-    }
+    // The window has the frame before the play position at 0, the one at it
+    // at 1, and the two after it.
+    constexpr std::uint32_t frames_ahead = 3;
     for (;;) {
-        if (next_needed_) {
-            const Read second = read(next_);
-            if (second == Read::late) {
+        while (!exhausted_ && ahead_ < frames_ahead) {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): ahead_ < 3.
+            const Read read_result = read(window_frames_[1 + ahead_]);
+            if (read_result == Read::late) {
                 return SourceState::late;
             }
-            next_valid_ = second == Read::frame;
-            if (!next_valid_) {
-                next_ = Frame{};
+            if (read_result == Read::end) {
+                exhausted_ = true;
+            } else {
+                ++ahead_;
             }
-            next_needed_ = false;
+        }
+        if (ahead_ == 0) {
+            // No frame at the play position: the sound ended.
+            return SourceState::ended;
         }
         if (pending_ == 0) {
             return SourceState::ready;
         }
-        if (!next_valid_) {
+        // One frame on. The voice finishes right after its last frame.
+        window_frames_[0] = window_frames_[1];
+        window_frames_[1] = window_frames_[2];
+        window_frames_[2] = window_frames_[3];
+        window_frames_[3] = Frame{};
+        --ahead_;
+        --pending_;
+        if (ahead_ == 0) {
             return SourceState::ended;
         }
-        now_ = next_;
-        --pending_;
-        next_needed_ = true;
     }
 }
 
 VoiceSource::Read VoiceSource::read(Frame& out) noexcept {
     switch (kind_) {
     case SourceKind::decoded:
-        // The mixer reads decoded samples directly.
         return Read::end;
     case SourceKind::vorbis:
         return read_vorbis(out);

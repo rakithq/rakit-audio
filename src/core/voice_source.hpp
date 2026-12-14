@@ -1,12 +1,14 @@
-// The voice source: where a voice gets its frames from. The mixer pulls
-// frames in order and does not know the load mode: decoded samples, a Vorbis
-// file in memory (compressed) or a stream ring.
+// The voice source: where a voice gets its frames from. The mixer reads
+// decoded samples directly; a voice that decodes while it plays pulls its
+// frames in order from a voice source: a Vorbis file in memory (compressed)
+// or a stream ring.
 #pragma once
 
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/stream_ring.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -44,8 +46,20 @@ struct SourceStart {
     std::string_view file;
     // For stream: the stream, ready to play.
     StreamSlot* stream = nullptr;
-    bool loop = false;
 };
+
+// The sample rate of the frames of a source.
+[[nodiscard]] inline std::uint32_t sample_rate_of(const SourceStart& source) noexcept {
+    switch (source.kind) {
+    case SourceKind::decoded:
+        return source.decoded->sample_rate();
+    case SourceKind::vorbis:
+        return source.decoder.sample_rate();
+    case SourceKind::stream:
+        return source.stream->sample_rate;
+    }
+    return 0;
+}
 
 // One frame of a voice, in front left and front right.
 struct Frame {
@@ -54,7 +68,7 @@ struct Frame {
 };
 
 enum class SourceState : std::uint8_t {
-    // now() and next() are valid.
+    // window() is valid.
     ready,
     // The sound ended: there is no frame at the play position.
     ended,
@@ -63,12 +77,20 @@ enum class SourceState : std::uint8_t {
     late,
 };
 
-// The frames of one voice, on the audio thread. It keeps the frame at the
-// play position and the frame after it, for the resampler.
+// The four frames around the play position that the resampler reads: the
+// one before it, the one at it, and the two after it.
+using FrameWindow = std::array<Frame, 4>;
+
+// The frames of one voice that decodes while it plays (a Vorbis file in
+// memory or a stream), on the audio thread. It keeps the four frames that
+// the resampler reads, in play order. The frame before the first one and
+// the frames after the last one are silence; a loop reads on from the first
+// frame.
 class VoiceSource {
   public:
-    // Starts at the first frame of `start`. It decodes nothing yet.
-    void start(const SourceStart& start) noexcept;
+    // Starts at the first frame of `start`, which is not decoded. It
+    // decodes nothing yet.
+    void start(const SourceStart& start, bool loop) noexcept;
 
     // Reads the frames that a start or an advance needs.
     [[nodiscard]] SourceState resume() noexcept;
@@ -79,18 +101,8 @@ class VoiceSource {
         return resume();
     }
 
-    // Decoded samples need no decode step: the mixer reads them directly,
-    // which is much faster for each frame. resume(), advance(), now() and
-    // next() are only for the other kinds.
-    [[nodiscard]] bool is_decoded() const noexcept { return kind_ == SourceKind::decoded; }
-    [[nodiscard]] const codec::DecodedSound& decoded() const noexcept { return *decoded_; }
-    [[nodiscard]] bool loops() const noexcept { return loop_; }
-
-    // The frame at the play position.
-    [[nodiscard]] Frame now() const noexcept { return now_; }
-    // The frame after it, or silence after the last frame.
-    [[nodiscard]] Frame next() const noexcept { return next_; }
-    [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
+    // The frames around the play position.
+    [[nodiscard]] const FrameWindow& window() const noexcept { return window_frames_; }
 
   private:
     enum class Read : std::uint8_t { frame, end, late };
@@ -126,22 +138,18 @@ class VoiceSource {
     SourceKind kind_ = SourceKind::decoded;
     bool loop_ = false;
     std::uint32_t channel_count_ = 0;
-    std::uint32_t sample_rate_ = 0;
 
-    // The frame at the play position and the one after it.
-    Frame now_;
-    Frame next_;
-    bool primed_ = false;
-    bool next_valid_ = false;
-    bool next_needed_ = false;
+    // The frames around the play position. `ahead_` frames from the one at
+    // the play position on are read; the others are silence.
+    FrameWindow window_frames_{};
+    std::uint32_t ahead_ = 0;
+    // The source gave its last frame.
+    bool exhausted_ = false;
     // Frames that an advance did not move yet, because a block was late.
     std::uint32_t pending_ = 0;
     // The frames of this pass through the file. A loop with no frames in a
     // pass ends, so that a broken file cannot loop with no end.
     std::uint64_t pass_frames_ = 0;
-
-    // decoded
-    const codec::DecodedSound* decoded_ = nullptr;
 
     // vorbis and stream vorbis
     codec::VorbisDecoder decoder_;

@@ -3,6 +3,7 @@
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
+#include "core/mixer.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
 #include "rakit_audio.h"
@@ -142,8 +143,9 @@ void send_reads(const rkau_stream_interface& host, const StreamSlot& slot,
 
 } // namespace
 
-SourcePool::SourcePool(const SourceMemory& memory, const rkau_stream_interface& streams) noexcept
-    : memory_(memory), host_(streams) {
+SourcePool::SourcePool(const SourceMemory& memory, const rkau_stream_interface& streams,
+                       std::span<const VoiceSlot> voices) noexcept
+    : memory_(memory), host_(streams), voices_(voices) {
     // Free lists that give the lowest index first.
     for (std::size_t index = memory_.free_decoders.size(); index-- > 0;) {
         memory_.free_decoders[free_decoder_count_++] = static_cast<std::uint32_t>(index);
@@ -157,6 +159,11 @@ SourcePool::SourcePool(const SourceMemory& memory, const rkau_stream_interface& 
 std::span<std::byte> SourcePool::decoder_memory(std::uint32_t decoder) const noexcept {
     return memory_.decoders.subspan(std::size_t{decoder} * memory_.decoder_stride,
                                     memory_.decoder_stride);
+}
+
+bool SourcePool::can_reserve(bool decoder, bool stream) const noexcept {
+    return (!decoder || free_decoder_count_ > 0) &&
+           (!stream || first_free_stream_ != SourceTicket::none);
 }
 
 std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) noexcept {
@@ -185,7 +192,6 @@ std::expected<SourceStart, Prepare>
 SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept {
     SourceStart start;
     start.kind = sound.kind;
-    start.loop = loop;
     switch (sound.kind) {
     case SourceKind::decoded:
         start.decoded = sound.decoded;
@@ -304,6 +310,7 @@ void SourcePool::release(const SourceTicket& ticket) noexcept {
         return;
     }
     StreamReader& reader = memory_.readers[ticket.stream];
+    reader.retired = Retired{};
     if (reader.phase == StreamReader::Phase::reserved) {
         reader.phase = StreamReader::Phase::free;
         reader.next_free = first_free_stream_;
@@ -319,7 +326,47 @@ void SourcePool::release(const SourceTicket& ticket) noexcept {
     reader.phase = StreamReader::Phase::closing;
 }
 
+// NOLINTNEXTLINE(readability-make-member-function-const): it changes the pool memory.
+void SourcePool::retire(const SourceTicket& ticket, std::uint32_t voice,
+                        std::uint32_t start_number) noexcept {
+    const Retired retired{.retired = true, .voice = voice, .start_number = start_number};
+    if (ticket.decoder != SourceTicket::none) {
+        memory_.retired_decoders[ticket.decoder] = retired;
+    }
+    if (ticket.stream != SourceTicket::none) {
+        memory_.readers[ticket.stream].retired = retired;
+    }
+}
+
+bool SourcePool::voice_is_done(const Retired& retired) const noexcept {
+    const VoiceSlot& slot = voices_[retired.voice];
+    if (slot.finished.load(std::memory_order_acquire) == retired.start_number) {
+        return true;
+    }
+    // Start numbers count up and wrap at 2^32: a later start is ahead by
+    // less than half of the range.
+    constexpr std::uint32_t half_range = 0x80000000U;
+    const std::uint32_t ahead = slot.applied.load(std::memory_order_acquire) - retired.start_number;
+    return ahead != 0 && ahead < half_range;
+}
+
 void SourcePool::update() noexcept {
+    for (std::size_t index = 0; index < memory_.retired_decoders.size(); ++index) {
+        Retired& retired = memory_.retired_decoders[index];
+        if (retired.retired && voice_is_done(retired)) {
+            retired = Retired{};
+            memory_.free_decoders[free_decoder_count_++] = static_cast<std::uint32_t>(index);
+        }
+    }
+    for (std::size_t index = 0; index < memory_.readers.size(); ++index) {
+        const Retired& retired = memory_.readers[index].retired;
+        if (retired.retired && voice_is_done(retired)) {
+            release(SourceTicket{
+                .decoder = SourceTicket::none,
+                .stream = static_cast<std::uint32_t>(index),
+            });
+        }
+    }
     for (std::size_t index = 0; index < memory_.readers.size(); ++index) {
         StreamReader& reader = memory_.readers[index];
         const auto stream = static_cast<std::uint32_t>(index);

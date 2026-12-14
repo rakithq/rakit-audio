@@ -2,6 +2,7 @@
 
 #include "capi/capi.hpp"
 #include "core/error.hpp"
+#include "core/instance_pool.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -66,4 +67,31 @@ extern "C" rkau_result rkau_instance_stop(rkau_context* context, rkau_instance i
     const std::expected<void, Error> stopped =
         from_handle(context)->stop_instance(instance, fade_seconds);
     return stopped ? RKAU_OK : to_result(stopped.error());
+}
+
+extern "C" rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
+                                               rkau_instance_state* out_state) {
+    if (out_state == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    *out_state = RKAU_INSTANCE_STATE_ENDED;
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<rakit::audio::InstanceState, Error> state =
+        from_handle(context)->instance_state(instance);
+    if (!state) {
+        return to_result(state.error());
+    }
+    switch (*state) {
+    case rakit::audio::InstanceState::ended:
+        break;
+    case rakit::audio::InstanceState::playing:
+        *out_state = RKAU_INSTANCE_STATE_PLAYING;
+        break;
+    case rakit::audio::InstanceState::stopping:
+        *out_state = RKAU_INSTANCE_STATE_STOPPING;
+        break;
+    }
+    return RKAU_OK;
 }

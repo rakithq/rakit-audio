@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/error.hpp"
+#include "core/mixer.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
 #include "rakit_audio.h"
@@ -27,6 +28,16 @@ enum class Prepare : std::uint8_t {
     failed,
 };
 
+// A decoder or a stream whose play ended while the mixer can still use it:
+// the voice of the play went to another instance, and the mixer plays the
+// old sound until the start of the new one. It is free when the voice
+// finished the old start, or applied a later start.
+struct Retired {
+    bool retired = false;
+    std::uint32_t voice = 0;
+    std::uint32_t start_number = 0;
+};
+
 // The state of the reads of one stream. Only the game thread uses it.
 struct StreamReader {
     enum class Phase : std::uint8_t { free, reserved, opening, playing, closing };
@@ -42,6 +53,7 @@ struct StreamReader {
     bool header_read = false;
     std::uint64_t loop_start = 0;
     std::uint64_t loop_end = 0;
+    Retired retired;
     std::uint32_t next_free = 0;
 };
 
@@ -51,6 +63,8 @@ struct SourceMemory {
     std::span<std::byte> decoders;
     std::size_t decoder_stride = 0;
     std::span<std::uint32_t> free_decoders;
+    // One for each decoder.
+    std::span<Retired> retired_decoders;
     std::span<StreamSlot> streams;
     std::span<StreamReader> readers;
 };
@@ -61,8 +75,11 @@ struct SourceMemory {
 // voices finished.
 class SourcePool {
   public:
-    SourcePool(const SourceMemory& memory, const rkau_stream_interface& streams) noexcept;
+    SourcePool(const SourceMemory& memory, const rkau_stream_interface& streams,
+               std::span<const VoiceSlot> voices) noexcept;
 
+    // True when a decoder, and a stream when `stream` is true, are free.
+    [[nodiscard]] bool can_reserve(bool decoder, bool stream) const noexcept;
     // Takes the slots that a play of `sound` needs. Gives Error::pool_full
     // when no decoder or no stream is free.
     [[nodiscard]] std::expected<SourceTicket, Error> reserve(const SoundData& sound) noexcept;
@@ -74,7 +91,13 @@ class SourcePool {
     // Gives back the slots of a play that ended. A stream closes when its
     // last read is done.
     void release(const SourceTicket& ticket) noexcept;
-    // Sends the next reads of each stream and closes the released ones.
+    // Gives back the slots of a play that ended while the mixer can still
+    // use them on `voice` (see Retired): at an update after the voice is
+    // done with `start_number`.
+    void retire(const SourceTicket& ticket, std::uint32_t voice,
+                std::uint32_t start_number) noexcept;
+    // Gives back the retired slots that the mixer no longer uses, sends the
+    // next reads of each stream and closes the released ones.
     void update() noexcept;
     // True while the host has a read that it did not complete.
     [[nodiscard]] bool has_pending_reads() const noexcept;
@@ -88,9 +111,12 @@ class SourcePool {
     prepare_stream(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
     [[nodiscard]] std::expected<void, Prepare> read_header(const SourceTicket& ticket) noexcept;
     void close(std::uint32_t stream) noexcept;
+    // True when `voice` finished `retired.start_number`, or started later.
+    [[nodiscard]] bool voice_is_done(const Retired& retired) const noexcept;
 
     SourceMemory memory_;
     rkau_stream_interface host_;
+    std::span<const VoiceSlot> voices_;
     std::uint32_t free_decoder_count_ = 0;
     std::uint32_t first_free_stream_ = SourceTicket::none;
 };

@@ -6,12 +6,13 @@ test compares the library with an independent reference. Each golden is a
 files are sound files that tests give to the library; this script also
 computes what the library must play from them. Run it from any folder:
 
-    python3 tests/golden/make_goldens.py
+    python3 tests/golden/make_goldens.py [--picks]
 """
 
 import math
 import pathlib
 import struct
+import sys
 
 SAMPLE_RATE = 48000
 FOLDER = pathlib.Path(__file__).resolve().parent
@@ -101,21 +102,68 @@ faded = tone_played[:STOP_FRAME] + [
 ]
 write_float_wav("event_stop_fade_stereo", 2, mono_to_stereo(faded, 9600))
 
+# ---------------------------------------------------------------------------
+# The resampler: 4-point, 3rd-order Hermite interpolation (the x-form of
+# Olli Niemitalo, "Polynomial Interpolators for High-Quality Resampling of
+# Oversampled Audio", 2001). The play position is a 32.32 fixed-point number
+# of frames of the file, and the step for each output frame is the file rate
+# over the output rate, times the pitch ratio, rounded down. Frames before
+# the start and after the end of the file are 0. The sound ends when the
+# position passes its last frame.
+
+FRACTION = 1 << 32
+
+
+def pitch_step(file_rate, semitones=0.0):
+    return math.floor(math.ldexp(file_rate / SAMPLE_RATE * 2.0 ** (semitones / 12.0), 32))
+
+
+def hermite(before, now, following, after, x):
+    c1 = 0.5 * (following - before)
+    c2 = before - 2.5 * now + 2.0 * following - 0.5 * after
+    c3 = 0.5 * (after - before) + 1.5 * (now - following)
+    return ((c3 * x + c2) * x + c1) * x + now
+
+
+def resample(values, file_rate, semitones=0.0):
+    """Plays mono `values` of a `file_rate` file at the output rate."""
+    step = pitch_step(file_rate, semitones)
+
+    def at(index):
+        return values[index] if 0 <= index < len(values) else 0.0
+
+    out = []
+    position = 0
+    while position // FRACTION < len(values):
+        index = position // FRACTION
+        x = (position % FRACTION) / FRACTION
+        out.append(hermite(at(index - 1), at(index), at(index + 1), at(index + 2), x))
+        position += step
+    return out
+
+
 # A 220 Hz tone in a 24,000 Hz float file, 0.25 seconds. The library plays it
-# at 48,000 Hz with linear interpolation: each second output frame is half
-# way between two frames of the file, and after the last one the sound goes
-# to 0.
+# at 48,000 Hz: each second output frame is half way between two frames of
+# the file.
 LOW_RATE = 24000
 LOW_FRAMES = 6000
 low = [as_float32(0.5 * math.sin(2.0 * math.pi * 220.0 * i / LOW_RATE)) for i in range(LOW_FRAMES)]
 write_float_wav("input_tone_24k_float_mono", 1, [(value,) for value in low], LOW_RATE)
-resampled = []
-for out_frame in range(2 * LOW_FRAMES):
-    index, half = divmod(out_frame, 2)
-    now = low[index]
-    following = low[index + 1] if index + 1 < LOW_FRAMES else 0.0
-    resampled.append(now + (following - now) * 0.5 * half)
-write_float_wav("event_resample_stereo", 2, mono_to_stereo(resampled, 12800))
+write_float_wav("event_resample_stereo", 2, mono_to_stereo(resample(low, LOW_RATE), 12800))
+
+# A 1000 Hz tone in a 44,100 Hz float file, 0.1 seconds, played at its own
+# pitch, an octave up (+12 semitones) and an octave down (-12 semitones).
+# The step is rounded down, so each one plays one frame more than the exact
+# length (4801, 2401 and 9601 frames); silence fills the rest.
+CD_RATE = 44100
+CD_FRAMES = 4410
+cd_tone = [as_float32(0.5 * math.sin(2.0 * math.pi * 1000.0 * i / CD_RATE))
+           for i in range(CD_FRAMES)]
+write_float_wav("input_tone_44k_float_mono", 1, [(value,) for value in cd_tone], CD_RATE)
+for golden, semitones, total in (("event_resample_44k", 0.0, 5280),
+                                 ("event_pitch_up_44k", 12.0, 2880),
+                                 ("event_pitch_down_44k", -12.0, 10080)):
+    write_float_wav(golden, 2, mono_to_stereo(resample(cd_tone, CD_RATE, semitones), total))
 
 # A 24-bit stereo file (440 Hz left, 660 Hz right) in a 5.1 output: only
 # front left and front right get sound.
@@ -125,3 +173,96 @@ write_pcm_wav("input_stereo_24bit", 2, 24, stereo)
 write_float_wav("event_stereo_in_5_1", 6,
                 [(quantize(left, 24), quantize(right, 24), 0.0, 0.0, 0.0, 0.0)
                  for left, right in stereo])
+
+
+# ---------------------------------------------------------------------------
+# Random values: PCG32 (XSH RR) of Melissa O'Neill, seeded as pcg32_srandom_r
+# with the stream of PCG32_INITIALIZER (docs/adr/0009).
+
+MASK_64 = (1 << 64) - 1
+DEFAULT_SEED = 0x853C49E6748FEA9B
+STREAM = 0xDA3E39CB94B95BDB
+
+
+class Pcg32:
+    def __init__(self, seed):
+        self.state = 0
+        self.next()
+        self.state = (self.state + (seed or DEFAULT_SEED)) & MASK_64
+        self.next()
+
+    def next(self):
+        old = self.state
+        self.state = (old * 6364136223846793005 + STREAM) & MASK_64
+        shifted = (((old >> 18) ^ old) >> 27) & 0xFFFFFFFF
+        rotation = old >> 59
+        return ((shifted >> rotation) | (shifted << ((-rotation) & 31))) & 0xFFFFFFFF
+
+    def below(self, count):
+        threshold = ((1 << 32) - count) % count
+        while True:
+            value = self.next()
+            if value >= threshold:
+                return value % count
+
+    def unit(self):
+        return (self.next() >> 8) / float(1 << 24)
+
+    def in_range(self, low, high):
+        return low if low == high else min(high, max(low, low + (high - low) * self.unit()))
+
+
+def pick(random, mode, count, last):
+    """The next variant of `mode` ("random" or "random_no_repeat"), with
+    `last` the variant before (None at the first pick)."""
+    if mode == "random" or last is None:
+        return random.below(count) if count > 1 else 0
+    variant = random.below(count - 1) if count > 2 else 0
+    return variant + 1 if variant >= last else variant
+
+
+def pick_order(seed, mode, count, plays):
+    random = Pcg32(seed)
+    order, last = [], None
+    for _ in range(plays):
+        last = pick(random, mode, count, last)
+        order.append(last)
+    return order
+
+
+def db_to_gain(db):
+    return as_float32(10.0 ** (db / 20.0))
+
+
+# Footstep-like variants: three 44,100 Hz float files of 0.05 seconds, each a
+# tone that dies away. The event picks one at random for each play, with a
+# random volume from -6 to 0 dB and a random pitch from -3 to +3 semitones.
+# Seed 2024; the draws of each play come in this order: variant, volume,
+# pitch. Eight plays, 2400 output frames apart.
+STEP_FRAMES = 2205
+steps = []
+for index, frequency in enumerate((300.0, 450.0, 600.0)):
+    values = [as_float32(0.6 * math.exp(-i / 500.0) *
+                         math.sin(2.0 * math.pi * frequency * i / CD_RATE))
+              for i in range(STEP_FRAMES)]
+    write_float_wav("input_step_%d_44k" % index, 1, [(value,) for value in values], CD_RATE)
+    steps.append(values)
+
+PLAY_SPACING = 2400
+random = Pcg32(2024)
+mix = [0.0] * (8 * PLAY_SPACING + 1200)
+for play in range(8):
+    variant = random.below(3)
+    gain = db_to_gain(random.in_range(-6.0, 0.0))
+    semitones = random.in_range(-3.0, 3.0)
+    for offset, value in enumerate(resample(steps[variant], CD_RATE, semitones)):
+        mix[play * PLAY_SPACING + offset] += value * gain
+write_float_wav("event_variants_seed_2024", 2, [(value, value) for value in mix])
+
+
+# The pick orders that tests/capi/variant_tests.cpp expects (4 variants, 12
+# plays). Run the script with --picks to print them.
+if "--picks" in sys.argv:
+    for seed, mode in ((12345, "random"), (12345, "random_no_repeat"), (0, "random"),
+                       (7, "random")):
+        print(seed, mode, pick_order(seed, mode, 4, 12))

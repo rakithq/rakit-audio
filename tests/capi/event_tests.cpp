@@ -299,7 +299,10 @@ TEST_CASE("instance stop rejects a handle that was never given and a bad fade") 
     CHECK(rkau_instance_stop(context.get(), 0, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_instance_stop(context.get(), (std::uint64_t{1} << 32U) | 100000U, 0.0F) ==
           RKAU_ERROR_INVALID_ARGUMENT);
-    CHECK(rkau_instance_stop(context.get(), instance, -1.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -0.5F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -1.0001F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_stop(context.get(), instance, -std::numeric_limits<float>::infinity()) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_instance_stop(context.get(), instance, std::numeric_limits<float>::quiet_NaN()) ==
           RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_instance_stop(context.get(), instance, std::numeric_limits<float>::infinity()) ==
@@ -350,11 +353,13 @@ TEST_CASE("event play of a 24 kHz stereo file interpolates both channels") {
     REQUIRE(load(context.get(), "events.toml") == RKAU_OK);
     REQUIRE(rkau_event_play(context.get(), find(context.get(), "pair"), nullptr) == RKAU_OK);
     update(context.get());
-    // Each second output frame is half way to the next file frame; after the
-    // last one, the sound goes to 0.
+    // Each second output frame is half way to the next file frame, on the
+    // 4-point Hermite curve through the frames, with 0 before the first and
+    // after the last one. Worked by hand: at x = 0.5 the curve through
+    // 0, 0.5, 0.25, 0 gives 0.421875.
     const WavAudio audio = render(context.get(), 5);
-    CHECK(audio.samples == std::vector<float>({0.5F, -0.5F, 0.375F, -0.625F, 0.25F, -0.75F, 0.125F,
-                                               -0.375F, 0.0F, 0.0F}));
+    CHECK(audio.samples == std::vector<float>({0.5F, -0.5F, 0.421875F, -0.703125F, 0.25F, -0.75F,
+                                               0.109375F, -0.390625F, 0.0F, 0.0F}));
 }
 
 TEST_CASE("event play of a stereo file in a 5.1 output uses only the front pair") {
@@ -779,9 +784,9 @@ rkau_result load_with_allocations(TestHost& host, std::size_t allowed) {
         return result;
     }
     CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
-    // The lists of events, sounds and files and the two name indexes can keep
-    // the room that they got, but nothing else stays.
-    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 5);
+    // The lists of events, variants, sounds and files and the two name
+    // indexes can keep the room that they got, but nothing else stays.
+    CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_EVENT) <= events_before + 6);
     CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == 0);
     CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_TEMPORARY) == 0);
     CHECK(host.files.live_files() == 0);
