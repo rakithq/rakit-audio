@@ -27,7 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # CodeQL reads the C and C++ code that the build compiles.
+          # CodeQL reads the C and C++ code that the build compiles, so the
+          # build includes the SDL3 backend adapter and the samples.
           - language: c-cpp
             build-mode: manual
           - language: actions
@@ -35,12 +36,39 @@ jobs:
     env:
       CC: gcc-14
       CXX: g++-14
+      SDL_TAG: release-3.4.20
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Ninja
         if: matrix.language == 'c-cpp'
         run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+
+      # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
+      # a path with "..", so it is not next to the checkout.
+      - name: Set the SDL3 folder
+        if: matrix.language == 'c-cpp'
+        run: echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
+
+      # The same cache as the Linux job of the SDL3 adapter in ci.yml.
+      - name: Cache SDL3
+        if: matrix.language == 'c-cpp'
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-ubuntu-24.04-gcc-14
+
+      # Build SDL3 before CodeQL starts, so that CodeQL does not read it.
+      - name: Build SDL3
+        if: matrix.language == 'c-cpp' && steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/SDL/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3_ROOT" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+          cmake --build "$RUNNER_TEMP/SDL/build"
+          cmake --install "$RUNNER_TEMP/SDL/build"
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -51,8 +79,8 @@ jobs:
       - name: Build
         if: matrix.language == 'c-cpp'
         run: |
-          cmake --preset ci-release
-          cmake --build --preset ci-release
+          cmake --preset ci-samples
+          cmake --build --preset ci-samples
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4
