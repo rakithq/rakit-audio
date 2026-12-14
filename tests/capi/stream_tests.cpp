@@ -469,11 +469,27 @@ struct ReentrantStreams {
     std::vector<rkau_result> destroy_in_open;
     std::vector<rkau_result> destroy_in_close;
     std::vector<rkau_result> update_in_read;
+    // The event that the callbacks play, or 0, and the instance that they
+    // stop, and the results.
+    rkau_event_id play_event = 0;
+    rkau_instance stop_instance = 0;
+    std::vector<rkau_result> plays;
+    std::vector<rkau_result> stops;
+
+    void play_and_stop() {
+        if (play_event != 0) {
+            plays.push_back(rkau_event_play(context, play_event, nullptr));
+        }
+        if (stop_instance != 0) {
+            stops.push_back(rkau_instance_stop(context, stop_instance, 0.0F));
+        }
+    }
 
     static rkau_result open(void* user_data, const char* /*path*/, std::size_t /*path_length*/,
                             void** out_stream, std::uint64_t* out_size) noexcept {
         auto* self = static_cast<ReentrantStreams*>(user_data);
         self->destroy_in_open.push_back(rkau_context_destroy(self->context));
+        self->play_and_stop();
         *out_stream = self;
         *out_size = self->file.size();
         return RKAU_OK;
@@ -482,6 +498,7 @@ struct ReentrantStreams {
                             std::size_t size, rkau_stream_request* request) noexcept {
         auto* self = static_cast<ReentrantStreams*>(user_data);
         self->update_in_read.push_back(rkau_context_update(self->context, 0.0F));
+        self->play_and_stop();
         std::copy_n(self->file.data() + offset, size, static_cast<char*>(buffer));
         rkau_stream_read_complete(request, RKAU_OK, size);
         return RKAU_OK;
@@ -489,6 +506,7 @@ struct ReentrantStreams {
     static void close(void* user_data, void* /*stream*/) noexcept {
         auto* self = static_cast<ReentrantStreams*>(user_data);
         self->destroy_in_close.push_back(rkau_context_destroy(self->context));
+        self->play_and_stop();
     }
 };
 
@@ -704,4 +722,28 @@ TEST_CASE("a fade out that meets a late block in the middle of a render block en
     CHECK(underruns(streamed.context) == 1);
     streamed.update();
     CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+}
+
+// A play or a stop could take the voice of the instance whose stream the
+// library opens or closes at that time.
+TEST_CASE("a stream callback cannot play or stop an instance") {
+    TestHost host;
+    ReentrantStreams streams;
+    const rkau_event_id event_id = start_reentrant(host, streams);
+    REQUIRE(event_id != 0);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(streams.context, event_id, &instance) == RKAU_OK);
+    streams.play_event = event_id;
+    streams.stop_instance = instance;
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    render(streams.context, 13000);
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    CHECK(streams.plays.size() >= 3);
+    CHECK(streams.stops.size() >= 3);
+    CHECK(all_refused(streams.plays));
+    CHECK(all_refused(streams.stops));
+    streams.play_event = 0;
+    streams.stop_instance = 0;
+    CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
+    CHECK(host.allocator.live_allocations() == 0);
 }

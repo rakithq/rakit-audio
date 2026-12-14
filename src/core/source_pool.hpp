@@ -2,9 +2,9 @@
 
 #include "core/error.hpp"
 #include "core/mixer.hpp"
+#include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
-#include "rakit_audio.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -75,7 +75,7 @@ struct SourceMemory {
 // voices finished.
 class SourcePool {
   public:
-    SourcePool(const SourceMemory& memory, const rkau_stream_interface& streams,
+    SourcePool(const SourceMemory& memory, StreamCalls& streams,
                std::span<const VoiceSlot> voices) noexcept;
 
     // True when a decoder, and a stream when `stream` is true, are free.
@@ -115,7 +115,7 @@ class SourcePool {
     [[nodiscard]] bool voice_is_done(const Retired& retired) const noexcept;
 
     SourceMemory memory_;
-    rkau_stream_interface host_;
+    StreamCalls* host_;
     std::span<const VoiceSlot> voices_;
     std::uint32_t free_decoder_count_ = 0;
     std::uint32_t first_free_stream_ = SourceTicket::none;

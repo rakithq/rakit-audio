@@ -7,6 +7,7 @@
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
 #include "core/name_index.hpp"
+#include "core/stream_calls.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "rakit_audio.h"
@@ -69,7 +70,7 @@ struct Sound {
 // The host interfaces and settings that the loads of sounds use.
 struct SoundSettings {
     rkau_file_interface files{};
-    rkau_stream_interface streams{};
+    StreamCalls* streams = nullptr;
     // The work memory of a Vorbis decoder (rkau_context_desc).
     std::size_t decoder_memory_size = 0;
 };

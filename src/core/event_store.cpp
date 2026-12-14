@@ -309,7 +309,7 @@ std::expected<const Sound*, Error>
 EventStore::find_or_load_sound(std::string_view event_file, data::LoadMode mode,
                                const data::VariantDefinition& variant,
                                const DiagnosticSink& sink) noexcept {
-    if (mode == data::LoadMode::stream && settings_.streams.open == nullptr) {
+    if (mode == data::LoadMode::stream && !settings_.streams->available()) {
         sink.report(Severity::warning, variant.position,
                     "the load mode 'stream' needs a stream interface; the sound loads with "
                     "the mode 'compressed'");
@@ -388,15 +388,13 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
     if (mode == data::LoadMode::stream) {
         // Stream reads are asynchronous, so the load only checks that the
         // host can open the file. The first play reads its header.
-        const rkau_stream_interface& streams = settings_.streams;
         void* stream = nullptr;
         std::uint64_t file_size = 0;
-        if (streams.open(streams.user_data, path.data(), path.size(), &stream, &file_size) !=
-            RKAU_OK) {
+        if (settings_.streams->open(path, &stream, &file_size) != RKAU_OK) {
             sound.problem = SoundProblem::unreadable;
             return {};
         }
-        streams.close(streams.user_data, stream);
+        settings_.streams->close(stream);
         return {};
     }
     HostFile file(settings_.files);

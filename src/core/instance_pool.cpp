@@ -212,6 +212,71 @@ void InstancePool::update(double time) noexcept {
     }
 }
 
+bool InstancePool::stop_borrowed_voice(Instance& instance) noexcept {
+    if (!instance.voice_busy) {
+        return true;
+    }
+    if (!commands_->push(stop_command(instance.voice, 0))) {
+        return false;
+    }
+    instance.voice_busy = false;
+    return true;
+}
+
+InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept {
+    Instance& instance = instances_[index];
+    if (instance.phase == InstancePhase::stopping || instance.voice == no_index) {
+        // It never started, so it ends at once.
+        if (!stop_borrowed_voice(instance)) {
+            return PendingStep::queue_full;
+        }
+        end_instance(index, true);
+        return PendingStep::done;
+    }
+    // The decoder or the stream opens here, on the game thread.
+    const VoicePlan& plan = instance.start.voice;
+    const std::expected<SourceStart, Prepare> source =
+        sources_->prepare(instance.source, *plan.sound, plan.loop);
+    if (!source) {
+        // The sound of the instance that gave its voice stops now: that
+        // instance ended, so it must not play while a stream waits.
+        if (!stop_borrowed_voice(instance)) {
+            return PendingStep::queue_full;
+        }
+        if (source.error() == Prepare::wait) {
+            return PendingStep::wait;
+        }
+        // The sound cannot play: the instance ends as one that never
+        // started.
+        end_instance(index, true);
+        return PendingStep::done;
+    }
+    const std::uint32_t start_number = start_count_ == 0xFFFFFFFFU ? 1 : start_count_ + 1;
+    if (!commands_->push(Command{
+            .type = CommandType::start,
+            .voice = instance.voice,
+            .start_number = start_number,
+            .start =
+                VoiceStart{
+                    .source = *source,
+                    .step =
+                        position_step(sample_rate_of(*source), output_rate_, plan.pitch_semitones),
+                    .gain = plan.gain,
+                    .fade_in_frames = plan.fade_in_frames,
+                    .loop = plan.loop,
+                },
+            .fade_frames = 0,
+        })) {
+        // A source that is ready stays ready until the next update.
+        return PendingStep::queue_full;
+    }
+    start_count_ = start_number;
+    instance.start_number = start_number;
+    instance.start_sent = true;
+    instance.start_time = time_;
+    return PendingStep::done;
+}
+
 InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     if (!is_live(instance)) {
@@ -219,55 +284,10 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         return PendingStep::done;
     }
     if (!instance.start_sent) {
-        if (instance.phase == InstancePhase::stopping || instance.voice == no_index) {
-            // It never started, so it ends at once. A voice that it took
-            // from another instance can still play the sound of that
-            // instance: a stop ends it before the voice is free.
-            if (instance.voice_busy && !commands_->push(stop_command(instance.voice, 0))) {
-                return PendingStep::queue_full;
-            }
-            end_instance(index, true);
-            return PendingStep::done;
+        const PendingStep started = send_start(index);
+        if (started != PendingStep::done || !is_live(instance)) {
+            return started;
         }
-        // The decoder or the stream opens here, on the game thread.
-        const VoicePlan& plan = instance.start.voice;
-        const std::expected<SourceStart, Prepare> source =
-            sources_->prepare(instance.source, *plan.sound, plan.loop);
-        if (!source) {
-            if (source.error() == Prepare::wait) {
-                return PendingStep::wait;
-            }
-            // The sound cannot play: the instance ends as one that never
-            // started.
-            if (instance.voice_busy && !commands_->push(stop_command(instance.voice, 0))) {
-                return PendingStep::queue_full;
-            }
-            end_instance(index, true);
-            return PendingStep::done;
-        }
-        const std::uint32_t start_number = start_count_ == 0xFFFFFFFFU ? 1 : start_count_ + 1;
-        if (!commands_->push(Command{
-                .type = CommandType::start,
-                .voice = instance.voice,
-                .start_number = start_number,
-                .start =
-                    VoiceStart{
-                        .source = *source,
-                        .step = position_step(sample_rate_of(*source), output_rate_,
-                                              plan.pitch_semitones),
-                        .gain = plan.gain,
-                        .fade_in_frames = plan.fade_in_frames,
-                        .loop = plan.loop,
-                    },
-                .fade_frames = 0,
-            })) {
-            // A source that is ready stays ready until the next update.
-            return PendingStep::queue_full;
-        }
-        start_count_ = start_number;
-        instance.start_number = start_number;
-        instance.start_sent = true;
-        instance.start_time = time_;
     }
     if (instance.stop_requested) {
         if (!commands_->push(stop_command(instance.voice, instance.fade_frames))) {

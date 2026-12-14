@@ -224,10 +224,12 @@ typedef struct rkau_stream_request rkau_stream_request;
  *
  * The library calls these functions only on the game thread, during
  * rkau_event_file_load, rkau_context_update and rkau_context_destroy. They
- * can call the game thread functions of the context, except
- * rkau_context_destroy, rkau_event_file_load during a load or an update,
- * and rkau_context_update during an update or a destroy: these give
- * RKAU_ERROR_INVALID_ARGUMENT and do nothing. The host does each read on
+ * can call the game thread functions of the context that only read, such
+ * as rkau_event_find and rkau_instance_get_state. rkau_context_destroy,
+ * rkau_context_update, rkau_event_file_load, rkau_event_play and
+ * rkau_instance_stop give RKAU_ERROR_INVALID_ARGUMENT and do nothing: the
+ * library is in the middle of a change of the instances and their streams.
+ * The host does each read on
  * any thread it chooses, and then calls rkau_stream_read_complete, also
  * from any thread. It can also complete a read inside `read`.
  *
@@ -749,7 +751,8 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * @param event An id from rkau_event_find.
  * @param out_instance Gets the handle of the new instance, or 0 on failure.
  * Can be null when the host does not need the handle (fire and forget).
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT, RKAU_ERROR_POOL_FULL (no
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also from a stream
+ * callback), RKAU_ERROR_POOL_FULL (no
  * free instance, or no free voice and no voice of a lower priority; an
  * instance that ended keeps its slot until the next rkau_context_update
  * gives its notification; or no free decoder or stream for an event whose
@@ -778,8 +781,8 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
  * the `fade_out` of the event. The volume goes down in a straight line to
  * 0. 0 stops the instance at once.
- * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
- * RKAU_ERROR_STALE_HANDLE.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also from a stream
+ * callback) or RKAU_ERROR_STALE_HANDLE.
  */
 RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
                                         float fade_seconds);

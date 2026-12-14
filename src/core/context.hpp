@@ -10,6 +10,7 @@
 #include "core/mixer.hpp"
 #include "core/random.hpp"
 #include "core/source_pool.hpp"
+#include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
@@ -97,9 +98,11 @@ class Context {
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
     // True during update() and destroy(), which call the host callbacks
-    // (notifications, streams): these cannot update or destroy the context
-    // then.
-    [[nodiscard]] bool is_busy() const noexcept { return updating_ || destroying_; }
+    // (notifications, streams), and during a stream callback: these cannot
+    // update or destroy the context then.
+    [[nodiscard]] bool is_busy() const noexcept {
+        return updating_ || destroying_ || streams_.in_call();
+    }
     [[nodiscard]] std::expected<InstanceState, Error>
     instance_state(std::uint64_t instance) const noexcept {
         return instances_.state(instance);
@@ -125,6 +128,7 @@ class Context {
     ContextPools pools_;
     CommandQueue commands_;
     Mixer mixer_;
+    StreamCalls streams_;
     SourcePool sources_;
     InstancePool instances_;
     EventStore events_;

@@ -239,7 +239,7 @@ void Context::destroy(Context* context) noexcept {
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mixer_(pools.voices, commands_, settings.channel_count),
+      mixer_(pools.voices, commands_, settings.channel_count), streams_(settings.streams),
       sources_(
           SourceMemory{
               .decoders = std::as_writable_bytes(pools.decoders),
@@ -249,13 +249,13 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
               .streams = pools.streams,
               .readers = pools.readers,
           },
-          settings.streams, pools.voices),
+          streams_, pools.voices),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
                  settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
-                  .streams = settings.streams,
+                  .streams = &streams_,
                   .decoder_memory_size = decoder_slot_size(settings),
               }),
       random_(settings.random_seed) {}
@@ -285,6 +285,11 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
 }
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
+    // A stream callback runs in the middle of a change of the instances: a
+    // play could take the voice of the instance that the change is about.
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
     const std::expected<Event*, Error> found = events_.event(event);
     if (!found) {
         return std::unexpected(found.error());
@@ -368,6 +373,9 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
     const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
     if (!event_fade && (!std::isfinite(fade_seconds) || fade_seconds < 0.0F)) {
         return std::unexpected(Error::invalid_argument);

@@ -215,6 +215,12 @@ class InstancePool {
     // Sends the waiting start and stop of a pending instance, or ends an
     // instance that never started or whose sound cannot play.
     [[nodiscard]] PendingStep send_commands(std::uint32_t index) noexcept;
+    // Sends the start of a pending instance, or ends one that never started
+    // or whose sound cannot play.
+    [[nodiscard]] PendingStep send_start(std::uint32_t index) noexcept;
+    // Stops the sound of the instance whose voice `instance` took, when the
+    // mixer can still play it. Gives false when the queue is full.
+    [[nodiscard]] bool stop_borrowed_voice(Instance& instance) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     void add_pending(std::uint32_t index) noexcept;

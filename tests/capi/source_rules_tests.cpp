@@ -277,3 +277,27 @@ TEST_CASE("decoders and streams come back after many steals and limit stops") {
     CHECK(rules.host.streams.errors() == 0);
     CHECK(rules.host.allocator.errors() == 0);
 }
+
+// The victim of a steal ends at once, also when the new instance is a
+// stream that waits for its first blocks.
+TEST_CASE("a voice steal by a stream that waits for its first blocks silences the victim") {
+    RulesHost rules("[events.low]\nsounds = ['sweep.ogg']\npriority = 0\nloop = true\n"
+                    "[events.high]\nsounds = ['sweep.ogg']\nload = 'stream'\npriority = 200\n");
+    rules.desc.max_voices = 1;
+    rules.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(rules.start());
+    rkau_instance low = 0;
+    REQUIRE(rules.play("low", &low) == RKAU_OK);
+    rules.update();
+    CHECK(peak(rules.render(4800)) > 0.1F);
+    REQUIRE(rules.play("high") == RKAU_OK);
+    CHECK(rules.state(low) == RKAU_INSTANCE_STATE_ENDED);
+    for (int step = 0; step < 3; ++step) {
+        rules.update();
+        CHECK(peak(rules.render(4800)) == 0.0F);
+    }
+    CHECK(rules.ended.count(low) == 1);
+    rules.host.streams.complete_reads();
+    rules.update();
+    CHECK(peak(rules.render(4800)) > 0.1F);
+}

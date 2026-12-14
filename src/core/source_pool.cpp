@@ -4,6 +4,7 @@
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/mixer.hpp"
+#include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
 #include "rakit_audio.h"
@@ -106,8 +107,7 @@ std::expected<std::uint64_t, Prepare> read_wav_header(std::string_view bytes, St
 // Sends reads into the empty blocks of a stream, in ring order, until a
 // block is not empty, the file has no more bytes, or the host takes no more
 // reads.
-void send_reads(const rkau_stream_interface& host, const StreamSlot& slot,
-                StreamReader& reader) noexcept {
+void send_reads(StreamCalls& host, const StreamSlot& slot, StreamReader& reader) noexcept {
     for (;;) {
         StreamBlock& block = slot.blocks[reader.next_block];
         if (phase_of(block) != block_state::empty) {
@@ -129,8 +129,8 @@ void send_reads(const rkau_stream_interface& host, const StreamSlot& slot,
         block.pass_end = reader.next_offset + size == reader.pass_end;
         block.state.store(block_state::requested, std::memory_order_release);
         std::byte* buffer = slot.ring.data() + (std::size_t{reader.next_block} * slot.block_size);
-        if (host.read(host.user_data, reader.host_stream, reader.next_offset, buffer, size,
-                      request_of(block)) != RKAU_OK) {
+        if (host.read(reader.host_stream, reader.next_offset, buffer, size, request_of(block)) !=
+            RKAU_OK) {
             // The host takes no read now: try again at the next update.
             block.state.store(block_state::empty, std::memory_order_relaxed);
             return;
@@ -143,9 +143,9 @@ void send_reads(const rkau_stream_interface& host, const StreamSlot& slot,
 
 } // namespace
 
-SourcePool::SourcePool(const SourceMemory& memory, const rkau_stream_interface& streams,
+SourcePool::SourcePool(const SourceMemory& memory, StreamCalls& streams,
                        std::span<const VoiceSlot> voices) noexcept
-    : memory_(memory), host_(streams), voices_(voices) {
+    : memory_(memory), host_(&streams), voices_(voices) {
     // Free lists that give the lowest index first.
     for (std::size_t index = memory_.free_decoders.size(); index-- > 0;) {
         memory_.free_decoders[free_decoder_count_++] = static_cast<std::uint32_t>(index);
@@ -225,8 +225,7 @@ SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound, b
     if (reader.phase == StreamReader::Phase::reserved) {
         void* handle = nullptr;
         std::uint64_t size = 0;
-        if (host_.open(host_.user_data, sound.path.data(), sound.path.size(), &handle, &size) !=
-            RKAU_OK) {
+        if (host_->open(sound.path, &handle, &size) != RKAU_OK) {
             return std::unexpected(Prepare::failed);
         }
         reader.phase = StreamReader::Phase::opening;
@@ -234,7 +233,7 @@ SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound, b
         reader.file_size = size;
         reader.pass_end = size;
         reader.loop = loop;
-        send_reads(host_, memory_.streams[ticket.stream], reader);
+        send_reads(*host_, memory_.streams[ticket.stream], reader);
     }
     if (reader.phase == StreamReader::Phase::playing) {
         // Ready at an earlier update, when the command queue was full.
@@ -249,7 +248,7 @@ SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound, b
         }
         // The loop range is known now, so a short file can read its next
         // pass.
-        send_reads(host_, memory_.streams[ticket.stream], reader);
+        send_reads(*host_, memory_.streams[ticket.stream], reader);
     }
     const StreamSlot& slot = memory_.streams[ticket.stream];
     // The voice starts with all first blocks done, so that it does not wait
@@ -267,7 +266,7 @@ SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound, b
         slot.blocks[index].state.store(block_state::empty, std::memory_order_relaxed);
     }
     reader.phase = StreamReader::Phase::playing;
-    send_reads(host_, memory_.streams[ticket.stream], reader);
+    send_reads(*host_, memory_.streams[ticket.stream], reader);
     return {};
 }
 
@@ -372,7 +371,7 @@ void SourcePool::update() noexcept {
         const auto stream = static_cast<std::uint32_t>(index);
         if (reader.phase == StreamReader::Phase::opening ||
             reader.phase == StreamReader::Phase::playing) {
-            send_reads(host_, memory_.streams[index], reader);
+            send_reads(*host_, memory_.streams[index], reader);
         } else if (reader.phase == StreamReader::Phase::closing &&
                    !has_request(memory_.streams[index])) {
             close(stream);
@@ -382,7 +381,7 @@ void SourcePool::update() noexcept {
 
 void SourcePool::close(std::uint32_t stream) noexcept {
     StreamReader& reader = memory_.readers[stream];
-    host_.close(host_.user_data, reader.host_stream);
+    host_->close(reader.host_stream);
     for (StreamBlock& block : memory_.streams[stream].blocks) {
         block.state.store(block_state::empty, std::memory_order_relaxed);
     }
