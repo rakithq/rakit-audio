@@ -91,7 +91,9 @@ rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/context_tests.cpp
         capi/event_tests.cpp
+        capi/instance_tests.cpp
         capi/render_tests.cpp
+        capi/variant_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter)
 target_compile_definitions(rakit_audio_capi_tests PRIVATE
@@ -137,10 +139,12 @@ if(TARGET rakit_audio_sdl3)
     set_tests_properties(rakit_audio_sdl3_tests PROPERTIES TIMEOUT 120)
 endif()
 
-# Module seams: the TOML parser, the event reader and the WAV decoder.
+# Module seams: the TOML parser, the event reader, the WAV decoder and the
+# resampler.
 rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/wav_tests.cpp
+        core/resampler_tests.cpp
         data/event_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host)

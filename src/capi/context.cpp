@@ -95,8 +95,10 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_voices = pool_size(settings->max_voices, RKAU_DEFAULT_MAX_VOICES),
             .max_instances = pool_size(settings->max_instances, RKAU_DEFAULT_MAX_INSTANCES),
             .max_commands = pool_size(settings->max_commands, RKAU_DEFAULT_MAX_COMMANDS),
+            .random_seed = settings->random_seed,
             .files = settings->files,
             .diagnostics = settings->diagnostics,
+            .notifications = settings->notifications,
         });
 }
 
@@ -120,8 +122,9 @@ extern "C" rkau_result rkau_context_destroy(rkau_context* context) {
     if (context == nullptr) {
         return RKAU_OK;
     }
-    // The load that calls the diagnostics callback still uses the context.
-    if (from_handle(context)->is_loading()) {
+    // The load that calls the diagnostics callback, or the update that calls
+    // the notification callback, still uses the context.
+    if (from_handle(context)->is_loading() || from_handle(context)->is_updating()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     Context::destroy(from_handle(context));
@@ -141,6 +144,7 @@ extern "C" rkau_result rkau_context_update(rkau_context* context, float delta_se
     if (context == nullptr || !std::isfinite(delta_seconds) || delta_seconds < 0.0F) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    from_handle(context)->update();
-    return RKAU_OK;
+    const std::expected<void, Error> updated =
+        from_handle(context)->update(static_cast<double>(delta_seconds));
+    return updated ? RKAU_OK : to_result(updated.error());
 }

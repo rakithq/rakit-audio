@@ -150,6 +150,10 @@ class TestContext {
         const rkau_context_desc desc = host.context_desc();
         result_ = rkau_context_create(&desc, &context_);
     }
+    // A context from `desc`, for a test that changes the description of a
+    // host.
+    explicit TestContext(const rkau_context_desc& desc) noexcept
+        : result_(rkau_context_create(&desc, &context_)) {}
     ~TestContext() { rkau_context_destroy(context_); }
     TestContext(const TestContext&) = delete;
     TestContext& operator=(const TestContext&) = delete;

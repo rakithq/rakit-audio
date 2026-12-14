@@ -18,3 +18,8 @@ target_link_libraries(rakit_audio_benchmarks PRIVATE rakit::audio)
 target_include_directories(rakit_audio_benchmarks PRIVATE "${RAKIT_BENCH_COMMIT_DIR}"
     "${PROJECT_SOURCE_DIR}/tests/support")
 add_dependencies(rakit_audio_benchmarks rakit_bench_commit)
+
+# The benchmark that chose the resampler. It reads the resampler header of
+# the core and compares it with two other ways; CI does not run it.
+add_executable(rakit_audio_resampler_choice resampler/resampler_choice.cpp)
+target_include_directories(rakit_audio_resampler_choice PRIVATE "${PROJECT_SOURCE_DIR}/src")

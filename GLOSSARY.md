@@ -23,8 +23,20 @@ A small value that names one event instance and becomes harmless when the instan
 _Avoid_: Pointer, reference, id
 
 **Variant**:
-One of several sound files that a sound event can pick from.
+One of several sound files that a sound event can pick from. The pick is random, random with no repeat, or in sequence.
 _Avoid_: Sample, clip
+
+**Priority**:
+A number from 0 to 255 of a sound event. When all voices play, a new instance takes the voice of an instance with a lower priority.
+_Avoid_: Importance, weight
+
+**Instance limit**:
+The most playing instances of one sound event (`max_instances`), and what a play does at it: skip the new one, or stop the oldest or the quietest.
+_Avoid_: Max voices, polyphony, cap
+
+**Instance state**:
+What the game thread knows of an event instance: playing, virtual, stopping or ended.
+_Avoid_: Status, voice state
 
 **Sound set**:
 A group of variants that one value of a game parameter selects.
@@ -43,7 +55,7 @@ A cue point inside a sound file that gives a notification when playback reaches 
 _Avoid_: Cue point, label
 
 **Notification**:
-A message from the mixer to the game, delivered on the game thread: "ended" or "marker reached".
+A message from the library to the game, delivered on the game thread inside the update: "ended" or "marker reached".
 _Avoid_: Callback, event
 
 ### Mix
@@ -106,5 +118,6 @@ _Avoid_: Driver, device backend
 
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
 - An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
+- A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
 - A **Snapshot** and a **Ducking** rule change **Bus** values over time

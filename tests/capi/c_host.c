@@ -9,6 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void host_notify(void* user_data, const rkau_notification* notification) {
+    (void)notification;
+    ++*(int*)user_data;
+}
+
 int main(void) {
     if (rkau_get_version() != RKAU_VERSION) {
         fprintf(stderr, "library version does not match header version\n");
@@ -25,6 +30,10 @@ int main(void) {
     desc.allocator.user_data = &live_blocks;
     desc.allocator.allocate = c_heap_allocate;
     desc.allocator.deallocate = c_heap_deallocate;
+    int notifications = 0;
+    desc.random_seed = 42u;
+    desc.notifications.user_data = &notifications;
+    desc.notifications.notify = host_notify;
     rkau_context* context = NULL;
     if (rkau_context_create(&desc, &context) != RKAU_OK) {
         fprintf(stderr, "rkau_context_create failed\n");
@@ -44,6 +53,17 @@ int main(void) {
             fprintf(stderr, "the render is not silent\n");
             return 1;
         }
+    }
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    if (rkau_instance_get_state(context, 0, &state) != RKAU_ERROR_INVALID_ARGUMENT ||
+        state != RKAU_INSTANCE_STATE_ENDED ||
+        rkau_instance_stop(context, 0, RKAU_FADE_EVENT) != RKAU_ERROR_INVALID_ARGUMENT) {
+        fprintf(stderr, "a handle of 0 is not rejected\n");
+        return 1;
+    }
+    if (rkau_context_update(context, 0.0f) != RKAU_OK || notifications != 0) {
+        fprintf(stderr, "an update with no instances gave a notification\n");
+        return 1;
     }
     rkau_context_destroy(context);
     if (rkau_desktop_wav_writer_close(NULL) != RKAU_OK) {
