@@ -271,8 +271,9 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
     // A load from inside the diagnostics callback of a load would change the
     // lists that the outer load reserved room in. A load from inside a
     // notification callback would read sound files in the middle of the
-    // update.
-    if (loading_ || updating_) {
+    // update, and one from a stream callback in the middle of a change of
+    // the instances and their streams, also during a destroy.
+    if (loading_ || updating_ || destroying_ || streams_.in_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     loading_ = true;

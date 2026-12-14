@@ -85,7 +85,8 @@ struct Instance {
     // The voice of the instance, or no_index for an event with no sound.
     std::uint32_t voice = 0;
     // The voice came from another instance whose sound can still play on
-    // it, until the start command of this instance replaces that sound.
+    // it, until the start command of this instance, or the stop of
+    // stop_borrowed_voice(), ends that sound.
     bool voice_busy = false;
     // The number of the start command of the voice.
     std::uint32_t start_number = 0;

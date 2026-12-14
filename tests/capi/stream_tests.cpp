@@ -475,6 +475,7 @@ struct ReentrantStreams {
     rkau_instance stop_instance = 0;
     std::vector<rkau_result> plays;
     std::vector<rkau_result> stops;
+    std::vector<rkau_result> loads_in_close;
 
     void play_and_stop() {
         if (play_event != 0) {
@@ -506,6 +507,7 @@ struct ReentrantStreams {
     static void close(void* user_data, void* /*stream*/) noexcept {
         auto* self = static_cast<ReentrantStreams*>(user_data);
         self->destroy_in_close.push_back(rkau_context_destroy(self->context));
+        self->loads_in_close.push_back(rkau_event_file_load(self->context, "more.toml", 9));
         self->play_and_stop();
     }
 };
@@ -515,6 +517,7 @@ struct ReentrantStreams {
 rkau_event_id start_reentrant(TestHost& host, ReentrantStreams& streams) {
     streams.file = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
     host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");
+    host.files.add("more.toml", "");
     rkau_context_desc desc = host.context_desc();
     desc.streams = rkau_stream_interface{
         .user_data = &streams,
@@ -572,6 +575,7 @@ TEST_CASE("a stream callback cannot destroy the context inside its destroy") {
     CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
     REQUIRE(streams.destroy_in_close.size() == 2);
     CHECK(all_refused(streams.destroy_in_close));
+    CHECK(all_refused(streams.loads_in_close));
     CHECK(host.allocator.live_allocations() == 0);
 }
 
