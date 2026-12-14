@@ -4,6 +4,8 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/mixer.hpp"
+#include "core/source_pool.hpp"
+#include "core/voice_source.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,10 +23,24 @@ struct PlayRules {
     LimitBehavior at_limit = LimitBehavior::skip;
 };
 
+// How the voice of a new instance plays its sound, as the game thread plans
+// it at the play. The step of a stream is known only after its header, so
+// the update makes the VoiceStart of the mixer from this.
+struct VoicePlan {
+    // Null for an event with no sound.
+    const SoundData* sound = nullptr;
+    double pitch_semitones = 0.0;
+    float gain = 1.0F;
+    std::uint32_t fade_in_frames = 0;
+    bool loop = false;
+    // The index of the bus of the voice in the bus graph.
+    std::uint32_t bus = 0;
+};
+
 // All that a new instance needs.
 struct InstanceStart {
     PlayRules rules;
-    VoiceStart voice;
+    VoicePlan voice;
     // The fade out of the event, for a stop with the fade of the event and
     // for a stop by the instance limit.
     std::uint32_t fade_out_frames = 0;
@@ -71,10 +87,13 @@ struct Instance {
     // The voice of the instance, or no_index for an event with no sound.
     std::uint32_t voice = 0;
     // The voice came from another instance whose sound can still play on
-    // it, until the start command of this instance replaces that sound.
+    // it, until the start command of this instance, or the stop of
+    // stop_borrowed_voice(), ends that sound.
     bool voice_busy = false;
     // The number of the start command of the voice.
     std::uint32_t start_number = 0;
+    // The decoder and stream slots of the sound.
+    SourceTicket source;
     InstanceStart start;
     // Counts the plays, so that a lower number is an older instance.
     std::uint64_t play_number = 0;
@@ -110,9 +129,10 @@ class InstancePool {
     };
 
     // `free_voices` is work memory with one entry for each voice.
-    // `sample_rate` is the rate of the output, for the fade times.
+    // `sample_rate` is the rate of the output, for the fade times and the
+    // steps.
     InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
-                 std::span<std::uint32_t> free_voices, CommandQueue& commands,
+                 std::span<std::uint32_t> free_voices, CommandQueue& commands, SourcePool& sources,
                  std::uint32_t sample_rate) noexcept;
 
     // Checks that a new instance with `rules` can start, and plans the
@@ -124,9 +144,11 @@ class InstancePool {
                                                       bool needs_voice) const noexcept;
 
     // Starts a new instance at the next update, after the stops of `plan`,
-    // and gives its handle. The sound of `start` can be null: the instance
-    // then ends at the next update.
-    std::uint64_t play(const PlayPlan& plan, const InstanceStart& start) noexcept;
+    // with the decoder and stream slots of `source`, and gives its handle.
+    // The sound of `start` can be null: the instance then ends at the next
+    // update.
+    std::uint64_t play(const PlayPlan& plan, const InstanceStart& start,
+                       const SourceTicket& source) noexcept;
 
     // Stops an instance at the next update, with a fade of `fade_frames`
     // frames, or with the fade out of its event when `event_fade` is true.
@@ -142,7 +164,8 @@ class InstancePool {
     // Moves the game time to `time` seconds. Ends the instances whose voices
     // finished, then, when `send` is true, sends the waiting starts and stops
     // in call order. When the queue is full, the rest waits for the next
-    // update.
+    // update. A stream that waits for its first blocks does not hold back
+    // the instances after it.
     void update(double time, bool send) noexcept;
 
     // Calls `notify(handle, event)` for each instance that ended since the
@@ -184,14 +207,32 @@ class InstancePool {
     // The fade volume that the mixer plays at the game time: a stop that
     // waits for the next update does not change it yet.
     [[nodiscard]] float mixer_fade_volume(const Instance& instance) const noexcept;
+    enum class PendingStep : std::uint8_t {
+        // All changes of the instance went to the mixer, or it ended.
+        done,
+        // Its stream waits for its first blocks.
+        wait,
+        // The command queue is full: the rest waits for the next update.
+        queue_full,
+    };
+
     // Sends the waiting start and stop of a pending instance, or ends an
-    // instance that never started. Gives false when the queue is full.
-    [[nodiscard]] bool send_commands(std::uint32_t index) noexcept;
+    // instance that never started or whose sound cannot play.
+    [[nodiscard]] PendingStep send_commands(std::uint32_t index) noexcept;
+    // Sends the start of a pending instance, or ends one that never started
+    // or whose sound cannot play.
+    [[nodiscard]] PendingStep send_start(std::uint32_t index) noexcept;
+    // Stops the sound of the instance whose voice `instance` took, when the
+    // mixer can still play it. Gives false when the queue is full.
+    [[nodiscard]] bool stop_borrowed_voice(Instance& instance) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     void add_pending(std::uint32_t index) noexcept;
     // Ends an instance: its voice is free, and its notification waits.
-    void end_instance(std::uint32_t index) noexcept;
+    // `voice_done` tells that the mixer no longer plays the sound of the
+    // instance; else its decoder and stream wait for the next start on its
+    // voice.
+    void end_instance(std::uint32_t index, bool voice_done) noexcept;
     void free_instance(std::uint32_t index) noexcept;
     void free_voice(std::uint32_t voice) noexcept;
 
@@ -200,6 +241,7 @@ class InstancePool {
     std::span<std::uint32_t> free_voices_;
     std::uint32_t free_voice_count_ = 0;
     CommandQueue* commands_;
+    SourcePool* sources_;
     std::uint32_t first_free_ = no_index;
     std::uint32_t first_pending_ = no_index;
     std::uint32_t last_pending_ = no_index;
@@ -207,6 +249,7 @@ class InstancePool {
     // that the "finished" value of a voice that never played matches none.
     std::uint32_t start_count_ = 0;
     std::uint64_t play_count_ = 0;
+    std::uint32_t output_rate_;
     double sample_rate_;
     // The game time in seconds: the sum of the times of all updates.
     double time_ = 0.0;

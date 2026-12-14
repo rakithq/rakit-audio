@@ -11,11 +11,20 @@
 #include "rakit_audio.h"
 
 #include <cstdint>
-
 #include <expected>
 #include <string_view>
 
 namespace rakit::audio::data {
+
+// How the sounds of an event keep their samples (GLOSSARY.md, load mode).
+enum class LoadMode : std::uint8_t {
+    // The file stays in memory and decodes while it plays.
+    compressed,
+    // The file decodes at load.
+    decoded,
+    // The file comes in blocks from the host while it plays.
+    stream,
+};
 
 // The path of one variant as the file gives it. The text points into the
 // TOML document.
@@ -34,6 +43,8 @@ struct EventDefinition {
     std::uint32_t first_variant = 0;
     std::uint32_t variant_count = 0;
     EventSettings settings;
+    // The load mode of all sounds of the event.
+    LoadMode load = LoadMode::compressed;
     // The name of the bus of the event, or empty for the master bus, and
     // where the name is.
     std::string_view bus;

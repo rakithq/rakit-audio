@@ -1,6 +1,6 @@
 #pragma once
 
-#include "codec/wav.hpp"
+#include "core/voice_source.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -12,7 +12,8 @@ class BusGraph;
 
 // How the voice of a new instance plays its sound.
 struct VoiceStart {
-    const codec::DecodedSound* sound = nullptr;
+    // Where the frames come from: decoded samples, a decoder or a stream.
+    SourceStart source;
     // The step of the play position for each output frame, as a 32.32
     // fixed-point number of frames of the sound.
     std::uint64_t step = 0;

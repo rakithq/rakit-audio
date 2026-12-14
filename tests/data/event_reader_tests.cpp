@@ -45,9 +45,23 @@ struct ReadResult {
     std::string settings;
     std::string diagnostics;
     std::string status;
+    // The load modes of the events as "NAME load=MODE" lines.
+    std::string loads;
     // The bus name of each event as "NAME@LINE:COLUMN".
     std::string buses;
 };
+
+std::string_view mode_name(rakit::audio::data::LoadMode mode) {
+    switch (mode) {
+    case rakit::audio::data::LoadMode::compressed:
+        return "compressed";
+    case rakit::audio::data::LoadMode::decoded:
+        return "decoded";
+    case rakit::audio::data::LoadMode::stream:
+        return "stream";
+    }
+    return "?";
+}
 
 void record(void* user_data, const Diagnostic& diagnostic) noexcept {
     auto* text = static_cast<std::string*>(user_data);
@@ -117,6 +131,7 @@ ReadResult read(std::string_view text) {
             .settings = {},
             .diagnostics = {},
             .status = "toml error",
+            .loads = {},
             .buses = {},
         };
     }
@@ -133,6 +148,8 @@ ReadResult read(std::string_view text) {
         }
         result.events += '\n';
         result.settings += settings_text(event.settings) + "\n";
+        result.loads +=
+            std::string(event.name) + " load=" + std::string(mode_name(event.load)) + "\n";
         result.buses += std::string(event.bus) + "@" + position_text(event.bus_position) + "\n";
     }
     result.status = read_result ? "ok" : "invalid";
@@ -434,4 +451,30 @@ TEST_CASE("event reader gives out of memory when the list of variants cannot gro
     const std::expected<void, Error> result = read_event_file(document->root(), sink, file);
     REQUIRE(!result);
     CHECK(result.error() == Error::out_of_memory);
+}
+
+TEST_CASE("event reader gives compressed when an event does not set its load mode") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\n");
+    CHECK(result.status == "ok");
+    CHECK(result.loads == "a load=compressed\n");
+}
+
+TEST_CASE("event reader reads the load mode of each event") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\nload = 'decoded'\n"
+                                   "[events.b]\nsounds = ['b.ogg']\nload = 'stream'\n"
+                                   "[events.c]\nsounds = ['c.ogg']\nload = 'compressed'\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.loads == "a load=decoded\n"
+                          "b load=stream\n"
+                          "c load=compressed\n");
+}
+
+TEST_CASE("event reader gives an error for an unknown load mode or a load that is not text") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.ogg']\nload = 'Stream'\n"
+                                   "[events.b]\nsounds = ['b.ogg']\nload = 1\n");
+    CHECK(result.status == "invalid");
+    CHECK(result.diagnostics ==
+          "error 3:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n"
+          "error 6:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n");
 }

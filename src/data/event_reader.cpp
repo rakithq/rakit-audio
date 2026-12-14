@@ -78,6 +78,28 @@ void read_bus(const TomlValue& bus, EventDefinition& event, Reporter& reporter) 
     event.bus_position = bus.position;
 }
 
+void read_load(const TomlValue& load, EventDefinition& event, Reporter& reporter) noexcept {
+    struct Mode {
+        std::string_view name;
+        LoadMode mode;
+    };
+    constexpr std::array<Mode, 3> modes = {
+        Mode{.name = "compressed", .mode = LoadMode::compressed},
+        Mode{.name = "decoded", .mode = LoadMode::decoded},
+        Mode{.name = "stream", .mode = LoadMode::stream},
+    };
+    if (load.type == TomlType::string) {
+        for (const Mode& mode : modes) {
+            if (load.string == mode.name) {
+                event.load = mode.mode;
+                return;
+            }
+        }
+    }
+    reporter.error(load.position, MessageBuilder().append(
+                                      R"('load' must be "compressed", "decoded" or "stream")"));
+}
+
 // Reads a number or a list [min, max] of two numbers from `lowest` to
 // `highest`. A number gives a fixed value: min and max are equal.
 void read_range(const TomlValue& value, double lowest, double highest, std::string_view range_text,
@@ -255,6 +277,8 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
             }
         } else if (key->key == "bus") {
             read_bus(*key, event, reporter);
+        } else if (key->key == "load") {
+            read_load(*key, event, reporter);
         } else if (!read_setting(*key, event.settings, reporter)) {
             reporter.unknown_key(*key);
         }

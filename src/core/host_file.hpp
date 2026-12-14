@@ -44,6 +44,10 @@ class HostFile {
         return {static_cast<const char*>(data_), size_};
     }
 
+    // Keeps the bytes after the end of the scope. The caller gives them back
+    // with the release function of the file interface.
+    void keep() noexcept { loaded_ = false; }
+
   private:
     const rkau_file_interface* files_;
     const void* data_ = nullptr;
