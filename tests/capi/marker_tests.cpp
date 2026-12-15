@@ -1133,3 +1133,21 @@ TEST_CASE("a cue chunk that goes past the bytes that the library reads is a warn
           "warning events.toml:2:11 the sound file 'line.wav' has a marker chunk that goes past "
           "the bytes that the library reads; its markers and the ones after it are not used\n");
 }
+
+TEST_CASE("a stream with thousands of cue points before its samples uses the first ones") {
+    // 6000 cue points (144 KB) fit in the default ring, but are much more
+    // than the marker memory holds for each point.
+    std::vector<CuePoint> points;
+    for (std::uint32_t id = 6000; id >= 1; --id) {
+        points.push_back(CuePoint{.id = id, .position = id * 3, .name = "", .length = 0});
+    }
+    MarkerHost marked(wav_with_markers_first(20000, points), "load = 'stream'");
+    REQUIRE(marked.start());
+    const std::vector<std::uint32_t> ids = marker_ids(play_steps(marked, 10));
+    REQUIRE(ids.size() == RKAU_DEFAULT_MAX_STREAM_MARKERS);
+    CHECK(ids.front() == 1);
+    CHECK(ids.back() == RKAU_DEFAULT_MAX_STREAM_MARKERS);
+    CHECK(marked.host.diagnostics.text() ==
+          "warning line.wav:0:0 the stream has more markers than max_stream_markers; the later "
+          "ones are not used\n");
+}

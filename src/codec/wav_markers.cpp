@@ -111,6 +111,42 @@ Label find_label(std::span<const Label> labels, std::uint32_t cue_id) noexcept {
     return found != labels.end() && found->id == cue_id ? *found : Label();
 }
 
+// Puts the first points of `points` (cue points) in play order into
+// `order`, as many as its capacity holds, sorted: by position, and by file
+// order at the same position. A heap with the last kept point on top keeps
+// the memory at that capacity. Counts the points after `frame_count` in
+// `after_end`, and gives the count of the other points.
+std::size_t first_points(std::string_view points, std::uint64_t frame_count, Array<Order>& order,
+                         std::uint32_t& after_end) noexcept {
+    const auto before = [](const Order& left, const Order& right) noexcept {
+        return left.position != right.position ? left.position < right.position
+                                               : left.index < right.index;
+    };
+    std::size_t valid = 0;
+    for (std::size_t index = 0; index < points.size() / cue_point_size; ++index) {
+        const std::string_view point = points.substr(index * cue_point_size, cue_point_size);
+        const Order place{
+            .position = read_u32(point, sample_offset_offset),
+            .index = static_cast<std::uint32_t>(index),
+        };
+        if (place.position > frame_count) {
+            ++after_end;
+            continue;
+        }
+        ++valid;
+        if (order.size() < order.capacity()) {
+            order.push_back_within_capacity(place);
+            std::ranges::push_heap(order.span(), before);
+        } else if (order.size() > 0 && before(place, order.span().front())) {
+            std::ranges::pop_heap(order.span(), before);
+            order.span().back() = place;
+            std::ranges::push_heap(order.span(), before);
+        }
+    }
+    std::ranges::sort_heap(order.span(), before);
+    return valid;
+}
+
 } // namespace
 
 WavMarkers::WavMarkers(WavMarkers&& other) noexcept
@@ -182,28 +218,16 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
     if (count == 0) {
         return result;
     }
-    // The play order: by position, and by file order at the same position.
     Array<Order> order(allocator, RKAU_MEMORY_TAG_TEMPORARY);
-    if (const std::expected<void, Error> reserved = order.reserve(count); !reserved) {
+    if (const std::expected<void, Error> reserved = order.reserve(std::min(count, max_count));
+        !reserved) {
         return std::unexpected(reserved.error());
     }
-    for (std::size_t index = 0; index < count; ++index) {
-        const std::string_view point = points.substr(index * cue_point_size, cue_point_size);
-        const std::uint32_t position = read_u32(point, sample_offset_offset);
-        if (position > frame_count) {
-            ++result.problems_.after_end;
-            continue;
-        }
-        order.push_back_within_capacity(
-            Order{.position = position, .index = static_cast<std::uint32_t>(index)});
-    }
-    std::ranges::sort(order.span(), [](const Order& left, const Order& right) noexcept {
-        return left.position != right.position ? left.position < right.position
-                                               : left.index < right.index;
-    });
+    const std::size_t valid = first_points(points.substr(0, count * cue_point_size), frame_count,
+                                           order, result.problems_.after_end);
     // The markers above the limit are the last ones in play order.
-    const std::size_t kept = std::min(order.size(), max_count);
-    result.problems_.over_limit = static_cast<std::uint32_t>(order.size() - kept);
+    const std::size_t kept = order.size();
+    result.problems_.over_limit = static_cast<std::uint32_t>(valid - kept);
     if (kept == 0) {
         return result;
     }

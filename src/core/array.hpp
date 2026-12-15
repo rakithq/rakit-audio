@@ -87,6 +87,7 @@ template <class T> class Array {
     void truncate(std::size_t size) noexcept { size_ = std::min(size, size_); }
 
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] T& operator[](std::size_t index) noexcept { return items_[index]; }
     [[nodiscard]] const T& operator[](std::size_t index) const noexcept { return items_[index]; }
     [[nodiscard]] std::span<T> span() noexcept { return {items_, size_}; }
