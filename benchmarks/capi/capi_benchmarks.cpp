@@ -235,6 +235,17 @@ Result render_64_voices_buses() {
     return render_voices("render_64_voices_buses", 48000, "", bus_mix);
 }
 
+// The voices of render_64_voices with a voice low-pass filter from a
+// curve, and the pitch of render_64_voices_pitched: each voice goes through
+// the resampler and its own filter.
+Result render_64_voices_filtered() {
+    return render_voices("render_64_voices_filtered", 44100,
+                         "pitch_semitones = [-3, 3]\n"
+                         "params.depth = { range = [0, 1], default = 0.5 }\n"
+                         "curves = [{ param = 'depth', target = 'low_pass_hz', "
+                         "points = [[0, 500], [1, 8000]] }]\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -245,11 +256,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 4> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 5> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
         {"render_64_voices_buses", render_64_voices_buses},
+        {"render_64_voices_filtered", render_64_voices_filtered},
     }};
     int status = 0;
     for (const auto& [name, run] : benchmarks) {

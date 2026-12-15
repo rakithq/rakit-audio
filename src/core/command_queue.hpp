@@ -19,6 +19,9 @@ struct VoiceStart {
     // fixed-point number of frames of the sound.
     std::uint64_t step = 0;
     float gain = 1.0F;
+    // The cutoffs of the voice filter, 0 for no filter.
+    float low_pass_hz = 0.0F;
+    float high_pass_hz = 0.0F;
     std::uint32_t fade_in_frames = 0;
     bool loop = false;
     // The index of the bus of the voice in the bus graph.
@@ -40,6 +43,11 @@ enum class CommandType : std::uint8_t {
     set_bus_graph,
     // Pause or resume the bus with the index `bus`.
     set_bus_paused,
+    // Move the volume of `voice` to the gain of `start` over the ramp of the
+    // mixer, and play with the step and the cutoffs of `start` from now on.
+    // Only a playing instance sends it, after its start: the commands of a
+    // voice come in order, so it is for the sound that the voice plays.
+    set_values,
 };
 
 // A change from the game thread for the mixer on the audio thread.

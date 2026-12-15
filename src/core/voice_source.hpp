@@ -148,6 +148,9 @@ class VoiceSource {
     // The frames around the play position.
     [[nodiscard]] const FrameWindow& window() const noexcept { return window_frames_; }
 
+    // The channels of the sound: 1 or 2, or 0 before its first read.
+    [[nodiscard]] std::uint32_t channel_count() const noexcept { return channel_count_; }
+
     // True when the source ended because a stream read failed, not at the
     // end of the sound.
     [[nodiscard]] bool failed() const noexcept { return failed_; }

@@ -14,33 +14,33 @@
 
 namespace rakit::audio {
 
-// Picks the variant of a new instance of `event`, which has at least one
-// variant, and keeps the pick state in `event`. A random draw happens only
-// when there is more than one choice.
-inline std::uint32_t pick_variant(Event& event, Random& random) noexcept {
-    const std::uint32_t count = event.variant_count;
+// Picks the variant of a new instance from `set`, which has at least one
+// variant, with `pick`, and keeps the pick state in `set`. A random draw
+// happens only when there is more than one choice.
+inline std::uint32_t pick_variant(SoundSet& set, PickMode pick, Random& random) noexcept {
+    const std::uint32_t count = set.variant_count;
     std::uint32_t variant = 0;
-    switch (event.settings.pick) {
+    switch (pick) {
     case PickMode::random:
         variant = count > 1 ? random.below(count) : 0;
         break;
     case PickMode::random_no_repeat:
-        if (event.last_variant == Event::no_variant || count < 2) {
+        if (set.last_variant == SoundSet::no_variant || count < 2) {
             variant = count > 1 ? random.below(count) : 0;
         } else {
             // A pick from the other variants: skip over the last one.
             variant = count > 2 ? random.below(count - 1) : 0;
-            if (variant >= event.last_variant) {
+            if (variant >= set.last_variant) {
                 ++variant;
             }
         }
         break;
     case PickMode::sequence:
-        variant = event.next_variant % count;
-        event.next_variant = (variant + 1) % count;
+        variant = set.next_variant % count;
+        set.next_variant = (variant + 1) % count;
         break;
     }
-    event.last_variant = variant;
+    set.last_variant = variant;
     return variant;
 }
 
@@ -60,11 +60,11 @@ struct PlayValues {
     double pitch_semitones = 0.0;
 };
 
-// Draws the values of a new instance of `event`, which has at least one
-// variant, in this order: variant, volume, pitch.
-inline PlayValues draw_play_values(Event& event, Random& random) noexcept {
+// Draws the values of a new instance of `event` from `set`, which has at
+// least one variant, in this order: variant, volume, pitch.
+inline PlayValues draw_play_values(const Event& event, SoundSet& set, Random& random) noexcept {
     PlayValues values;
-    values.variant = pick_variant(event, random);
+    values.variant = pick_variant(set, event.settings.pick, random);
     values.volume_db = draw_in_range(event.settings.volume_db, random);
     values.pitch_semitones = draw_in_range(event.settings.pitch_semitones, random);
     return values;

@@ -3,10 +3,13 @@
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/effects.hpp"
 #include "core/markers.hpp"
 #include "core/voice_source.hpp"
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -22,6 +25,11 @@ struct Voice {
     std::uint64_t position = 0;
     std::uint64_t step = 0;
     float gain = 1.0F;
+    // A straight ramp of the gain to a new value: the value at the start and
+    // at the end, and the frames left of the ramp length of the mixer.
+    float gain_start = 1.0F;
+    float gain_end = 1.0F;
+    std::uint32_t gain_left = 0;
     // The volume of the fades, from 0 to 1, and a straight ramp of it: the
     // value at the start and at the end, the length and the frames left.
     float fade = 1.0F;
@@ -63,6 +71,8 @@ struct Voice {
     // The instance and the event of the marker notifications.
     std::uint64_t instance = 0;
     std::uint32_t event = 0;
+    // The filters of the curves of the event, last: most voices have none.
+    VoiceFilter filter;
 
     static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
 };
@@ -86,11 +96,14 @@ static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 // thread.
 class Mixer {
   public:
-    // `ramp_frames` is the length of the bus ramps, 1 or more.
-    // `markers` is null when the voices give no marker notifications.
+    // `ramp_frames` is the length of the bus ramps and of the voice value
+    // ramps, 1 or more. `markers` is null when the voices give no marker
+    // notifications.
     Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
-          std::uint32_t channel_count, std::uint32_t ramp_frames) noexcept
+          std::uint32_t channel_count, std::uint32_t sample_rate,
+          std::uint32_t ramp_frames) noexcept
         : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
+          sample_rate_(sample_rate), ramp_frames_(ramp_frames),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -127,10 +140,21 @@ class Mixer {
     // that ended, then the points up to the play position.
     void send_markers(Voice& voice) noexcept;
     void mix(VoiceSlot& slot, const VoiceTarget& target) noexcept;
-    template <std::uint32_t Channels, bool PauseRamp>
-    void mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept;
+    // Mixes a voice with a filter: into the work buffer, then through the
+    // filter into the bus.
+    void mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Mixes a voice into `target`, whose frames have `stride` samples.
+    void mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
+    // Ramp is true when the pause of the bus or the gain of the voice ramps
+    // in the block.
+    template <std::uint32_t Channels, bool Ramp>
+    void mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
     // Mixes a voice that decodes while it plays, from its voice source.
-    template <bool PauseRamp> void mix_source(VoiceSlot& slot, VoiceTarget target) noexcept;
+    template <bool Ramp>
+    void mix_source(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
+    // The gain of `voice` times the pause volume of `target` at `frame` of a
+    // block in which one of them ramps. It moves the gain ramp on.
+    float ramp_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.
     void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
@@ -143,6 +167,11 @@ class Mixer {
     CommandQueue* commands_;
     MarkerQueue* markers_;
     std::uint32_t channel_count_;
+    std::uint32_t sample_rate_;
+    // The length of the value ramps of the voices.
+    std::uint32_t ramp_frames_;
+    // The work buffer of a voice with a filter: one block of 2 channels.
+    std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     std::atomic<std::uint32_t> underruns_{0};
     std::atomic<std::uint32_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.

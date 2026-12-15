@@ -38,7 +38,9 @@ namespace rakit::audio {
 
 // An index from names to the positions of a list, so that a search costs
 // the same for each name, also in a long list. It keeps only positions:
-// `name_of(position)` gives the name of a position in the list.
+// `name_of(position)` gives the name of a position in the list. When
+// NameOf also has `seed(position)`, one index holds the names of many
+// owners: a search finds a name with the seed of its owner.
 template <class NameOf> class NameIndex {
   public:
     // The result of a search that finds nothing. A search cannot fail, so it
@@ -53,17 +55,17 @@ template <class NameOf> class NameIndex {
     NameIndex(NameIndex&&) = delete;
     NameIndex& operator=(NameIndex&&) = delete;
 
-    // The position with `name`, or not_found.
-    [[nodiscard]] std::uint32_t find(std::string_view name) const noexcept {
+    // The position with `name` (and `seed`), or not_found.
+    [[nodiscard]] std::uint32_t find(std::string_view name, std::uint64_t seed = 0) const noexcept {
         if (slots_.empty()) {
             return not_found;
         }
-        for (std::size_t index = name_slot(name, mask());; index = (index + 1) & mask()) {
+        for (std::size_t index = name_slot(name, mask(), seed);; index = (index + 1) & mask()) {
             const std::uint32_t slot = slots_[index];
             if (slot == empty_slot) {
                 return not_found;
             }
-            if (name_of_(slot - 1) == name) {
+            if (seed_of(slot - 1) == seed && name_of_(slot - 1) == name) {
                 return slot - 1;
             }
         }
@@ -95,7 +97,7 @@ template <class NameOf> class NameIndex {
     // Adds `position`, which has a name that the index does not have yet.
     // Call reserve() first.
     void insert(std::uint32_t position) noexcept {
-        std::size_t index = name_slot(name_of_(position), mask());
+        std::size_t index = name_slot(name_of_(position), mask(), seed_of(position));
         while (slots_[index] != empty_slot) {
             index = (index + 1) & mask();
         }
@@ -116,6 +118,14 @@ template <class NameOf> class NameIndex {
     static constexpr std::uint32_t empty_slot = 0;
 
     [[nodiscard]] std::size_t mask() const noexcept { return slots_.size() - 1; }
+
+    [[nodiscard]] std::uint64_t seed_of(std::uint32_t position) const noexcept {
+        if constexpr (requires { name_of_.seed(position); }) {
+            return name_of_.seed(position);
+        } else {
+            return 0;
+        }
+    }
 
     void release() noexcept {
         if (!slots_.empty()) {

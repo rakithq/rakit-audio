@@ -306,6 +306,20 @@ for index in range(8):
 write_float_wav("mix_limiter_loud_voices", 2,
                 [(value, value) for value in limit(loud, -1.0, 50.0)])
 
+# A jump of a game parameter after 4800 frames of the tone: its volume curve
+# goes from -12 dB to 0 dB, and the mixer moves the gain in a straight line
+# over 5 ms (240 frames), from the first frame of the next render. The gain
+# of a frame is the value after one more step of the ramp.
+JUMP_FRAME = 4800
+RAMP_FRAMES = 240
+quiet = db_to_gain(-12.0)
+jumped = [value * quiet for value in tone_played[:JUMP_FRAME]] + [
+    tone_played[JUMP_FRAME + k] *
+    (1.0 + (quiet - 1.0) * max(RAMP_FRAMES - 1 - k, 0) / RAMP_FRAMES)
+    for k in range(TONE_FRAMES - JUMP_FRAME)
+]
+write_float_wav("param_jump_stereo", 2, mono_to_stereo(jumped, 14400))
+
 # The pick orders that tests/capi/variant_tests.cpp expects (4 variants, 12
 # plays). Run the script with --picks to print them.
 if "--picks" in sys.argv:

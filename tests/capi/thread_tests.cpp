@@ -9,6 +9,7 @@
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -133,6 +134,47 @@ std::size_t play_and_stop_streams(rkau_context* context, rkau_event_id once, rka
         }
         if (step % 16 == 0) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    }
+    return unexpected_results;
+}
+
+// The game thread of the parameter stress test: plays `event` now and
+// then, sets the two `params` of the recent instances at each step, stops
+// some, and updates, until the audio thread rendered enough blocks. Gives
+// the count of results that are not allowed.
+std::size_t play_and_set_params(rkau_context* context, rkau_event_id event,
+                                std::array<rkau_param_id, 2> params,
+                                const std::atomic<std::size_t>& blocks,
+                                std::vector<rkau_instance>& recent) {
+    std::size_t unexpected_results = 0;
+    for (std::size_t step = 0; step < 4000 || blocks.load(std::memory_order_relaxed) < 2000;
+         ++step) {
+        if (step % 5 == 0) {
+            rkau_instance instance = 0;
+            const rkau_result played = rkau_event_play(context, event, &instance);
+            if (played == RKAU_OK) {
+                recent[(step / 5) % recent.size()] = instance;
+            } else if (played != RKAU_ERROR_POOL_FULL) {
+                ++unexpected_results;
+            }
+        }
+        for (std::size_t index = 0; index < recent.size(); ++index) {
+            const auto value = static_cast<float>(((step * 7) + (index * 3)) % 11) / 10.0F;
+            const rkau_result set =
+                rkau_instance_set_param(context, recent[index], params.at(index % 2), value);
+            if (recent[index] != 0 && set != RKAU_OK && set != RKAU_ERROR_STALE_HANDLE) {
+                ++unexpected_results;
+            }
+        }
+        if (step % 13 == 0) {
+            rkau_instance_stop(context, recent[(step / 13) % recent.size()], 0.002F);
+        }
+        if (rkau_context_update(context, 1.0F / 60.0F) != RKAU_OK) {
+            ++unexpected_results;
+        }
+        if (step % 64 == 0) {
+            std::this_thread::yield();
         }
     }
     return unexpected_results;
@@ -664,5 +706,57 @@ TEST_CASE("thread stress: markers of memory and stream sounds while rendering an
     CHECK(order.markers > 0);
     CHECK(order.errors == 0);
     CHECK(host.streams.errors() == 0);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("thread stress: game parameters move curves and filters while rendering") {
+    TestHost host;
+    const std::optional<std::string> tone = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
+    REQUIRE(tone.has_value());
+    host.files.add("tone.wav", *tone);
+    host.files.add("events.toml",
+                   "[events.engine]\nsounds = ['tone.wav']\nloop = true\npriority = 64\n"
+                   "params.speed = { range = [0, 1], smoothing = 0.1 }\n"
+                   "params.load = { range = [0, 1] }\n"
+                   "[[events.engine.curves]]\nparam = 'speed'\ntarget = 'volume_db'\n"
+                   "points = [[0, -24], [1, 0]]\n"
+                   "[[events.engine.curves]]\nparam = 'speed'\ntarget = 'pitch_semitones'\n"
+                   "points = [[0, -12], [1, 12]]\n"
+                   "[[events.engine.curves]]\nparam = 'load'\ntarget = 'low_pass_hz'\n"
+                   "points = [[0, 200], [1, 20000]]\n"
+                   "[[events.engine.curves]]\nparam = 'load'\ntarget = 'high_pass_hz'\n"
+                   "points = [[0, 10], [1, 2000]]\n");
+    rkau_context_desc desc = host.context_desc();
+    desc.max_voices = 8;
+    desc.max_instances = 16;
+    desc.max_commands = 8;
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id event = 0;
+    rkau_param_id speed = 0;
+    rkau_param_id load = 0;
+    REQUIRE(rkau_event_find(context, "engine", 6, &event) == RKAU_OK);
+    REQUIRE(rkau_param_find(context, "speed", 5, &speed) == RKAU_OK);
+    REQUIRE(rkau_param_find(context, "load", 4, &load) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+
+    std::vector<rkau_instance> recent(8);
+    const std::size_t unexpected_results =
+        play_and_set_params(context, event, {speed, load}, blocks, recent);
+    const bool all_ended = stop_and_wait(context, recent);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
+    rkau_context_destroy(context);
     CHECK(host.allocator.live_allocations() == 0);
 }

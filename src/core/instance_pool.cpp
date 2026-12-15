@@ -4,12 +4,14 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/mixer.hpp"
+#include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -107,6 +109,7 @@ std::expected<InstancePool::PlayPlan, Error> InstancePool::plan(const PlayRules&
 }
 
 std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& start,
+                                 const InstanceParams& params,
                                  const SourceTicket& source) noexcept {
     std::uint32_t voice = no_index;
     bool voice_busy = false;
@@ -138,6 +141,9 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.voice = voice;
     instance.voice_busy = voice_busy;
     instance.start = start;
+    instance.params = params;
+    instance.curve = start.curve;
+    instance.values_pending = false;
     instance.source = source;
     instance.play_number = ++play_count_;
     add_pending(index);
@@ -153,6 +159,67 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
     request_stop(static_cast<std::uint32_t>(*instance - instances_.data()),
                  event_fade ? (*instance)->start.fade_out_frames : fade_frames);
     return {};
+}
+
+std::expected<std::uint32_t, Error> InstancePool::event_of(std::uint64_t handle) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
+    }
+    return (*instance)->start.rules.event;
+}
+
+void InstancePool::set_param(std::uint64_t handle, std::uint32_t param, double value,
+                             const CurveSource& curves) noexcept {
+    const auto index = static_cast<std::uint32_t>(handle & index_mask);
+    Instance& instance = instances_[index];
+    ParamState& state = std::span(instance.params.values)[param];
+    state.target = value;
+    if (!instance.start_sent) {
+        state.value = value;
+        set_curve(index,
+                  curves.evaluate(curves.user_data, instance.start.rules.event, instance.params));
+    }
+}
+
+void InstancePool::step_params(double seconds, const CurveSource& curves) noexcept {
+    for (std::size_t index = 0; index < instances_.size(); ++index) {
+        Instance& instance = instances_[index];
+        if (!is_live(instance) || !instance.start_sent) {
+            continue;
+        }
+        bool moved = false;
+        for (ParamState& state : std::span(instance.params.values).first(instance.params.count)) {
+            if (state.value == state.target) {
+                continue;
+            }
+            moved = true;
+            const double step = state.speed * seconds;
+            if (state.speed == 0.0 || std::abs(state.target - state.value) <= step) {
+                state.value = state.target;
+            } else {
+                state.value += state.target > state.value ? step : -step;
+            }
+        }
+        if (moved) {
+            set_curve(
+                static_cast<std::uint32_t>(index),
+                curves.evaluate(curves.user_data, instance.start.rules.event, instance.params));
+        }
+    }
+}
+
+void InstancePool::set_curve(std::uint32_t index, const CurveValues& curve) noexcept {
+    Instance& instance = instances_[index];
+    if (curve == instance.curve) {
+        return;
+    }
+    instance.curve = curve;
+    apply_curve_values(instance.start.voice, curve);
+    if (instance.start_sent) {
+        instance.values_pending = true;
+        add_pending(index);
+    }
 }
 
 std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) const noexcept {
@@ -264,9 +331,11 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
             .start =
                 VoiceStart{
                     .source = *source,
-                    .step =
-                        position_step(sample_rate_of(*source), output_rate_, plan.pitch_semitones),
+                    .step = position_step(sample_rate_of(*source), output_rate_,
+                                          plan.play_pitch_semitones),
                     .gain = plan.gain,
+                    .low_pass_hz = static_cast<float>(plan.low_pass_hz),
+                    .high_pass_hz = static_cast<float>(plan.high_pass_hz),
                     .fade_in_frames = plan.fade_in_frames,
                     .loop = plan.loop,
                     .bus = plan.bus,
@@ -285,6 +354,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
         return PendingStep::queue_full;
     }
     start_count_ = start_number;
+    instance.sound_rate = sample_rate_of(*source);
     instance.start_number = start_number;
     instance.start_sent = true;
     instance.start_time = time_;
@@ -316,6 +386,36 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
             .volume = mixer_fade_volume(instance),
             .seconds = instance.fade_frames / sample_rate_,
         };
+    }
+    if (instance.values_pending) {
+        const VoicePlan& plan = instance.start.voice;
+        if (!commands_->push(Command{
+                .type = CommandType::set_values,
+                .voice = instance.voice,
+                .start_number = instance.start_number,
+                .start =
+                    VoiceStart{
+                        .source = SourceStart(),
+                        .step = position_step(instance.sound_rate, output_rate_,
+                                              plan.play_pitch_semitones),
+                        .gain = plan.gain,
+                        .low_pass_hz = static_cast<float>(plan.low_pass_hz),
+                        .high_pass_hz = static_cast<float>(plan.high_pass_hz),
+                        .fade_in_frames = 0,
+                        .loop = false,
+                        .bus = 0,
+                        .markers = {},
+                        .instance = 0,
+                        .event = 0,
+                    },
+                .fade_frames = 0,
+                .graph = nullptr,
+                .bus = 0,
+                .paused = false,
+            })) {
+            return PendingStep::queue_full;
+        }
+        instance.values_pending = false;
     }
     return PendingStep::done;
 }

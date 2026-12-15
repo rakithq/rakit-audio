@@ -10,6 +10,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/parameters.hpp"
 #include "core/random.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_calls.hpp"
@@ -108,6 +109,19 @@ class Context {
         return events_.find(name);
     }
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
+    // The id of the parameter with `name`: its index plus 1.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_param(std::string_view name) const noexcept;
+    // Game thread: sets the start value of a parameter of an event, or the
+    // value of a parameter of an instance (rkau_event_set_param,
+    // rkau_instance_set_param).
+    [[nodiscard]] std::expected<void, Error>
+    set_event_param(std::uint32_t event, std::uint32_t param, double value) noexcept;
+    [[nodiscard]] std::expected<void, Error>
+    set_instance_param(std::uint64_t instance, std::uint32_t param, double value) noexcept;
+    // The number of the value `name` of the parameter with the id `param`.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_param_value(std::uint32_t param, std::string_view name) const noexcept;
     // Game thread: loads the mix file, and finds the bus of each event.
     [[nodiscard]] std::expected<void, Error> load_mix(std::string_view path) noexcept;
     [[nodiscard]] std::expected<std::uint32_t, Error>
@@ -145,6 +159,26 @@ class Context {
     // Gives a warning about the sound file of a stream (StreamWarning).
     static void report_stream(void* user_data, std::string_view path,
                               std::string_view message) noexcept;
+    // A parameter of an event and a value for it, after the checks of
+    // checked_param().
+    struct ParamValue {
+        // The index of the parameter in the parameters of the event.
+        std::uint32_t index = 0;
+        // A number, or the index of a value in the values of the parameter.
+        double value = 0.0;
+    };
+    // Checks that the event `event` has the parameter with the id `param`
+    // and that `value` is in its range or is one of its value numbers.
+    [[nodiscard]] std::expected<ParamValue, Error> checked_param(Event& event, std::uint32_t param,
+                                                                 double value) noexcept;
+    // The curve values of the event with the id `event` for `params`.
+    [[nodiscard]] CurveValues evaluate_curves(std::uint32_t event,
+                                              const InstanceParams& params) noexcept;
+    static CurveValues evaluate_for(void* user_data, std::uint32_t event,
+                                    const InstanceParams& params) noexcept;
+    [[nodiscard]] CurveSource curve_source() noexcept {
+        return CurveSource{.user_data = this, .evaluate = &Context::evaluate_for};
+    }
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
     // Sets the bus of each event from `first_event` on from its bus name.
