@@ -860,15 +860,17 @@ void check_spatial(const SpatialDefinition& spatial, const SpatialKeys& keys,
     } else if (spatial.min_distance >= spatial.max_distance) {
         // The defaults are in order, so the table has one of the two keys.
         const TomlValue& key = keys.max != nullptr ? *keys.max : *keys.min;
-        reporter.error(key.key_position,
-                       MessageBuilder().append("'max_distance' must be more than 'min_distance'"));
+        reporter.error(key.key_position, MessageBuilder().append(
+                                             "'max_distance' must be more than 'min_distance' (the "
+                                             "defaults are 1 and 100)"));
     }
     if (spatial.cone.inner_degrees > spatial.cone.outer_degrees) {
         // The defaults are equal, so the table has one of the two keys.
         const TomlValue& key = keys.inner != nullptr ? *keys.inner : *keys.outer;
         reporter.error(key.key_position,
                        MessageBuilder().append(
-                           "'cone_inner_degrees' must not be more than 'cone_outer_degrees'"));
+                           "'cone_inner_degrees' must not be more than 'cone_outer_degrees' (the "
+                           "default of each is 360)"));
     }
 }
 

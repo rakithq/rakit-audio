@@ -984,10 +984,11 @@ TEST_CASE("event reader gives an error with a place for bad 3D settings") {
           "invalid\nerror 4:16 'max_distance' must be a distance more than 0\n");
     CHECK(errors("max_distance = inf\n") ==
           "invalid\nerror 4:16 'max_distance' must be a distance more than 0\n");
-    CHECK(errors("min_distance = 200\n") ==
-          "invalid\nerror 4:1 'max_distance' must be more than 'min_distance'\n");
+    CHECK(errors("min_distance = 200\n") == "invalid\nerror 4:1 'max_distance' must be more than "
+                                            "'min_distance' (the defaults are 1 and 100)\n");
     CHECK(errors("min_distance = 5\nmax_distance = 5\n") ==
-          "invalid\nerror 5:1 'max_distance' must be more than 'min_distance'\n");
+          "invalid\nerror 5:1 'max_distance' must be more than 'min_distance' (the defaults are 1 "
+          "and 100)\n");
     CHECK(errors("attenuation = 'log'\n") ==
           "invalid\nerror 4:15 'attenuation' must be 'inverse', 'linear' or a list of "
           "[distance, dB] points\n");
@@ -1018,12 +1019,17 @@ TEST_CASE("event reader gives an error with a place for bad 3D settings") {
           "invalid\nerror 4:22 'cone_outer_degrees' must be a number from 0 to 360\n");
     CHECK(errors("cone_outer_volume_db = 3\n") ==
           "invalid\nerror 4:24 'cone_outer_volume_db' must be a number from -96 to 0\n");
+    CHECK(errors("cone_outer_degrees = 90\n") ==
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees' "
+          "(the default of each is 360)\n");
     CHECK(errors("doppler = nan\n") ==
           "invalid\nerror 4:11 'doppler' must be a number from 0 to 10\n");
     CHECK(errors("cone_inner_degrees = 90.5\ncone_outer_degrees = 90\n") ==
-          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees'\n");
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees' (the "
+          "default of each is 360)\n");
     CHECK(errors("cone_inner_degrees = 90\ncone_outer_degrees = 45\n") ==
-          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees'\n");
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees' (the "
+          "default of each is 360)\n");
     CHECK(read("[events.a]\nsounds = ['a.wav']\nspatial = 3\n").diagnostics ==
           "error 3:11 'spatial' must be a table\n");
 }
