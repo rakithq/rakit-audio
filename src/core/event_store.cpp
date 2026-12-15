@@ -337,7 +337,7 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
             return std::unexpected(name.error());
         }
         EventParam added{
-            .id = *name,
+            .name_index = *name,
             .kind = param.kind,
             .min = param.min,
             .max = param.max,

@@ -37,11 +37,6 @@ struct BiquadCoefficients {
     double a2 = 0.0;
 };
 
-// The coefficients of the 2-pole Butterworth filter of `kind` with its
-// cutoff at `cutoff_hz` (see Filter).
-[[nodiscard]] BiquadCoefficients butterworth(FilterKind kind, double cutoff_hz,
-                                             double sample_rate) noexcept;
-
 // A 2-pole Butterworth filter: 12 dB per octave, -3 dB at its cutoff. It is
 // a biquad from the bilinear transform, with the cutoff prewarped, so that
 // the cutoff is exact at each sample rate. The math is in double precision,

@@ -106,7 +106,7 @@ struct SoundSet {
 struct EventParam {
     // The index of the name of the parameter in ParamNames: the parameter
     // id minus 1.
-    std::uint32_t id = 0;
+    std::uint32_t name_index = 0;
     ParamKind kind = ParamKind::number;
     double min = 0.0;
     double max = 0.0;
@@ -183,6 +183,11 @@ class EventStore {
     // The event with `event_id`, or Error::invalid_argument for an id that
     // find() never gave.
     [[nodiscard]] std::expected<Event*, Error> event(std::uint32_t event_id) noexcept;
+
+    // The event with `event_id`, an id that find() gave.
+    [[nodiscard]] Event& found_event(std::uint32_t event_id) noexcept {
+        return events_[event_id - 1];
+    }
 
     // All events, in load order.
     [[nodiscard]] std::span<Event> events() noexcept { return events_.span(); }

@@ -14,6 +14,15 @@
 #include <span>
 
 namespace rakit::audio {
+namespace {
+
+// The value of a straight ramp from `start` to `end` over `frames` frames
+// with `left` frames left: `end` when none are left.
+float ramp_value(float start, float end, std::uint32_t left, std::uint32_t frames) noexcept {
+    return end + ((start - end) * static_cast<float>(left) / static_cast<float>(frames));
+}
+
+} // namespace
 
 void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
     Command command;
@@ -193,9 +202,7 @@ float Mixer::ramp_gain(Voice& voice, const VoiceTarget& target,
     if (voice.gain_left > 0) {
         // A straight ramp that reaches its end value at its last frame.
         --voice.gain_left;
-        voice.gain = voice.gain_end +
-                     ((voice.gain_start - voice.gain_end) * static_cast<float>(voice.gain_left) /
-                      static_cast<float>(ramp_frames_));
+        voice.gain = ramp_value(voice.gain_start, voice.gain_end, voice.gain_left, ramp_frames_);
     }
     return voice.gain *
            std::min(target.pause_start + (target.pause_step * static_cast<float>(frame)), 1.0F);
@@ -223,9 +230,8 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
             --voice.ramp_left;
-            voice.fade = voice.ramp_end + ((voice.ramp_start - voice.ramp_end) *
-                                           static_cast<float>(voice.ramp_left) /
-                                           static_cast<float>(voice.ramp_frames));
+            voice.fade =
+                ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
         }
         const StereoFrame value = resample_channels<Channels>(frames, voice.position, voice.loop);
         const float gain = (Ramp ? ramp_gain(voice, target, frame) : voice.gain) * voice.fade;
@@ -277,9 +283,8 @@ void Mixer::mix_source(VoiceSlot& slot, VoiceTarget target, std::size_t stride) 
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
             --voice.ramp_left;
-            voice.fade = voice.ramp_end + ((voice.ramp_start - voice.ramp_end) *
-                                           static_cast<float>(voice.ramp_left) /
-                                           static_cast<float>(voice.ramp_frames));
+            voice.fade =
+                ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
         }
         // The same resampler as for decoded samples, on the four frames
         // around the play position.
@@ -333,15 +338,12 @@ void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
     // the voice in its time also while the stream waits.
     if (voice.gain_left > 0) {
         voice.gain_left -= std::min(voice.gain_left, silent_frames);
-        voice.gain = voice.gain_end +
-                     ((voice.gain_start - voice.gain_end) * static_cast<float>(voice.gain_left) /
-                      static_cast<float>(ramp_frames_));
+        voice.gain = ramp_value(voice.gain_start, voice.gain_end, voice.gain_left, ramp_frames_);
     }
     if (voice.ramp_left > 0) {
         voice.ramp_left -= std::min(voice.ramp_left, silent_frames);
-        voice.fade = voice.ramp_end +
-                     ((voice.ramp_start - voice.ramp_end) * static_cast<float>(voice.ramp_left) /
-                      static_cast<float>(voice.ramp_frames));
+        voice.fade =
+            ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
     }
     if (voice.stopping && voice.ramp_left == 0) {
         finish(slot);

@@ -18,8 +18,8 @@ constexpr double silent_state = 1e-20;
 
 constexpr double milliseconds_per_second = 1000.0;
 
-} // namespace
-
+// The coefficients of the 2-pole Butterworth filter of `kind` with its
+// cutoff at `cutoff_hz` (see Filter).
 BiquadCoefficients butterworth(FilterKind kind, double cutoff_hz, double sample_rate) noexcept {
     // The bilinear transform of the 2-pole Butterworth filter with its
     // cutoff prewarped: the biquad of the Audio EQ Cookbook (Robert
@@ -50,6 +50,8 @@ BiquadCoefficients butterworth(FilterKind kind, double cutoff_hz, double sample_
     coefficients.a2 = (1.0 - alpha) * scale;
     return coefficients;
 }
+
+} // namespace
 
 Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept
     : active_(true), coefficients_(butterworth(kind, cutoff_hz, sample_rate)) {}
@@ -111,12 +113,12 @@ void VoiceFilter::set_coefficients(Stage& stage) const noexcept {
     // The prewarped cutoff of the bilinear transform, and the damping
     // 1 / Q = sqrt(2) of the Butterworth filter.
     const double half_turn = std::acos(-1.0);
-    const double gain = std::tan(half_turn * stage.cutoff / sample_rate_);
+    const double prewarp = std::tan(half_turn * stage.cutoff / sample_rate_);
     // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
     const double damping = std::sqrt(2.0);
-    stage.a1 = 1.0 / (1.0 + (gain * (gain + damping)));
-    stage.a2 = gain * stage.a1;
-    stage.a3 = gain * stage.a2;
+    stage.a1 = 1.0 / (1.0 + (prewarp * (prewarp + damping)));
+    stage.a2 = prewarp * stage.a1;
+    stage.a3 = prewarp * stage.a2;
 }
 
 double VoiceFilter::clamp_cutoff(double cutoff_hz) const noexcept {

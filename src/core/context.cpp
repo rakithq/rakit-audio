@@ -476,7 +476,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
 
 CurveValues Context::evaluate_curves(std::uint32_t event, const InstanceParams& params) noexcept {
     // The event of an instance exists: events are never removed.
-    const Event& found = **events_.event(event);
+    const Event& found = events_.found_event(event);
     return rakit::audio::evaluate_curves(
         events_.curves(found),
         [this](const EventCurve& curve) noexcept { return events_.points(curve); }, params);
@@ -516,7 +516,7 @@ std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, s
     }
     const std::span<EventParam> params = events_.params(event);
     std::uint32_t index = 0;
-    while (index < params.size() && params[index].id != param - 1) {
+    while (index < params.size() && params[index].name_index != param - 1) {
         ++index;
     }
     if (index == params.size()) {
@@ -569,7 +569,7 @@ std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, s
         return std::unexpected(event.error());
     }
     const std::expected<ParamValue, Error> checked =
-        checked_param(**events_.event(*event), param, value);
+        checked_param(events_.found_event(*event), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
