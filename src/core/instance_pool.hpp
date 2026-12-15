@@ -33,6 +33,8 @@ struct VoicePlan {
     float gain = 1.0F;
     std::uint32_t fade_in_frames = 0;
     bool loop = false;
+    // The index of the bus of the voice in the bus graph.
+    std::uint32_t bus = 0;
 };
 
 // All that a new instance needs.
@@ -127,11 +129,12 @@ class InstancePool {
     };
 
     // `free_voices` is work memory with one entry for each voice.
-    // `sample_rate` is the rate of the output, for the fade times and the
-    // steps.
+    // `paused_buses` tells for each bus index whether the game paused the
+    // bus or a parent (Mix::paused_buses()). `sample_rate` is the rate of the
+    // output, for the fade times and the steps.
     InstancePool(std::span<Instance> instances, std::span<VoiceSlot> voices,
                  std::span<std::uint32_t> free_voices, CommandQueue& commands, SourcePool& sources,
-                 std::uint32_t sample_rate) noexcept;
+                 std::span<const bool> paused_buses, std::uint32_t sample_rate) noexcept;
 
     // Checks that a new instance with `rules` can start, and plans the
     // stops that it needs. Changes nothing. Gives Error::instance_limit
@@ -160,10 +163,11 @@ class InstancePool {
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
 
     // Moves the game time to `time` seconds. Ends the instances whose voices
-    // finished, then sends the waiting starts and stops in call order. When
-    // the queue is full, the rest waits for the next update. A stream that
-    // waits for its first blocks does not hold back the instances after it.
-    void update(double time) noexcept;
+    // finished, then, when `send` is true, sends the waiting starts and stops
+    // in call order. When the queue is full, the rest waits for the next
+    // update. A stream that waits for its first blocks does not hold back
+    // the instances after it.
+    void update(double time, bool send) noexcept;
 
     // Calls `notify(handle, event)` for each instance that ended since the
     // last call, and frees its slot first. `notify` can play and stop.
@@ -197,6 +201,8 @@ class InstancePool {
     // The volume of an instance as the game thread knows it: its gain and
     // its fade at the game time.
     [[nodiscard]] float loudness(const Instance& instance) const noexcept;
+    // True when the game paused the bus of the instance or a parent of it.
+    [[nodiscard]] bool is_paused(const Instance& instance) const noexcept;
     // The fade volume of an instance that the game thread expects: the one
     // of the mixer, or 0 for a stop with no fade that waits for the next
     // update.
@@ -238,6 +244,7 @@ class InstancePool {
     std::span<std::uint32_t> free_voices_;
     std::uint32_t free_voice_count_ = 0;
     CommandQueue* commands_;
+    std::span<const bool> paused_buses_;
     SourcePool* sources_;
     std::uint32_t first_free_ = no_index;
     std::uint32_t first_pending_ = no_index;

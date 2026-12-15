@@ -1,18 +1,22 @@
 #include "core/context.hpp"
 
 #include "codec/vorbis.hpp"
+#include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/decibels.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/mix.hpp"
 #include "core/mixer.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
+#include "data/mix_reader.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -239,19 +243,20 @@ void Context::destroy(Context* context) noexcept {
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mixer_(pools.voices, commands_, settings.channel_count), streams_(settings.streams),
-      sources_(
-          SourceMemory{
-              .decoders = std::as_writable_bytes(pools.decoders),
-              .decoder_stride = decoder_slot_size(settings),
-              .free_decoders = pools.free_decoders,
-              .retired_decoders = pools.retired_decoders,
-              .streams = pools.streams,
-              .readers = pools.readers,
-          },
-          streams_, pools.voices),
+      mix_(allocator, settings.sample_rate, settings.channel_count),
+      mixer_(pools.voices, commands_, settings.channel_count, mix_.ramp_frames()),
+      streams_(settings.streams), sources_(
+                                      SourceMemory{
+                                          .decoders = std::as_writable_bytes(pools.decoders),
+                                          .decoder_stride = decoder_slot_size(settings),
+                                          .free_decoders = pools.free_decoders,
+                                          .retired_decoders = pools.retired_decoders,
+                                          .streams = pools.streams,
+                                          .readers = pools.readers,
+                                      },
+                                      streams_, pools.voices),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
-                 settings.sample_rate),
+                 mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -278,11 +283,62 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
     }
     loading_ = true;
     diagnostics_file_ = path;
+    const std::size_t events_before = events_.events().size();
     const std::expected<void, Error> loaded =
         events_.load(path, DiagnosticSink(&Context::report, this));
+    if (loaded) {
+        find_event_buses(events_before);
+    }
     diagnostics_file_ = {};
     loading_ = false;
     return loaded;
+}
+
+std::expected<void, Error> Context::load_mix(std::string_view path) noexcept {
+    // The same rules as for an event file load: a mix load also changes the
+    // bus of each event, and the next update sends the new buses before the
+    // starts.
+    if (loading_ || updating_ || destroying_ || streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    loading_ = true;
+    diagnostics_file_ = path;
+    const std::expected<void, Error> loaded =
+        mix_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
+    if (loaded) {
+        find_event_buses(0);
+    }
+    diagnostics_file_ = {};
+    loading_ = false;
+    return loaded;
+}
+
+void Context::find_event_buses(std::size_t first_event) noexcept {
+    const std::string_view load_file = diagnostics_file_;
+    const std::span<Event> events = events_.events().subspan(first_event);
+    for (Event& event : events) {
+        const std::string_view name =
+            event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
+        const std::uint32_t bus = mix_.bus_index(name);
+        event.bus = bus == Mix::no_bus ? 0 : bus;
+        if (bus == Mix::no_bus && mix_.loaded()) {
+            // The warning is about the event file, also during a mix load.
+            diagnostics_file_ = events_.file_path(event);
+            report(this, Diagnostic{
+                             .severity = Severity::warning,
+                             .position = event.bus_position,
+                             .message = MessageBuilder()
+                                            .append("the bus '")
+                                            .append(name)
+                                            .append("' of the event '")
+                                            .append(event.name.view())
+                                            .append("' is not in the mix; the event plays on "
+                                                    "the master bus")
+                                            .view(),
+                         });
+        }
+    }
+    diagnostics_file_ = load_file;
 }
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
@@ -342,6 +398,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
             .gain = gain_of_db(values.volume_db),
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
             .loop = event_settings.loop,
+            .bus = found_event.bus,
         };
     }
     return instances_.play(*plan, start, source);
@@ -354,7 +411,10 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     updating_ = true;
     game_time_ += delta_seconds;
     sources_.update();
-    instances_.update(game_time_);
+    // The new buses and pauses go first, so that no start names a bus that
+    // the audio thread does not know yet.
+    const bool buses_sent = mix_.send_commands(commands_);
+    instances_.update(game_time_, buses_sent);
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
         if (callback.notify == nullptr) {
@@ -397,7 +457,6 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
     // The mixer works in blocks of a fixed size, so that its work memory has a
     // fixed size too. Block by block, the sample count of one call can never
     // be too large for size_t, also when size_t has 32 bits.
-    constexpr std::uint32_t block_frames = 256;
     const std::size_t channels = settings_.channel_count;
     while (frame_count > 0) {
         const std::uint32_t frames = std::min(frame_count, block_frames);

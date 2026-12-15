@@ -94,6 +94,8 @@ rakit_add_test(rakit_audio_capi_tests
         capi/event_tests.cpp
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp
+        capi/mix_source_tests.cpp
+        capi/mix_tests.cpp
         capi/render_tests.cpp
         capi/source_rules_tests.cpp
         capi/stream_tests.cpp
@@ -152,8 +154,10 @@ rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/vorbis_tests.cpp
         codec/wav_tests.cpp
+        core/effects_tests.cpp
         core/resampler_tests.cpp
         data/event_reader_tests.cpp
+        data/mix_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav)
 # Sanitizers and debug builds make stack frames much larger, so a test of

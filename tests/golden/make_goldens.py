@@ -260,6 +260,52 @@ for play in range(8):
 write_float_wav("event_variants_seed_2024", 2, [(value, value) for value in mix])
 
 
+# ---------------------------------------------------------------------------
+# The limiter of the master bus (docs/adr/0010). It delays the output by its
+# look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that
+# the frame needs is ceiling / peak (1 when the peak is not above the
+# ceiling); the window minimum is the lowest needed gain of the last L + 1
+# frames; its average over the last L + 1 frames falls in a straight line
+# before a peak. The gain follows the average down at once and back up with
+# the release: gain = average + (gain - average) * exp(-1 / (release * rate)).
+# The output is the frame of L frames before, times the gain, clipped at the
+# ceiling. All windows start with gain 1.
+
+
+def limit(frames, ceiling_db, release_ms):
+    """Limits mono `frames` (the same in each channel)."""
+    ceiling = as_float32(10.0 ** (ceiling_db / 20.0))
+    lookahead = int(math.floor(0.0015 * SAMPLE_RATE + 0.5))
+    window = lookahead + 1
+    release = math.exp(-1.0 / (release_ms / 1000.0 * SAMPLE_RATE))
+    needed = [1.0] * window
+    minima = [1.0] * window
+    gain = 1.0
+    out = []
+    for index, value in enumerate(frames):
+        peak = abs(value)
+        needed = needed[1:] + [ceiling / peak if peak > ceiling else 1.0]
+        minima = minima[1:] + [min(needed)]
+        average = sum(minima) / window
+        gain = average if average < gain else average + (gain - average) * release
+        delayed = frames[index - lookahead] if index >= lookahead else 0.0
+        out.append(max(-ceiling, min(ceiling, as_float32(delayed * gain))))
+    return out
+
+
+# Eight tones at 0.8 (110, 220, ... 880 Hz), 0.25 seconds, all at once on
+# the master bus with a limiter at -1 dB and a release of 50 ms. The mixer
+# adds the voices in float precision, in play order.
+LOUD_FRAMES = 12000
+loud = [0.0] * 14400
+for index in range(8):
+    frequency = 110.0 * (index + 1)
+    for frame in range(LOUD_FRAMES):
+        value = as_float32(0.8 * math.sin(2.0 * math.pi * frequency * frame / SAMPLE_RATE))
+        loud[frame] = as_float32(loud[frame] + value)
+write_float_wav("mix_limiter_loud_voices", 2,
+                [(value, value) for value in limit(loud, -1.0, 50.0)])
+
 # The pick orders that tests/capi/variant_tests.cpp expects (4 variants, 12
 # plays). Run the script with --picks to print them.
 if "--picks" in sys.argv:

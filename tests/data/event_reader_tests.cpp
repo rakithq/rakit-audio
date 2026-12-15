@@ -47,6 +47,8 @@ struct ReadResult {
     std::string status;
     // The load modes of the events as "NAME load=MODE" lines.
     std::string loads;
+    // The bus name of each event as "NAME@LINE:COLUMN".
+    std::string buses;
 };
 
 std::string_view mode_name(rakit::audio::data::LoadMode mode) {
@@ -130,6 +132,7 @@ ReadResult read(std::string_view text) {
             .diagnostics = {},
             .status = "toml error",
             .loads = {},
+            .buses = {},
         };
     }
     ReadResult result;
@@ -147,6 +150,7 @@ ReadResult read(std::string_view text) {
         result.settings += settings_text(event.settings) + "\n";
         result.loads +=
             std::string(event.name) + " load=" + std::string(mode_name(event.load)) + "\n";
+        result.buses += std::string(event.bus) + "@" + position_text(event.bus_position) + "\n";
     }
     result.status = read_result ? "ok" : "invalid";
     return result;
@@ -210,14 +214,24 @@ TEST_CASE("event reader gives each sound of an event as a variant, in file order
     CHECK(result.settings == std::string(default_settings) + std::string(default_settings));
 }
 
-TEST_CASE("event reader warns about a bus other than master") {
+TEST_CASE("event reader gives the bus name of each event with its place, and no warning") {
     const ReadResult result = read("[events.a]\n"
                                    "sounds = ['a.wav']\n"
-                                   "bus = 'music'\n");
+                                   "bus = 'music'\n"
+                                   "[events.b]\n"
+                                   "sounds = ['b.wav']\n");
     CHECK(result.status == "ok");
-    CHECK(result.events == "a@1:9 a.wav@2:11\n");
-    CHECK(result.diagnostics ==
-          "warning 3:7 unknown bus 'music'; the event plays on the master bus\n");
+    CHECK(result.events == "a@1:9 a.wav@2:11\nb@4:9 b.wav@5:11\n");
+    CHECK(result.buses == "music@3:7\n@0:0\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("event reader warns about an empty bus name, and the event plays on master") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.wav']\nbus = ''\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics == "warning 3:7 the bus name is empty; the event plays on the master "
+                                "bus\n");
+    CHECK(result.buses == "@0:0\n");
 }
 
 TEST_CASE("event reader gives an error for values of the wrong type and reports all of them") {

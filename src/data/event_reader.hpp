@@ -45,6 +45,10 @@ struct EventDefinition {
     EventSettings settings;
     // The load mode of all sounds of the event.
     LoadMode load = LoadMode::compressed;
+    // The name of the bus of the event, or empty for the master bus, and
+    // where the name is.
+    std::string_view bus;
+    SourcePosition bus_position{};
 };
 
 // The events of an event file and the variants of all its events.

@@ -95,18 +95,24 @@ struct CountingAllocator {
     }
 };
 
-// Files from memory: an event file and a WAV file.
+// Files from memory: an event file, a mix file and a WAV file.
 struct MemoryFiles {
-    std::string events = "[events.tone]\nsounds = ['tone.wav']\n";
+    std::string events;
+    std::string mix;
     std::string tone;
 
     static rkau_result load(void* user_data, const char* path, std::size_t path_length,
                             const void** out_data, std::size_t* out_size) noexcept {
         const auto* self = static_cast<MemoryFiles*>(user_data);
         const std::string_view name(path, path_length);
-        const std::string* file = name == "events.toml" ? &self->events
-                                  : name == "tone.wav"  ? &self->tone
-                                                        : nullptr;
+        const std::string* file = nullptr;
+        if (name == "events.toml") {
+            file = &self->events;
+        } else if (name == "mix.toml") {
+            file = &self->mix;
+        } else if (name == "tone.wav") {
+            file = &self->tone;
+        }
         if (file == nullptr) {
             return RKAU_ERROR_FILE_READ;
         }
@@ -117,18 +123,39 @@ struct MemoryFiles {
     static void release(void* /*user_data*/, const void* /*data*/, std::size_t /*size*/) noexcept {}
 };
 
+// The buses of the bus benchmark, one for each event: two under a parent
+// with filters, all with a volume, and the limiter on the master bus.
+constexpr std::string_view bus_mix = "[bus.sfx]\nhigh_pass_hz = 80\n"
+                                     "[bus.b0]\nparent = 'sfx'\nlow_pass_hz = 4000\n"
+                                     "[bus.b1]\nparent = 'sfx'\nvolume_db = -3\n"
+                                     "[bus.b2]\nlow_pass_hz = 8000\nhigh_pass_hz = 200\n"
+                                     "[bus.b3]\nvolume_db = -6\n"
+                                     "[bus.master.limiter]\n";
+
 // 100 samples of 20 render blocks of 512 stereo frames at 48 kHz, with 64
 // voices of a 16-bit mono WAV file at `file_rate` that play the whole time,
-// with the event settings `settings`. Before each sample, untimed, the
-// voices stop and 64 new ones start.
-Result render_voices(std::string_view name, std::uint32_t file_rate, std::string_view settings) {
+// with the event settings `settings`. With a mix file, the voices play on
+// its buses b0 to b3 in turns. Before each sample, untimed, the voices stop
+// and 64 new ones start.
+Result render_voices(std::string_view name, std::uint32_t file_rate, std::string_view settings,
+                     std::string_view mix = {}) {
     constexpr int samples = 100;
     constexpr int blocks = 20;
     constexpr std::uint32_t block_frames = 512;
     constexpr int voices = 64;
     CountingAllocator allocator;
     MemoryFiles files;
-    files.events += settings;
+    // One event for each bus of the mix, or one event on the master bus.
+    const int event_count = mix.empty() ? 1 : 4;
+    for (int index = 0; index < event_count; ++index) {
+        const std::string number = std::to_string(index);
+        files.events += "[events.tone" + number + "]\nsounds = ['tone.wav']\n";
+        if (!mix.empty()) {
+            files.events += "bus = 'b" + number + "'\n";
+        }
+        files.events += settings;
+    }
+    files.mix = mix;
     files.tone = rakit::test::make_wav(rakit::test::WavSpec{.sample_rate = file_rate},
                                        rakit::test::sine(file_rate, 1, 440.0, 0.25, file_rate));
     rkau_context_desc desc;
@@ -144,11 +171,17 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
     desc.max_voices = voices;
     desc.max_instances = voices;
     rkau_context* context = nullptr;
-    rkau_event_id event = 0;
+    std::array<rkau_event_id, 4> events{};
     Result result;
-    if (rkau_context_create(&desc, &context) != RKAU_OK ||
-        rkau_event_file_load(context, "events.toml", 11) != RKAU_OK ||
-        rkau_event_find(context, "tone", 4, &event) != RKAU_OK || got_diagnostic) {
+    bool loaded = rkau_context_create(&desc, &context) == RKAU_OK &&
+                  (mix.empty() || rkau_mix_load(context, "mix.toml", 8) == RKAU_OK) &&
+                  rkau_event_file_load(context, "events.toml", 11) == RKAU_OK;
+    for (int index = 0; loaded && index < event_count; ++index) {
+        const std::string event = "tone" + std::to_string(index);
+        loaded = rkau_event_find(context, event.data(), event.size(),
+                                 &events.at(static_cast<std::size_t>(index))) == RKAU_OK;
+    }
+    if (!loaded || got_diagnostic) {
         std::fprintf(stderr, "%.*s: the context or its event file did not load\n",
                      static_cast<int>(name.size()), name.data());
         rkau_context_destroy(context);
@@ -165,8 +198,9 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
         rkau_context_update(context, 0.0F);
         rkau_context_render(context, output.data(), 1);
         rkau_context_update(context, 0.0F);
-        for (rkau_instance& instance : instances) {
-            if (rkau_event_play(context, event, &instance) != RKAU_OK) {
+        for (std::size_t index = 0; index < instances.size(); ++index) {
+            const rkau_event_id event = events.at(index % static_cast<std::size_t>(event_count));
+            if (rkau_event_play(context, event, &instances.at(index)) != RKAU_OK) {
                 result.failed = true;
             }
         }
@@ -195,6 +229,12 @@ Result render_64_voices_pitched() {
     return render_voices("render_64_voices_pitched", 44100, "pitch_semitones = [-3, 3]\n");
 }
 
+// The voices of render_64_voices on four buses of a mix: filters, volumes
+// and the limiter of the master bus.
+Result render_64_voices_buses() {
+    return render_voices("render_64_voices_buses", 48000, "", bus_mix);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -205,10 +245,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 3> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 4> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
+        {"render_64_voices_buses", render_64_voices_buses},
     }};
     int status = 0;
     for (const auto& [name, run] : benchmarks) {

@@ -35,14 +35,18 @@ add_library(rakit_audio_core OBJECT
     src/codec/vorbis.cpp
     src/codec/vorbis_stb.c
     src/codec/wav.cpp
+    src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp
+    src/core/effects.cpp
     src/core/event_store.cpp
     src/core/instance_pool.cpp
+    src/core/mix.cpp
     src/core/mixer.cpp
     src/core/source_pool.cpp
     src/core/voice_source.cpp
     src/data/event_reader.cpp
+    src/data/mix_reader.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE
@@ -63,6 +67,7 @@ set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
 add_library(rakit_audio
     src/capi/context.cpp
     src/capi/event.cpp
+    src/capi/mix.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)
