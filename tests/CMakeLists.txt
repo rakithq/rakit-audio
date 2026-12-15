@@ -160,6 +160,7 @@ rakit_add_test(rakit_audio_module_tests
         codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
         core/effects_tests.cpp
+        core/panner_tests.cpp
         core/resampler_tests.cpp
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp

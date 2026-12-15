@@ -42,6 +42,7 @@ add_library(rakit_audio_core OBJECT
     src/core/decimal.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/panner.cpp
     src/core/param_names.cpp
     src/core/instance_pool.cpp
     src/core/mix.cpp
