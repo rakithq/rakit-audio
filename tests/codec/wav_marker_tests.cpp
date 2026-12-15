@@ -247,7 +247,7 @@ TEST_CASE("wav marker chunks come from two parts of a file, and a cut chunk is n
     find_wav_marker_chunks(names, chunks);
     CountingAllocator allocator;
     const rkau_allocator callbacks = allocator.interface();
-    const auto markers = make_wav_markers(chunks, 100, HostAllocator(callbacks), sound_tag);
+    const auto markers = make_wav_markers(chunks, 100, HostAllocator(callbacks), sound_tag, 10);
     REQUIRE(markers.has_value());
     const std::vector<Seen> wanted{{.id = 3, .position = 30, .length = 0, .name = "three"}};
     CHECK(seen(*markers) == wanted);
@@ -304,4 +304,28 @@ TEST_CASE("wav markers use only the cue points that the cue chunk counts") {
     REQUIRE(markers.has_value());
     const std::vector<Seen> wanted{{.id = 1, .position = 10, .length = 0, .name = ""}};
     CHECK(seen(*markers) == wanted);
+}
+
+TEST_CASE("wav markers above the limit are the last ones in play order") {
+    using rakit::audio::codec::find_wav_marker_chunks;
+    using rakit::audio::codec::make_wav_markers;
+    using rakit::audio::codec::WavMarkerChunks;
+    const std::string bytes =
+        cue_chunk(
+            {{.id = 1, .position = 30}, {.id = 2, .position = 10}, {.id = 3, .position = 20}}) +
+        adtl_list(label(1, "\xFF") + label(3, "three"));
+    WavMarkerChunks chunks;
+    find_wav_marker_chunks(bytes, chunks);
+    CountingAllocator allocator;
+    const rkau_allocator callbacks = allocator.interface();
+    const auto markers = make_wav_markers(chunks, 100, HostAllocator(callbacks), sound_tag, 2);
+    REQUIRE(markers.has_value());
+    const std::vector<Seen> wanted{
+        {.id = 2, .position = 10, .length = 0, .name = ""},
+        {.id = 3, .position = 20, .length = 0, .name = "three"},
+    };
+    CHECK(seen(*markers) == wanted);
+    CHECK(markers->problems().over_limit == 1);
+    // The name of a marker that is not used is no problem.
+    CHECK(markers->problems().bad_names == 0);
 }

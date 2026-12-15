@@ -159,7 +159,8 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexc
 std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
                                                   std::uint64_t frame_count,
                                                   const HostAllocator& allocator,
-                                                  rkau_memory_tag tag) noexcept {
+                                                  rkau_memory_tag tag,
+                                                  std::size_t max_count) noexcept {
     WavMarkers result;
     result.allocator_ = allocator;
     result.tag_ = tag;
@@ -185,7 +186,6 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
     if (const std::expected<void, Error> reserved = order.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
     }
-    std::size_t names_size = 0;
     for (std::size_t index = 0; index < count; ++index) {
         const std::string_view point = points.substr(index * cue_point_size, cue_point_size);
         const std::uint32_t position = read_u32(point, sample_offset_offset);
@@ -195,19 +195,26 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
         }
         order.push_back_within_capacity(
             Order{.position = position, .index = static_cast<std::uint32_t>(index)});
-        const std::string_view name = find_label(labels.span(), read_u32(point, 0)).name;
-        if (first_invalid_utf8(name) != std::string_view::npos) {
-            ++result.problems_.bad_names;
-        }
-        names_size += utf8_name(name).size() + 1;
     }
     std::ranges::sort(order.span(), [](const Order& left, const Order& right) noexcept {
         return left.position != right.position ? left.position < right.position
                                                : left.index < right.index;
     });
-    const std::size_t kept = order.size();
+    // The markers above the limit are the last ones in play order.
+    const std::size_t kept = std::min(order.size(), max_count);
+    result.problems_.over_limit = static_cast<std::uint32_t>(order.size() - kept);
     if (kept == 0) {
         return result;
+    }
+    std::size_t names_size = 0;
+    for (const Order& place : order.span().first(kept)) {
+        const std::string_view point =
+            points.substr(std::size_t{place.index} * cue_point_size, cue_point_size);
+        const std::string_view name = find_label(labels.span(), read_u32(point, 0)).name;
+        if (first_invalid_utf8(name) != std::string_view::npos) {
+            ++result.problems_.bad_names;
+        }
+        names_size += utf8_name(name).size() + 1;
     }
 
     const std::expected<WavMarker*, Error> markers = allocator.allocate_array<WavMarker>(kept, tag);
@@ -262,7 +269,7 @@ std::expected<WavMarkers, Error> read_wav_markers(std::string_view bytes, std::u
     if (bytes.size() > riff_header_size) {
         find_wav_marker_chunks(bytes.substr(riff_header_size), chunks);
     }
-    return make_wav_markers(chunks, frame_count, allocator, tag);
+    return make_wav_markers(chunks, frame_count, allocator, tag, SIZE_MAX);
 }
 
 } // namespace rakit::audio::codec

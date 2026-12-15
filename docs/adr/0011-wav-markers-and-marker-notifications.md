@@ -48,6 +48,13 @@ API that hosts build on.
    position (the end frame for a region end), the region length and the
    name of the marker. The name stays in the memory of the sound, so the
    notification needs no copy.
+7. A stream of a WAV file reads its markers when it opens: the marker
+   chunks in the blocks of its header, and one more read of the chunks
+   after its samples (at most one stream block). The stream starts when
+   that read is done; a failed read only loses the markers. The markers go
+   into fixed memory of the stream (`max_stream_markers`, two stream blocks
+   and 256 bytes for each marker), because an update allocates no memory.
+   Their warnings come in that update, through the diagnostics callback.
 
 ## Consequences
 
@@ -57,3 +64,5 @@ API that hosts build on.
   between two updates; the drop count shows when it is not.
 - Markers of other formats (Ogg Vorbis) need their own reader, with the
   same notifications.
+- A stream waits for one more read before it starts, and each stream has
+  more fixed memory when the context gives notifications.

@@ -148,12 +148,33 @@ class PoolMaker {
             return std::unexpected(rings.error());
         }
         pools_.rings = std::span(*rings, ring_size * settings.max_streams);
+        // The marker memory of the streams, only for a context that gives
+        // marker notifications.
+        const std::size_t marker_size =
+            settings.notifications.notify != nullptr
+                ? stream_marker_memory_size(settings.stream_block_size, settings.max_stream_markers)
+                : 0;
+        if (marker_size > 0) {
+            if (marker_size > std::numeric_limits<std::size_t>::max() / settings.max_streams) {
+                return std::unexpected(Error::out_of_memory);
+            }
+            const std::expected<std::byte*, Error> markers = allocator_.allocate_array<std::byte>(
+                marker_size * settings.max_streams, RKAU_MEMORY_TAG_STREAM);
+            if (!markers) {
+                return std::unexpected(markers.error());
+            }
+            pools_.stream_markers = std::span(*markers, marker_size * settings.max_streams);
+        }
         for (std::size_t index = 0; index < pools_.streams.size(); ++index) {
             StreamSlot& slot = pools_.streams[index];
             slot.ring = pools_.rings.subspan(index * ring_size, ring_size);
             slot.blocks = pools_.blocks.subspan(index * settings.stream_ring_blocks,
                                                 settings.stream_ring_blocks);
             slot.block_size = settings.stream_block_size;
+            if (marker_size > 0) {
+                slot.marker_memory =
+                    pools_.stream_markers.subspan(index * marker_size, marker_size);
+            }
         }
         return {};
     }
@@ -214,6 +235,10 @@ class PoolMaker {
             allocator.deallocate_array(pools.blocks.data(), pools.blocks.size(),
                                        RKAU_MEMORY_TAG_STREAM);
         }
+        if (pools.stream_markers.data() != nullptr) {
+            allocator.deallocate_array(pools.stream_markers.data(), pools.stream_markers.size(),
+                                       RKAU_MEMORY_TAG_STREAM);
+        }
         if (pools.rings.data() != nullptr) {
             allocator.deallocate_array(pools.rings.data(), pools.rings.size(),
                                        RKAU_MEMORY_TAG_STREAM);
@@ -271,7 +296,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                                           .streams = pools.streams,
                                           .readers = pools.readers,
                                       },
-                                      streams_, pools.voices),
+                                      streams_, pools.voices, settings.max_stream_markers),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
                  mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
@@ -434,6 +459,9 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
     instances_.update(game_time_, buses_sent);
+    // The streams that opened read their markers: their warnings come now,
+    // when no change of the instances is in progress.
+    sources_.report_marker_problems(&Context::report_stream, this);
     // The update read the "finished" values of the voices, which the audio
     // thread writes after the markers of the voice: each marker of an
     // instance comes before its "ended" notification.
@@ -515,6 +543,14 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
         out_frames += block.size();
         frame_count -= frames;
     }
+}
+
+void Context::report_stream(void* user_data, std::string_view path,
+                            std::string_view message) noexcept {
+    auto* self = static_cast<Context*>(user_data);
+    self->diagnostics_file_ = path;
+    report(self, Diagnostic{.severity = Severity::warning, .position = {}, .message = message});
+    self->diagnostics_file_ = {};
 }
 
 void Context::report(void* user_data, const Diagnostic& diagnostic) noexcept {

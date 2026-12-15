@@ -37,6 +37,8 @@ struct WavMarkerProblems {
     // Regions that went past the last frame, which end at the last frame
     // (or at the largest frame of 32 bits).
     std::uint32_t cut_regions = 0;
+    // Markers above the limit of make_wav_markers(), which are not used.
+    std::uint32_t over_limit = 0;
 };
 
 // The bytes of the marker chunks of a file, without their chunk headers.
@@ -71,7 +73,8 @@ class WavMarkers {
     friend std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
                                                              std::uint64_t frame_count,
                                                              const HostAllocator& allocator,
-                                                             rkau_memory_tag tag) noexcept;
+                                                             rkau_memory_tag tag,
+                                                             std::size_t max_count) noexcept;
     void release() noexcept;
 
     HostAllocator allocator_{rkau_allocator{}};
@@ -84,12 +87,14 @@ class WavMarkers {
 };
 
 // Makes the markers of a sound of `frame_count` frames from its marker
-// chunks. A marker at frame_count is at the end of the sound. Gives only
+// chunks, at most `max_count` of them: the first ones in play order. A
+// marker at frame_count is at the end of the sound. Gives only
 // Error::out_of_memory.
 [[nodiscard]] std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
                                                                 std::uint64_t frame_count,
                                                                 const HostAllocator& allocator,
-                                                                rkau_memory_tag tag) noexcept;
+                                                                rkau_memory_tag tag,
+                                                                std::size_t max_count) noexcept;
 
 // The markers of the WAV file `bytes` of `frame_count` frames.
 [[nodiscard]] std::expected<WavMarkers, Error> read_wav_markers(std::string_view bytes,

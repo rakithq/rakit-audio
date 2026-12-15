@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codec/wav_markers.hpp"
 #include "core/error.hpp"
 #include "core/mixer.hpp"
 #include "core/stream_calls.hpp"
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <expected>
 #include <span>
+#include <string_view>
 
 namespace rakit::audio {
 
@@ -55,7 +57,25 @@ struct StreamReader {
     std::uint64_t loop_end = 0;
     Retired retired;
     std::uint32_t next_free = 0;
+    // The path of the sound, for the warnings about its markers.
+    std::string_view path;
+    // The file offset of the chunks after the samples of a WAV stream, and
+    // the size of the header (up to the samples).
+    std::uint64_t tail_offset = 0;
+    std::uint64_t header_size = 0;
+    // The markers of the stream are read (or it has none).
+    bool markers_read = false;
+    // What the markers had that the author must know, for a warning at the
+    // next report_marker_problems().
+    bool report_markers = false;
+    codec::WavMarkerProblems marker_problems;
+    // The markers did not fit in the marker memory of the stream.
+    bool markers_too_large = false;
 };
+
+// Gets a warning about the markers of the stream sound at `path`.
+using StreamWarning = void (*)(void* user_data, std::string_view path,
+                               std::string_view message) noexcept;
 
 // The fixed-size memory of the source pool, from the host allocator.
 struct SourceMemory {
@@ -75,8 +95,10 @@ struct SourceMemory {
 // voices finished.
 class SourcePool {
   public:
-    SourcePool(const SourceMemory& memory, StreamCalls& streams,
-               std::span<const VoiceSlot> voices) noexcept;
+    // `max_stream_markers` is the most markers of one stream
+    // (rkau_context_desc.max_stream_markers).
+    SourcePool(const SourceMemory& memory, StreamCalls& streams, std::span<const VoiceSlot> voices,
+               std::uint32_t max_stream_markers) noexcept;
 
     // True when a decoder, and a stream when `stream` is true, are free.
     [[nodiscard]] bool can_reserve(bool decoder, bool stream) const noexcept;
@@ -104,12 +126,21 @@ class SourcePool {
     // Closes each open stream, for the destroy of the context. Call it only
     // when no read is pending.
     void close_all() noexcept;
+    // Gives the warnings about the markers of the streams that opened since
+    // the last call. Call it when no stream callback and no change of the
+    // instances is in progress: the warning callback of the host can play
+    // and stop events.
+    void report_marker_problems(StreamWarning warn, void* user_data) noexcept;
 
   private:
     [[nodiscard]] std::span<std::byte> decoder_memory(std::uint32_t decoder) const noexcept;
     [[nodiscard]] std::expected<void, Prepare>
     prepare_stream(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
     [[nodiscard]] std::expected<void, Prepare> read_header(const SourceTicket& ticket) noexcept;
+    // Reads the markers of a WAV stream: sends the read of the chunks after
+    // its samples, and makes the markers when it is done. Gives
+    // Prepare::wait while the read is pending.
+    [[nodiscard]] std::expected<void, Prepare> read_markers(const SourceTicket& ticket) noexcept;
     void close(std::uint32_t stream) noexcept;
     // True when `voice` finished `retired.start_number`, or started later.
     [[nodiscard]] bool voice_is_done(const Retired& retired) const noexcept;
@@ -119,6 +150,7 @@ class SourcePool {
     std::span<const VoiceSlot> voices_;
     std::uint32_t free_decoder_count_ = 0;
     std::uint32_t first_free_stream_ = SourceTicket::none;
+    std::uint32_t max_stream_markers_ = 0;
 };
 
 } // namespace rakit::audio

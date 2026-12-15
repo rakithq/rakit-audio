@@ -45,6 +45,7 @@ struct ContextSettings {
     std::uint32_t max_decoders = 0;
     std::uint32_t decoder_memory_size = 0;
     std::uint32_t max_markers = 0;
+    std::uint32_t max_stream_markers = 0;
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -62,6 +63,8 @@ struct ContextPools {
     std::span<std::byte> rings;
     // Empty when the context has no notification callback.
     std::span<MarkerReached> markers;
+    // The marker memory of all streams; empty with no notification callback.
+    std::span<std::byte> stream_markers;
 };
 
 // All state of one context. The C API handle rkau_context points to it.
@@ -139,6 +142,9 @@ class Context {
 
   private:
     static void report(void* user_data, const Diagnostic& diagnostic) noexcept;
+    // Gives a warning about the sound file of a stream (StreamWarning).
+    static void report_stream(void* user_data, std::string_view path,
+                              std::string_view message) noexcept;
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
     // Sets the bus of each event from `first_event` on from its bus name.

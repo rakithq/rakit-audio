@@ -270,7 +270,9 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
                     .fade_in_frames = plan.fade_in_frames,
                     .loop = plan.loop,
                     .bus = plan.bus,
-                    .markers = plan.markers,
+                    // A stream reads its markers when it opens.
+                    .markers =
+                        source->kind == SourceKind::stream ? source->stream->markers : plan.markers,
                     .instance = handle_of(index),
                     .event = instance.start.rules.event,
                 },

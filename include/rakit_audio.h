@@ -342,10 +342,13 @@ typedef struct rkau_diagnostic {
 /**
  * @brief The host callback for warnings and errors in files. The library
  * calls it only on the game thread, during rkau_event_file_load and
- * rkau_mix_load.
+ * rkau_mix_load, and during rkau_context_update for the markers of a stream
+ * that opens (rkau_context_desc.max_stream_markers); such a warning has line
+ * and column 0.
  *
  * The callback can call the game thread functions of the context, except
- * rkau_event_file_load, rkau_mix_load and rkau_context_destroy: these give
+ * rkau_event_file_load, rkau_mix_load and rkau_context_destroy (and
+ * rkau_context_update during an update): these give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
@@ -503,6 +506,8 @@ typedef struct rkau_context rkau_context;
 #define RKAU_DEFAULT_MAX_DECODERS 32u
 /** @brief The queue room when rkau_context_desc.max_markers is 0. */
 #define RKAU_DEFAULT_MAX_MARKERS 256u
+/** @brief The markers of a stream when rkau_context_desc.max_stream_markers is 0. */
+#define RKAU_DEFAULT_MAX_STREAM_MARKERS 64u
 /** @brief The memory when rkau_context_desc.decoder_memory_size is 0. */
 #define RKAU_DEFAULT_DECODER_MEMORY_SIZE 262144u
 /** @brief The smallest rkau_context_desc.decoder_memory_size. */
@@ -636,6 +641,18 @@ typedef struct rkau_context_desc {
      * queue and gives no marker notifications.
      */
     uint32_t max_markers;
+    /**
+     * @brief The most markers that one stream can have, from 1 to
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_STREAM_MARKERS. A stream
+     * of a WAV file reads its markers when it opens: one more read of the
+     * chunks after its samples, which must fit in stream_block_size bytes.
+     * The stream starts when that read is done. A stream with more markers
+     * uses the first ones and gives a warning. Each stream has
+     * 2 * stream_block_size + 256 * max_stream_markers bytes for its markers,
+     * with the tag RKAU_MEMORY_TAG_STREAM. With no notification callback,
+     * the context makes no such memory and reads no markers of streams.
+     */
+    uint32_t max_stream_markers;
 } rkau_context_desc;
 
 /**
