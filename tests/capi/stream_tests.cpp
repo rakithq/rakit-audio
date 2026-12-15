@@ -267,6 +267,52 @@ TEST_CASE("a late stream block plays silence, counts an underrun, and the stream
           tolerance);
 }
 
+TEST_CASE("a 3D stream that waits for a late block moves its channel shares in the silence") {
+    StreamHost streamed(
+        "level.wav",
+        rakit::test::make_wav(rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::float32},
+                              std::vector<double>(48000, 0.5)),
+        "loop = true\nspatial = {}");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    rkau_instance_position place{};
+    place.struct_size = sizeof(place);
+    place.position = rkau_vector3{.x = 1.0F, .y = 0.0F, .z = 0.0F};
+    REQUIRE(rkau_instance_set_position(streamed.context, instance, &place) == RKAU_OK);
+    for (int step = 0; step < 4; ++step) {
+        streamed.update();
+        streamed.host.streams.complete_reads();
+        render(streamed.context, 1024);
+    }
+    // No more reads complete: the stream runs out of blocks and is silent.
+    for (int step = 0; step < 6; ++step) {
+        streamed.update();
+        render(streamed.context, 1024);
+    }
+    REQUIRE(underruns(streamed.context) == 1);
+    // The sound goes to the left while the stream waits: the 5 ms ramp of
+    // the shares passes in the silence.
+    place.position.x = -1.0F;
+    REQUIRE(rkau_instance_set_position(streamed.context, instance, &place) == RKAU_OK);
+    streamed.update();
+    CHECK(peak(render(streamed.context, 1024)) == 0.0F);
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    streamed.host.streams.complete_reads();
+    const std::vector<float> resumed = render(streamed.context, 1024);
+    float left = 0.0F;
+    float right = 0.0F;
+    for (std::size_t frame = 0; frame < 1024; ++frame) {
+        left = std::fmax(left, std::fabs(resumed[frame * 2]));
+        right = std::fmax(right, std::fabs(resumed[(frame * 2) + 1]));
+    }
+    CHECK(left > 0.4F);
+    CHECK(right == 0.0F);
+}
+
 TEST_CASE("context destroy refuses while a stream read is pending, and closes the streams") {
     TestHost host;
     host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");

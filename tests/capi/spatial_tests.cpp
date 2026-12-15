@@ -412,6 +412,22 @@ TEST_CASE("spatial filter curve filters the sound before the pan") {
     CHECK(std::fabs(static_cast<double>(samples[1]) - (0.5 / 3.0)) < 1e-4);
 }
 
+TEST_CASE("spatial filter curve takes out what it filters before the pan") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(load_events(context.get(), host,
+                        "[events.bee]\nsounds = ['level.wav']\nloop = true\nspatial = {}\n"
+                        "params.p = { range = [0, 1] }\n"
+                        "curves = [{ param = 'p', target = 'high_pass_hz', "
+                        "points = [[0, 1000]] }]\n") == RKAU_OK);
+    REQUIRE(set_place(context.get(), play(context.get(), "bee"), 1.0F, 0.0F, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    // A high-pass filter takes out a constant level.
+    render(context.get(), 4800, 2);
+    const std::vector<float> samples = render(context.get(), 64, 2);
+    CHECK(std::fabs(samples[1]) < 1e-4F);
+}
+
 TEST_CASE("spatial distance and cone volume count for stop_quietest") {
     TestHost host;
     const TestContext context(host);
@@ -438,13 +454,31 @@ TEST_CASE("spatial place before the start counts for stop_quietest at once") {
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
                         "[events.bee]\nsounds = ['level.wav']\nloop = true\nspatial = {}\n"
-                        "max_instances = 1\nat_limit = 'stop_quietest'\n") == RKAU_OK);
-    const rkau_instance first = play(context.get(), "bee");
-    REQUIRE(set_place(context.get(), first, 0.0F, 0.0F, -40.0F) == RKAU_OK);
-    // No update between: the far place applies at once, so the first is the
-    // quietest and stops.
+                        "max_instances = 2\nat_limit = 'stop_quietest'\n") == RKAU_OK);
+    const rkau_instance older = play(context.get(), "bee");
+    const rkau_instance newer = play(context.get(), "bee");
+    REQUIRE(set_place(context.get(), newer, 0.0F, 0.0F, -40.0F) == RKAU_OK);
+    // No update between: the far place applies at once, so the newer one is
+    // the quietest and stops. At equal volumes the older one would stop.
     REQUIRE(play(context.get(), "bee") != 0);
-    CHECK(state_of(context.get(), first) == RKAU_INSTANCE_STATE_STOPPING);
+    CHECK(state_of(context.get(), older) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(state_of(context.get(), newer) == RKAU_INSTANCE_STATE_STOPPING);
+}
+
+TEST_CASE("spatial attenuation points of an event after curve points are its own") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(load_events(context.get(), host,
+                        "[events.engine]\nsounds = ['level.wav']\n"
+                        "params.speed = { range = [0, 1] }\n"
+                        "curves = [{ param = 'speed', target = 'volume_db', "
+                        "points = [[0, -6], [1, 0]] }]\n"
+                        "[events.horn]\nsounds = ['level.wav']\nloop = true\n"
+                        "spatial.attenuation = [[0, 0], [10, -12]]\n") == RKAU_OK);
+    REQUIRE(set_place(context.get(), play(context.get(), "horn"), 0.0F, 0.0F, -5.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    const std::vector<float> samples = render(context.get(), 64, 2);
+    CHECK(near(samples[0], 0.5 * std::pow(10.0, -6.0 / 20.0) * std::sqrt(0.5)));
 }
 
 TEST_CASE("spatial listener set gives errors for bad arguments and changes nothing") {

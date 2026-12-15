@@ -222,7 +222,7 @@ double doppler_ratio(double doppler, double speed_of_sound, const Listener& list
     // OpenAL formula).
     const Vector3 line = minus(listener.position, position);
     const double distance = length_of(line);
-    if (doppler == 0.0 || !(distance > 0.0)) {
+    if (!(distance > 0.0)) {
         return 1.0;
     }
     const Vector3 unit_line = scaled(line, 1.0 / distance);

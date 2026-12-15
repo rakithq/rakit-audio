@@ -1018,6 +1018,10 @@ TEST_CASE("event reader gives an error with a place for bad 3D settings") {
           "invalid\nerror 4:22 'cone_outer_degrees' must be a number from 0 to 360\n");
     CHECK(errors("cone_outer_volume_db = 3\n") ==
           "invalid\nerror 4:24 'cone_outer_volume_db' must be a number from -96 to 0\n");
+    CHECK(errors("doppler = nan\n") ==
+          "invalid\nerror 4:11 'doppler' must be a number from 0 to 10\n");
+    CHECK(errors("cone_inner_degrees = 90.5\ncone_outer_degrees = 90\n") ==
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees'\n");
     CHECK(errors("cone_inner_degrees = 90\ncone_outer_degrees = 45\n") ==
           "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees'\n");
     CHECK(read("[events.a]\nsounds = ['a.wav']\nspatial = 3\n").diagnostics ==

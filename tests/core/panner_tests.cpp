@@ -184,6 +184,9 @@ TEST_CASE("panner orientation refuses one zero direction, parallel directions an
     CHECK(!make_orientation({.x = nan, .y = 0.0, .z = -1.0}, upward).has_value());
     CHECK(!make_orientation(forward, {.x = 0.0, .y = infinity, .z = 0.0}).has_value());
     CHECK(make_orientation(forward, upward).has_value());
+    // So near to parallel that the rounding decides the up direction.
+    CHECK(!make_orientation(forward, {.x = 0.0, .y = 1e-8, .z = -1.0}).has_value());
+    CHECK(make_orientation(forward, {.x = 0.0, .y = 1e-3, .z = -1.0}).has_value());
 }
 
 TEST_CASE("panner distance gain follows the inverse, linear and point attenuation") {
