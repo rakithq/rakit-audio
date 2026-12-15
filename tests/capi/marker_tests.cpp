@@ -1025,3 +1025,24 @@ TEST_CASE("a stream whose read fails in the middle gives no markers after the pl
         return received.type == RKAU_NOTIFICATION_MARKER_END;
     }));
 }
+
+TEST_CASE("chunks after the samples of a stream that do not fit in one block are a warning") {
+    // A large chunk before the cue chunk: the read of one block ends in it.
+    std::string bytes =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    bytes += chunk("iXML", std::string(40000, 'x'));
+    bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
+    rakit::test::set_riff_size(bytes);
+    MarkerHost streamed(bytes, "load = 'stream'");
+    REQUIRE(streamed.start());
+    CHECK(marker_ids(play_steps(streamed, 6)).empty());
+    CHECK(streamed.host.diagnostics.text() ==
+          "warning line.wav:0:0 the stream has chunks that go past the bytes that the library "
+          "reads; the markers in them and after them are not used\n");
+    // The memory modes read the whole file.
+    MarkerHost compressed(bytes, "");
+    REQUIRE(compressed.start());
+    const std::vector<std::uint32_t> one{1};
+    CHECK(marker_ids(play_steps(compressed, 6)) == one);
+    CHECK(compressed.host.diagnostics.text().empty());
+}

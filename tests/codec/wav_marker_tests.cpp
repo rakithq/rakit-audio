@@ -326,3 +326,21 @@ TEST_CASE("wav markers above the limit are the last ones in play order") {
     // The name of a marker that is not used is no problem.
     CHECK(markers->problems().bad_names == 0);
 }
+
+TEST_CASE("wav markers count a chunk that goes past the end of the bytes, except the data chunk") {
+    CountingAllocator allocator;
+    // A cue chunk that the end of the file cuts: no markers, one problem.
+    std::string cut = wav_with(100, cue_chunk({{.id = 1, .position = 10}}));
+    cut.resize(cut.size() - 4);
+    rakit::test::set_riff_size(cut);
+    const auto cut_markers = read(allocator, cut, 100);
+    REQUIRE(cut_markers.has_value());
+    CHECK(cut_markers->markers().empty());
+    CHECK(cut_markers->problems().cut_chunks == 1);
+    // A data chunk that claims more bytes than the file has is no problem.
+    std::string short_data = make_wav(WavSpec(), std::vector<double>(100, 0.25));
+    short_data.resize(short_data.size() - 10);
+    const auto data_markers = read(allocator, short_data, 95);
+    REQUIRE(data_markers.has_value());
+    CHECK(data_markers->problems().cut_chunks == 0);
+}

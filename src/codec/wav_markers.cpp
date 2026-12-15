@@ -31,21 +31,25 @@ constexpr std::size_t region_length_end = 8;
 // The list type of the LIST chunk with the names and the regions.
 constexpr std::string_view list_type = "adtl";
 
-// Calls `visit(id, body)` for each chunk of `chunks` that is complete.
-template <class Visit> void for_each_chunk(std::string_view chunks, Visit visit) noexcept {
+// Calls `visit(id, body)` for each chunk of `chunks` that is complete. Gives
+// the id of the chunk that goes past the end of `chunks`, or empty text when
+// all chunks are complete.
+template <class Visit>
+std::string_view for_each_chunk(std::string_view chunks, Visit visit) noexcept {
     std::size_t offset = 0;
     while (chunks.size() - offset >= chunk_header_size) {
         const std::string_view chunk_id = chunks.substr(offset, 4);
         const std::size_t size = read_u32(chunks, offset + 4);
         offset += chunk_header_size;
         if (size > chunks.size() - offset) {
-            return;
+            return chunk_id;
         }
         visit(chunk_id, chunks.substr(offset, size));
         // Chunks have an even size: an odd chunk has one byte of padding.
         offset += size + (size % 2);
         offset = std::min(offset, chunks.size());
     }
+    return {};
 }
 
 // What a "labl" or an "ltxt" sub-chunk gives to a cue point: a name, or
@@ -142,13 +146,16 @@ void WavMarkers::release() noexcept {
 }
 
 void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexcept {
-    for_each_chunk(chunks, [&out](std::string_view chunk_id, std::string_view body) noexcept {
-        if (chunk_id == "cue " && out.cue.empty()) {
-            out.cue = body;
-        } else if (chunk_id == "LIST" && body.starts_with(list_type) && out.labels.empty()) {
-            out.labels = body.substr(list_type.size());
-        }
-    });
+    const std::string_view cut =
+        for_each_chunk(chunks, [&out](std::string_view chunk_id, std::string_view body) noexcept {
+            if (chunk_id == "cue " && out.cue.empty()) {
+                out.cue = body;
+            } else if (chunk_id == "LIST" && body.starts_with(list_type) && out.labels.empty()) {
+                out.labels = body.substr(list_type.size());
+            }
+        });
+    // A data chunk can claim more bytes than a file has.
+    out.cut = out.cut || (!cut.empty() && cut != "data");
 }
 
 void find_wav_file_marker_chunks(std::string_view file_start, WavMarkerChunks& out) noexcept {
@@ -165,6 +172,7 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
     WavMarkers result;
     result.allocator_ = allocator;
     result.tag_ = tag;
+    result.problems_.cut_chunks = chunks.cut ? 1 : 0;
     const std::string_view points = chunks.cue.size() >= cue_header_size
                                         ? chunks.cue.substr(cue_header_size)
                                         : std::string_view();
