@@ -476,8 +476,17 @@ struct ReentrantStreams {
     std::vector<rkau_result> plays;
     std::vector<rkau_result> stops;
     std::vector<rkau_result> loads_in_close;
+    // The parameter that the callbacks set on play_event and on
+    // stop_instance, or 0, and the results.
+    rkau_param_id set_param = 0;
+    std::vector<rkau_result> sets;
 
     void play_and_stop() {
+        if (set_param != 0) {
+            sets.push_back(rkau_event_set_param(context, play_event, set_param, 1.0F));
+            sets.push_back(rkau_instance_set_param(context, stop_instance, set_param, 1.0F));
+            return;
+        }
         if (play_event != 0) {
             plays.push_back(rkau_event_play(context, play_event, nullptr));
         }
@@ -516,7 +525,8 @@ struct ReentrantStreams {
 // file with a stream event, and gives the id of the event, or 0.
 rkau_event_id start_reentrant(TestHost& host, ReentrantStreams& streams) {
     streams.file = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
-    host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");
+    host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n"
+                                  "params.p = { range = [0, 1] }\n");
     host.files.add("more.toml", "");
     rkau_context_desc desc = host.context_desc();
     desc.streams = rkau_stream_interface{
@@ -750,6 +760,36 @@ TEST_CASE("a stream callback cannot play or stop an instance") {
     streams.stop_instance = 0;
     CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
     CHECK(host.allocator.live_allocations() == 0);
+}
+
+// A set of a parameter of an instance whose stream the library opens or
+// closes at that time would change the voice in the middle of the change.
+TEST_CASE("a stream callback cannot set a game parameter") {
+    TestHost host;
+    ReentrantStreams streams;
+    const rkau_event_id event_id = start_reentrant(host, streams);
+    REQUIRE(event_id != 0);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(streams.context, event_id, &instance) == RKAU_OK);
+    rkau_param_id param = 0;
+    REQUIRE(rkau_param_find(streams.context, "p", 1, &param) == RKAU_OK);
+    streams.play_event = event_id;
+    streams.stop_instance = instance;
+    streams.set_param = param;
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    render(streams.context, 13000);
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    CHECK(streams.sets.size() >= 4);
+    CHECK(all_refused(streams.sets));
+    streams.set_param = 0;
+    // Outside a callback, the same sets work.
+    CHECK(rkau_event_set_param(streams.context, event_id, param, 1.0F) == RKAU_OK);
+    // The instance can have ended with its stream.
+    const rkau_result outside = rkau_instance_set_param(streams.context, instance, param, 1.0F);
+    CHECK((outside == RKAU_OK || outside == RKAU_ERROR_STALE_HANDLE));
+    streams.play_event = 0;
+    streams.stop_instance = 0;
+    CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
 }
 
 namespace {

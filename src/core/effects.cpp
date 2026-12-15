@@ -136,7 +136,7 @@ void VoiceFilter::glide(std::uint32_t frames) noexcept {
     }
 }
 
-void VoiceFilter::process(float* frames, std::uint32_t frame_count) noexcept {
+void VoiceFilter::process(float* frames, std::uint32_t frame_count, bool mono) noexcept {
     constexpr std::uint32_t channels = 2;
     while (frame_count > 0) {
         std::uint32_t part = frame_count;
@@ -144,39 +144,45 @@ void VoiceFilter::process(float* frames, std::uint32_t frame_count) noexcept {
             part = std::min({part, step_frames, ramp_left_});
             glide(part);
         }
-        if (low_.on) {
-            process_stage(low_, frames, part);
-        }
-        if (high_.on) {
-            process_stage(high_, frames, part);
+        for (Stage* stage : {&low_, &high_}) {
+            if (stage->on && mono) {
+                process_stage<1>(*stage, frames, part);
+            } else if (stage->on) {
+                process_stage<2>(*stage, frames, part);
+            }
         }
         frames += std::size_t{part} * channels;
         frame_count -= part;
     }
 }
 
+template <std::uint32_t Channels>
 void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept {
-    constexpr std::uint32_t channels = 2;
-    const BiquadCoefficients& coefficients = stage.coefficients;
-    const std::span<std::array<double, 2>> states(stage.state);
-    for (std::uint32_t channel = 0; channel < channels; ++channel) {
-        std::array<double, 2>& state = states[channel];
-        double first = state[0];
-        double second = state[1];
-        float* sample = frames + channel;
-        for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
-            const auto input = static_cast<double>(*sample);
-            const double out = (coefficients.b0 * input) + first;
-            first = (coefficients.b1 * input) - (coefficients.a1 * out) + second;
-            second = (coefficients.b2 * input) - (coefficients.a2 * out);
-            *sample = static_cast<float>(out);
-            sample += channels;
+    // One loop over the frames for all channels, with the state in locals.
+    constexpr std::uint32_t stride = 2;
+    const BiquadCoefficients coefficients = stage.coefficients;
+    std::array<std::array<double, 2>, Channels> states{};
+    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+        states.at(channel) = std::span(stage.state)[channel];
+    }
+    float* sample = frames;
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+            std::array<double, 2>& state = states.at(channel);
+            const auto input = static_cast<double>(std::span(sample, Channels)[channel]);
+            const double out = (coefficients.b0 * input) + state[0];
+            state[0] = (coefficients.b1 * input) - (coefficients.a1 * out) + state[1];
+            state[1] = (coefficients.b2 * input) - (coefficients.a2 * out);
+            std::span(sample, Channels)[channel] = static_cast<float>(out);
         }
-        if (std::abs(first) < silent_state && std::abs(second) < silent_state) {
-            first = 0.0;
-            second = 0.0;
+        sample += stride;
+    }
+    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+        std::array<double, 2>& state = states.at(channel);
+        if (std::abs(state[0]) < silent_state && std::abs(state[1]) < silent_state) {
+            state = {0.0, 0.0};
         }
-        state = {first, second};
+        std::span(stage.state)[channel] = state;
     }
 }
 

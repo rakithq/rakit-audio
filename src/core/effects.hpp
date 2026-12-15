@@ -90,8 +90,10 @@ class VoiceFilter {
     void set(double low_pass_hz, double high_pass_hz) noexcept;
     // True when a filter is on.
     [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }
-    // Filters `frame_count` interleaved frames of 2 channels in place.
-    void process(float* frames, std::uint32_t frame_count) noexcept;
+    // Filters `frame_count` interleaved frames of 2 channels in place. When
+    // `mono` is true, the two channels are the same: only the first one is
+    // filtered, and the second one keeps its value.
+    void process(float* frames, std::uint32_t frame_count, bool mono) noexcept;
 
   private:
     struct Stage {
@@ -111,6 +113,7 @@ class VoiceFilter {
     // Moves the cutoffs on by `frames` frames of the ramp.
     void glide(std::uint32_t frames) noexcept;
     [[nodiscard]] double clamp_cutoff(double cutoff_hz) const noexcept;
+    template <std::uint32_t Channels>
     static void process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept;
 
     Stage low_;

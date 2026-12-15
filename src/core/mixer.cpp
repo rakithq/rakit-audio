@@ -148,12 +148,18 @@ void Mixer::mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     std::ranges::fill(buffer, 0.0F);
     VoiceTarget local = target;
     local.buffer = buffer.data();
+    // A mono sound plays the same value on its two channels: one filter
+    // pass is enough.
+    const Voice& voice = slot.voice;
+    const bool mono = voice.sound != nullptr ? voice.sound->channel_count() == 1
+                                             : voice.source.channel_count() == 1;
     mix_unfiltered(slot, local, channels);
-    slot.voice.filter.process(buffer.data(), target.frames);
+    slot.voice.filter.process(buffer.data(), target.frames, mono);
     for (std::size_t frame = 0; frame < target.frames; ++frame) {
         float* out = target.buffer + (frame * channel_count_);
-        out[0] += buffer[frame * channels];
-        out[1] += buffer[(frame * channels) + 1];
+        const float left = buffer[frame * channels];
+        out[0] += left;
+        out[1] += mono ? left : buffer[(frame * channels) + 1];
     }
 }
 

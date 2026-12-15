@@ -1,5 +1,8 @@
 // Tests of game parameters through the C API: the ids, the values, the
 // curves, the smoothing and the sound sets.
+#include "global_new_counter.hpp"
+#include "golden_audio.hpp"
+#include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
@@ -10,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,6 +21,7 @@
 using rakit::test::amplitude_of;
 using rakit::test::butterworth_gain;
 using rakit::test::FilterShape;
+using rakit::test::matches_golden_wav;
 using rakit::test::TestContext;
 using rakit::test::TestHost;
 using rakit::test::WavEncoding;
@@ -86,6 +91,28 @@ double tone_amplitude(rkau_context* context, double frequency, std::uint32_t set
     // The tone has whole periods in 4800 frames, so the phase at the first
     // measured frame does not change the amplitude.
     return amplitude_of(left, frequency, 0, 48000.0);
+}
+
+// The samples of one channel of stereo `samples`.
+std::vector<float> channel_of(const std::vector<float>& samples, std::size_t channel) {
+    std::vector<float> values(samples.size() / 2);
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        values[index] = samples[(index * 2) + channel];
+    }
+    return values;
+}
+
+// A stereo float WAV file of 4800 frames: 4000 Hz on the left and 1000 Hz
+// on the right, both at 0.5.
+std::string stereo_tones_wav() {
+    std::vector<double> frames;
+    for (std::size_t index = 0; index < 4800; ++index) {
+        const double time = static_cast<double>(index) / 48000.0;
+        frames.push_back(0.5 * std::sin(2.0 * std::numbers::pi * 4000.0 * time));
+        frames.push_back(0.5 * std::sin(2.0 * std::numbers::pi * 1000.0 * time));
+    }
+    return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32, .channel_count = 2},
+                                 frames);
 }
 
 rkau_param_id find_param(rkau_context* context, std::string_view name) {
@@ -581,4 +608,277 @@ TEST_CASE("param filter cutoff stays at most 0.45 times the output rate") {
     }
     const double expected = 0.5 * butterworth_gain(FilterShape::high_pass, 2000.0, 7200.0, 16000.0);
     CHECK(std::fabs(amplitude_of(left, 2000.0, 0, 16000.0) - expected) < 1e-4);
+}
+
+namespace {
+
+// Footsteps with a sound set for "stone" (0.5, then 0.4 in sequence) and
+// "grass" (0.25, then 0.2), "snow" with no set, and `sounds` (0.1).
+constexpr std::string_view step_events =
+    "[events.step]\nsounds = ['c.wav']\npick = 'sequence'\n"
+    "params.surface = { values = ['stone', 'grass', 'snow'] }\n"
+    "sound_sets = { param = 'surface', stone = ['a.wav', 'd.wav'], grass = ['b.wav', 'e.wav'] "
+    "}\n";
+
+void add_step_files(TestHost& host) {
+    host.files.add("c.wav", level_wav(0.1));
+    host.files.add("d.wav", level_wav(0.4));
+    host.files.add("e.wav", level_wav(0.2));
+}
+
+// Plays `event` and gives the left level of its first frames.
+float play_level(rkau_context* context, rkau_event_id event) {
+    if (rkau_event_play(context, event, nullptr) != RKAU_OK ||
+        rkau_context_update(context, 0.0F) != RKAU_OK) {
+        return -1.0F;
+    }
+    const float level = left_at(context, 480, 100);
+    rkau_context_update(context, 0.0F);
+    return level;
+}
+
+} // namespace
+
+TEST_CASE("param sound set of the start value picks the variants of a play") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_step_files(host);
+    REQUIRE(load_events(context.get(), host, step_events) == RKAU_OK);
+    const rkau_event_id step = find_event(context.get(), "step");
+    const rkau_param_id surface = find_param(context.get(), "surface");
+    // The default is the first value, stone.
+    CHECK(play_level(context.get(), step) == 0.5F);
+    REQUIRE(rkau_event_set_param(context.get(), step, surface,
+                                 static_cast<float>(find_value(context.get(), surface, "grass"))) ==
+            RKAU_OK);
+    CHECK(play_level(context.get(), step) == 0.25F);
+    // A value with no set plays `sounds`.
+    REQUIRE(rkau_event_set_param(context.get(), step, surface,
+                                 static_cast<float>(find_value(context.get(), surface, "snow"))) ==
+            RKAU_OK);
+    CHECK(play_level(context.get(), step) == 0.1F);
+}
+
+TEST_CASE("param sound sets keep their own pick state") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_step_files(host);
+    REQUIRE(load_events(context.get(), host, step_events) == RKAU_OK);
+    const rkau_event_id step = find_event(context.get(), "step");
+    const rkau_param_id surface = find_param(context.get(), "surface");
+    const auto set_surface = [&](std::string_view name) {
+        return rkau_event_set_param(context.get(), step, surface,
+                                    static_cast<float>(find_value(context.get(), surface, name)));
+    };
+    CHECK(play_level(context.get(), step) == 0.5F);
+    REQUIRE(set_surface("grass") == RKAU_OK);
+    CHECK(play_level(context.get(), step) == 0.25F);
+    REQUIRE(set_surface("stone") == RKAU_OK);
+    // The sequence of stone goes on at its second variant.
+    CHECK(play_level(context.get(), step) == 0.4F);
+    REQUIRE(set_surface("grass") == RKAU_OK);
+    CHECK(play_level(context.get(), step) == 0.2F);
+}
+
+TEST_CASE("param named value set on a playing instance changes no sound") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_step_files(host);
+    REQUIRE(load_events(context.get(), host,
+                        std::string(step_events) + "[events.step2]\nsounds = ['c.wav']\n") ==
+            RKAU_OK);
+    const rkau_param_id surface = find_param(context.get(), "surface");
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "step"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(left_at(context.get(), 64, 10) == 0.5F);
+    CHECK(rkau_instance_set_param(
+              context.get(), instance, surface,
+              static_cast<float>(find_value(context.get(), surface, "grass"))) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(left_at(context.get(), 64, 10) == 0.5F);
+}
+
+TEST_CASE("param value with no set in an event with no sounds plays no sound") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.step]\n"
+                        "params.surface = { values = ['stone', 'mud'], default = 'mud' }\n"
+                        "sound_sets = { param = 'surface', stone = ['a.wav'] }\n") == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "step"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(left_at(context.get(), 64, 10) == 0.0F);
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    REQUIRE(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}
+
+TEST_CASE("param jump with no smoothing moves the volume with no click") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const std::optional<std::string> tone = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
+    REQUIRE(tone.has_value());
+    host.files.add("tone.wav", *tone);
+    host.files.add("events.toml", "[events.tone]\nsounds = ['tone.wav']\n"
+                                  "params.speed = { range = [0, 1] }\n"
+                                  "curves = [{ param = 'speed', target = 'volume_db', "
+                                  "points = [[0, -12], [1, 0]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "tone"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    rakit::test::WavAudio audio{
+        .sample_rate = rakit::test::default_sample_rate,
+        .channel_count = 2,
+        .samples = render(context.get(), 4800),
+    };
+    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "speed"),
+                                    1.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const std::vector<float> rest = render(context.get(), 9600);
+    audio.samples.insert(audio.samples.end(), rest.begin(), rest.end());
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "param_jump_stereo", audio));
+    // No click: no step between two frames is larger than the steepest
+    // step of the tone itself (2 pi 440 / 48000 x 0.5 = 0.029).
+    float largest = 0.0F;
+    for (std::size_t index = 2; index < audio.samples.size(); index += 2) {
+        largest = std::fmax(largest, std::fabs(audio.samples[index] - audio.samples[index - 2]));
+    }
+    CHECK(largest < 0.03F);
+}
+
+TEST_CASE("param curve volume counts for stop_quietest at the instance limit") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.engine]\nsounds = ['a.wav']\nloop = true\n"
+                        "max_instances = 2\nat_limit = 'stop_quietest'\n"
+                        "params.speed = { range = [0, 1] }\n"
+                        "curves = [{ param = 'speed', target = 'volume_db', "
+                        "points = [[0, -6], [1, 0]] }]\n") == RKAU_OK);
+    const rkau_event_id engine = find_event(context.get(), "engine");
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    const rkau_instance older = play(context.get(), engine);
+    const rkau_instance newer = play(context.get(), engine);
+    // The older instance is louder: without the curve, the two are equal
+    // and the older one would stop.
+    REQUIRE(rkau_instance_set_param(context.get(), older, speed, 1.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    REQUIRE(play(context.get(), engine) != 0);
+    rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+    REQUIRE(rkau_instance_get_state(context.get(), older, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_PLAYING);
+    REQUIRE(rkau_instance_get_state(context.get(), newer, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_STOPPING);
+}
+
+TEST_CASE("param curve volume counts for stop_quietest after smoothing moves it") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.engine]\nsounds = ['a.wav']\nloop = true\n"
+                        "max_instances = 2\nat_limit = 'stop_quietest'\n"
+                        "params.speed = { range = [0, 1], smoothing = 1 }\n"
+                        "curves = [{ param = 'speed', target = 'volume_db', "
+                        "points = [[0, -6], [1, 0]] }]\n") == RKAU_OK);
+    const rkau_event_id engine = find_event(context.get(), "engine");
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    const rkau_instance older = play(context.get(), engine);
+    const rkau_instance newer = play(context.get(), engine);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    // After the start, the value moves at the updates.
+    REQUIRE(rkau_instance_set_param(context.get(), older, speed, 1.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.5F) == RKAU_OK);
+    REQUIRE(play(context.get(), engine) != 0);
+    rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+    REQUIRE(rkau_instance_get_state(context.get(), newer, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_STOPPING);
+}
+
+TEST_CASE("param sets, plays and updates allocate no memory, also with the global new counter") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host, engine_with_smoothing(0.5)) == RKAU_OK);
+    const rkau_event_id engine = find_event(context.get(), "engine");
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    std::vector<float> block(std::size_t{256} * 2);
+    const std::size_t before = host.allocator.total_allocations();
+    const std::size_t new_before = rakit::test::global_new_calls();
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_set_param(context.get(), engine, speed, 0.25F) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), engine, &instance) == RKAU_OK);
+    bool all_ok = true;
+    for (int frame = 0; frame < 20; ++frame) {
+        const float value = static_cast<float>(frame % 3) / 2.0F;
+        all_ok = all_ok &&
+                 rkau_instance_set_param(context.get(), instance, speed, value) == RKAU_OK &&
+                 rkau_context_update(context.get(), 1.0F / 60.0F) == RKAU_OK &&
+                 rkau_context_render(context.get(), block.data(), 256) == RKAU_OK;
+    }
+    CHECK(all_ok);
+    CHECK(host.allocator.total_allocations() == before);
+    CHECK(rakit::test::global_new_calls() == new_before);
+}
+
+TEST_CASE("param filter curve filters the two channels of a stereo sound on their own") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    host.files.add("stereo.wav", stereo_tones_wav());
+    host.files.add("events.toml", "[events.wide]\nsounds = ['stereo.wav']\nloop = true\n"
+                                  "params.depth = { range = [0, 1] }\n"
+                                  "curves = [{ param = 'depth', target = 'low_pass_hz', "
+                                  "points = [[0, 2000]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "wide"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    render(context.get(), 2400);
+    const std::vector<float> samples = render(context.get(), 4800);
+    const std::vector<float> left = channel_of(samples, 0);
+    const std::vector<float> right = channel_of(samples, 1);
+    const double left_gain = butterworth_gain(FilterShape::low_pass, 4000.0, 2000.0, 48000.0);
+    const double right_gain = butterworth_gain(FilterShape::low_pass, 1000.0, 2000.0, 48000.0);
+    CHECK(std::fabs(amplitude_of(left, 4000.0, 0, 48000.0) - (0.5 * left_gain)) < 1e-4);
+    CHECK(std::fabs(amplitude_of(right, 1000.0, 0, 48000.0) - (0.5 * right_gain)) < 1e-4);
+    CHECK(amplitude_of(left, 1000.0, 0, 48000.0) < 1e-4);
+    CHECK(amplitude_of(right, 4000.0, 0, 48000.0) < 1e-4);
+}
+
+TEST_CASE("param filter curve filters a sound that decodes while it plays") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The ADPCM tone fixture: compressed mode decodes while it plays.
+    host.files.add("tone.wav", rakit::test::golden_bytes("input_adpcm_tone_mono.wav"));
+    host.files.add("events.toml", "[events.far]\nsounds = ['tone.wav']\nloop = true\n"
+                                  "params.depth = { range = [0, 1] }\n"
+                                  "curves = [{ param = 'depth', target = 'high_pass_hz', "
+                                  "points = [[0, 20000]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "far"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    // A high-pass at 20000 Hz leaves almost nothing of a low tone, on both
+    // channels.
+    render(context.get(), 2400);
+    const std::vector<float> samples = render(context.get(), 2400);
+    float peak = 0.0F;
+    for (const float sample : samples) {
+        peak = std::fmax(peak, std::fabs(sample));
+    }
+    CHECK(peak < 0.01F);
+    CHECK(samples[200] == samples[201]);
 }

@@ -68,6 +68,15 @@ int main(void) {
         fprintf(stderr, "the master bus does not work without a mix\n");
         return 1;
     }
+    rkau_param_id param = 7u;
+    uint32_t value = 7u;
+    if (rkau_param_find(context, "speed", 5, &param) != RKAU_ERROR_NOT_FOUND || param != 0u ||
+        rkau_param_find_value(context, 1u, "fast", 4, &value) != RKAU_ERROR_INVALID_ARGUMENT ||
+        value != 0u || rkau_event_set_param(context, 1u, 1u, 0.5f) != RKAU_ERROR_INVALID_ARGUMENT ||
+        rkau_instance_set_param(context, 0, 1u, 0.5f) != RKAU_ERROR_INVALID_ARGUMENT) {
+        fprintf(stderr, "a game parameter call with no events did not fail\n");
+        return 1;
+    }
     if (rkau_context_update(context, 0.0f) != RKAU_OK || notifications != 0) {
         fprintf(stderr, "an update with no instances gave a notification\n");
         return 1;
