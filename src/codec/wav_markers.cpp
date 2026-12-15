@@ -1,5 +1,6 @@
 #include "codec/wav_markers.hpp"
 
+#include "codec/riff.hpp"
 #include "core/array.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -18,7 +19,6 @@
 namespace rakit::audio::codec {
 namespace {
 
-constexpr std::size_t chunk_header_size = 8;
 // The bytes of one cue point, and the offset of its sample offset.
 constexpr std::size_t cue_point_size = 24;
 // The point count before the points of a "cue " chunk.
@@ -28,17 +28,8 @@ constexpr std::size_t sample_offset_offset = 20;
 constexpr std::size_t label_text_offset = 4;
 // The end of the region length in an "ltxt" sub-chunk.
 constexpr std::size_t region_length_end = 8;
-constexpr unsigned bits_per_byte = 8;
 // The list type of the LIST chunk with the names and the regions.
 constexpr std::string_view list_type = "adtl";
-
-std::uint32_t read_u32(std::string_view bytes, std::size_t offset) noexcept {
-    std::uint32_t value = 0;
-    for (std::size_t index = 4; index > 0; --index) {
-        value = (value << bits_per_byte) | static_cast<unsigned char>(bytes[offset + index - 1]);
-    }
-    return value;
-}
 
 // Calls `visit(id, body)` for each chunk of `chunks` that is complete.
 template <class Visit> void for_each_chunk(std::string_view chunks, Visit visit) noexcept {
@@ -156,6 +147,12 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexc
     });
 }
 
+void find_wav_file_marker_chunks(std::string_view file_start, WavMarkerChunks& out) noexcept {
+    if (file_start.size() > riff_header_size) {
+        find_wav_marker_chunks(file_start.substr(riff_header_size), out);
+    }
+}
+
 std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
                                                   std::uint64_t frame_count,
                                                   const HostAllocator& allocator,
@@ -264,11 +261,8 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
 std::expected<WavMarkers, Error> read_wav_markers(std::string_view bytes, std::uint64_t frame_count,
                                                   const HostAllocator& allocator,
                                                   rkau_memory_tag tag) noexcept {
-    constexpr std::size_t riff_header_size = 12;
     WavMarkerChunks chunks;
-    if (bytes.size() > riff_header_size) {
-        find_wav_marker_chunks(bytes.substr(riff_header_size), chunks);
-    }
+    find_wav_file_marker_chunks(bytes, chunks);
     return make_wav_markers(chunks, frame_count, allocator, tag, SIZE_MAX);
 }
 

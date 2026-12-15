@@ -41,6 +41,25 @@ struct WavMarkerProblems {
     std::uint32_t over_limit = 0;
 };
 
+// Calls `report(text)` for each kind of problem in `problems`, in a fixed
+// order, with a text for a warning that starts with "<the file> has ".
+template <class Report>
+void for_each_marker_problem(const WavMarkerProblems& problems, Report report) noexcept {
+    if (problems.over_limit > 0) {
+        report(
+            std::string_view("more markers than max_stream_markers; the later ones are not used"));
+    }
+    if (problems.after_end > 0) {
+        report(std::string_view("markers after its last frame; they are not used"));
+    }
+    if (problems.bad_names > 0) {
+        report(std::string_view("marker names that are not UTF-8; the names are empty"));
+    }
+    if (problems.cut_regions > 0) {
+        report(std::string_view("regions that go past its last frame; they end at the last frame"));
+    }
+}
+
 // The bytes of the marker chunks of a file, without their chunk headers.
 struct WavMarkerChunks {
     std::string_view cue;
@@ -54,6 +73,10 @@ struct WavMarkerChunks {
 // that it found in `out`, so that a second call can add the chunks of
 // another part of the same file.
 void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexcept;
+
+// Finds the marker chunks in `file_start`, the bytes of a WAV file from its
+// start (find_wav_marker_chunks() after the RIFF header).
+void find_wav_file_marker_chunks(std::string_view file_start, WavMarkerChunks& out) noexcept;
 
 // The markers of a sound, in memory from the host allocator, in play order:
 // by position, and markers at the same position in file order.

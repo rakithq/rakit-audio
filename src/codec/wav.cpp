@@ -1,6 +1,7 @@
 #include "codec/wav.hpp"
 
 #include "codec/ima_adpcm.hpp"
+#include "codec/riff.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "rakit_audio.h"
@@ -21,7 +22,6 @@ namespace {
 
 constexpr std::uint16_t format_pcm = 1;
 constexpr std::uint16_t format_float = 3;
-constexpr std::uint16_t format_ima_adpcm = 0x11;
 constexpr std::uint16_t format_extensible = 0xFFFE;
 
 // The bytes of the KSDATAFORMAT_SUBTYPE GUIDs after their first two bytes,
@@ -30,8 +30,6 @@ constexpr std::size_t subformat_tail_size = 14;
 constexpr std::string_view subformat_tail{
     "\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x71", subformat_tail_size};
 
-constexpr std::size_t chunk_header_size = 8;
-constexpr std::size_t riff_header_size = 12;
 // The fields of a "fmt " chunk up to the bits per sample, and up to the
 // sub-format GUID of WAVE_FORMAT_EXTENSIBLE.
 constexpr std::size_t format_size = 16;
@@ -54,17 +52,6 @@ constexpr std::size_t block_align_offset = 12;
 constexpr std::size_t bits_offset = 14;
 // The offset of "WAVE" in the RIFF header.
 constexpr std::size_t wave_offset = 8;
-
-std::uint32_t read_u16(std::string_view bytes, std::size_t offset) noexcept {
-    return static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset])) |
-           (static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset + 1]))
-            << bits_per_byte);
-}
-
-std::uint32_t read_u32(std::string_view bytes, std::size_t offset) noexcept {
-    constexpr unsigned half_bits = 16;
-    return read_u16(bytes, offset) | (read_u16(bytes, offset + 2) << half_bits);
-}
 
 std::unexpected<WavFailure> invalid(std::string_view message) noexcept {
     return std::unexpected(WavFailure{.error = Error::invalid_file, .message = message});
@@ -130,7 +117,7 @@ std::expected<WavFormat, WavFailure> read_format(std::string_view chunk) noexcep
         }
         format.code = read_u16(chunk, subformat_offset);
     }
-    if (format.code == format_ima_adpcm) {
+    if (format.code == wav_format_ima_adpcm) {
         return read_ima_format(chunk, format);
     }
     const bool pcm =
@@ -279,7 +266,7 @@ std::expected<WavLayout, WavFailure> read_wav_layout(std::string_view bytes,
 
 std::uint64_t wav_frame_count(const WavLayout& layout, std::uint64_t data_size) noexcept {
     const WavFormat& format = layout.format;
-    if (format.code != format_ima_adpcm) {
+    if (format.code != wav_format_ima_adpcm) {
         return data_size / format.block_align;
     }
     const std::uint64_t whole_blocks = data_size / format.block_align;
@@ -297,7 +284,7 @@ std::expected<std::uint64_t, WavFailure> check_wav_samples(std::string_view byte
     const WavFormat& format = layout.format;
     const std::string_view chunk = bytes.substr(layout.data_offset, layout.data_size);
     const std::uint64_t frame_count = wav_frame_count(layout, chunk.size());
-    if (format.code == format_ima_adpcm) {
+    if (format.code == wav_format_ima_adpcm) {
         for (std::size_t block = 0; block * format.block_frames < frame_count; ++block) {
             if (!ima_block_header_valid(chunk.data() + (block * format.block_align),
                                         format.channel_count)) {
@@ -321,7 +308,7 @@ decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_t
     const WavFormat& format = layout->format;
     const std::string_view chunk = bytes.substr(layout->data_offset, layout->data_size);
     const auto frame_count = static_cast<std::size_t>(*checked);
-    const bool adpcm = format.code == format_ima_adpcm;
+    const bool adpcm = format.code == wav_format_ima_adpcm;
     const std::size_t sample_count = frame_count * format.channel_count;
     float* samples = nullptr;
     if (sample_count > 0) {

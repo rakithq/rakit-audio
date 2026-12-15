@@ -86,10 +86,7 @@ std::string adtl_list(std::string_view sub_chunks) {
 std::string wav_with(std::size_t frames, std::string_view chunks) {
     std::string bytes = make_wav(WavSpec(), std::vector<double>(frames, 0.25));
     bytes += chunks;
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 

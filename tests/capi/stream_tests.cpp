@@ -786,10 +786,7 @@ std::string adpcm_with_block_align(std::uint32_t block_align) {
         bytes += std::string(4, '\0');
         bytes += std::string(block_align - 4, '\x77');
     }
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 
@@ -860,10 +857,7 @@ std::string cut_adpcm_with_cue() {
     bytes += "cue ";
     rakit::test::append_u32(bytes, 4);
     rakit::test::append_u32(bytes, 0);
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 
@@ -902,10 +896,7 @@ std::string long_adpcm() {
     bytes.resize(data + 4);
     rakit::test::append_u32(bytes, static_cast<std::uint32_t>(samples.size() * 3));
     bytes += samples + samples + samples;
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 

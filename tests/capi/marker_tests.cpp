@@ -75,10 +75,7 @@ std::string wav_with_markers(std::size_t frames, const std::vector<CuePoint>& po
     std::string bytes = rakit::test::make_wav(rakit::test::WavSpec{.sample_rate = sample_rate},
                                               std::vector<double>(frames, 0.25));
     bytes += marker_chunks(points);
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 
@@ -277,10 +274,7 @@ namespace {
 std::string adpcm_with_markers(const std::vector<CuePoint>& points) {
     std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
     bytes += marker_chunks(points);
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 
@@ -600,10 +594,7 @@ std::string wav_with_markers_first(std::size_t frames, const std::vector<CuePoin
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(frames, 0.25));
     bytes.insert(bytes.find("data"), marker_chunks(points));
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     return bytes;
 }
 
@@ -919,10 +910,7 @@ TEST_CASE("stream markers that do not fit in the marker memory are a warning") {
         labels += chunk("labl", body);
     }
     bytes += chunk("LIST", labels);
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     MarkerHost marked(bytes, "load = 'stream'");
     marked.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE * 4;
     marked.desc.max_stream_markers = 1;
@@ -963,10 +951,7 @@ TEST_CASE("a stream of a WAV file with an odd data size reads the markers after 
                               std::vector<double>(1001, 0.25));
     bytes += '\0';
     bytes += marker_chunks({{.id = 3, .position = 30, .name = "odd"}});
-    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
-    }
+    rakit::test::set_riff_size(bytes);
     MarkerHost marked(bytes, "load = 'stream'");
     REQUIRE(marked.start());
     const std::vector<std::uint32_t> three{3};

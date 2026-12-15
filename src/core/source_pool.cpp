@@ -3,6 +3,7 @@
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "codec/wav_markers.hpp"
+#include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/markers.hpp"
@@ -381,12 +382,10 @@ std::expected<void, Prepare> SourcePool::read_markers(const SourceTicket& ticket
     // The marker chunks before the samples, and the ones after them when
     // the read gave all bytes. A failed read only loses the markers.
     codec::WavMarkerChunks chunks;
-    constexpr std::size_t riff_header_size = 12;
-    const std::string_view header(reinterpret_cast<const char*>(slot.ring.data()),
-                                  static_cast<std::size_t>(reader.header_size));
-    if (header.size() > riff_header_size) {
-        codec::find_wav_marker_chunks(header.substr(riff_header_size), chunks);
-    }
+    codec::find_wav_file_marker_chunks(
+        std::string_view(reinterpret_cast<const char*>(slot.ring.data()),
+                         static_cast<std::size_t>(reader.header_size)),
+        chunks);
     const std::uint64_t tail_state = tail.state.load(std::memory_order_acquire);
     if ((tail_state & block_state::phase_mask) == block_state::done &&
         (tail_state & block_state::size_mask) == tail.requested) {
@@ -426,23 +425,16 @@ void SourcePool::report_marker_problems(StreamWarning warn, void* user_data) noe
             continue;
         }
         reader.report_markers = false;
-        const codec::WavMarkerProblems& problems = reader.marker_problems;
-        const auto report = [&](bool problem, std::string_view message) noexcept {
-            if (problem) {
-                warn(user_data, reader.path, message);
-            }
-        };
-        report(reader.markers_too_large,
-               "the markers of the stream do not fit in its marker memory; it plays with no "
-               "markers");
-        report(problems.over_limit > 0,
-               "the stream has more markers than max_stream_markers; the later ones are not used");
-        report(problems.after_end > 0,
-               "the stream has markers after its last frame; they are not used");
-        report(problems.bad_names > 0,
-               "the stream has marker names that are not UTF-8; the names are empty");
-        report(problems.cut_regions > 0,
-               "the stream has regions that go past its last frame; they end at the last frame");
+        if (reader.markers_too_large) {
+            warn(user_data, reader.path,
+                 "the markers of the stream do not fit in its marker memory; it plays with no "
+                 "markers");
+        }
+        codec::for_each_marker_problem(reader.marker_problems, [&](std::string_view text) noexcept {
+            MessageBuilder message;
+            message.append("the stream has ").append(text);
+            warn(user_data, reader.path, message.view());
+        });
     }
 }
 
