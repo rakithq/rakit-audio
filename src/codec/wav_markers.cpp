@@ -40,9 +40,9 @@ struct WalkEnd {
     // header).
     std::string_view chunk_id;
     std::string_view body;
-    // The offset after the end of that chunk as its size gives it, after the
-    // last chunk when the walk did not stop, or at the end of the bytes for a
-    // cut header: there, the next chunk starts.
+    // The offset where the next chunk starts: after that chunk and its
+    // padding byte as its size gives them, after the last chunk when the
+    // walk did not stop, or at the cut header itself.
     std::uint64_t next_chunk = 0;
 };
 
@@ -56,7 +56,7 @@ template <class Visit> WalkEnd for_each_chunk(std::string_view chunks, Visit vis
                 .stopped = true,
                 .chunk_id = {},
                 .body = {},
-                .next_chunk = chunks.size(),
+                .next_chunk = offset,
             };
         }
         const std::string_view chunk_id = chunks.substr(offset, 4);
@@ -67,7 +67,7 @@ template <class Visit> WalkEnd for_each_chunk(std::string_view chunks, Visit vis
                 .stopped = true,
                 .chunk_id = chunk_id,
                 .body = chunks.substr(offset),
-                .next_chunk = std::uint64_t{offset} + size,
+                .next_chunk = std::uint64_t{offset} + size + (size % 2),
             };
         }
         visit(chunk_id, chunks.substr(offset, size));
@@ -222,14 +222,17 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out,
         return;
     }
     // A cue chunk or an adtl list that the end cuts loses its markers. Else
-    // the file can have marker chunks after the next chunk, when it has
-    // bytes there that the walk did not read: a tag (for example with a
+    // the file can have marker chunks at the next chunk start, when it has a
+    // chunk there that the walk did not read: a tag (for example with a
     // cover image) or padding at the end of a file does not.
     const bool marker_chunk =
         end.stopped &&
         (end.chunk_id == "cue " || (end.chunk_id == "LIST" && (end.body.size() < list_type.size() ||
                                                                end.body.starts_with(list_type))));
-    out.cut = out.cut || marker_chunk || end.next_chunk < chunks.size() + bytes_after;
+    // A file has more chunks only when a whole chunk header fits after the
+    // next chunk start.
+    out.cut = out.cut || marker_chunk ||
+              end.next_chunk + chunk_header_size <= chunks.size() + bytes_after;
 }
 
 void find_wav_file_marker_chunks(std::string_view file_start, WavMarkerChunks& out) noexcept {

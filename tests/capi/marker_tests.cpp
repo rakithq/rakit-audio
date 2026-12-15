@@ -1265,3 +1265,20 @@ TEST_CASE("a file that ends in the list type of a LIST chunk is a warning") {
               "are not used\n");
     }
 }
+
+TEST_CASE("an odd tag or a few bytes at the end of a stream file give no warning") {
+    const std::string samples =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    // An odd tag larger than one block, with its padding byte.
+    std::string odd = samples + chunk("id3 ", std::string(100001, 'x'));
+    rakit::test::set_riff_size(odd);
+    // A chunk that ends at the end of the read, then 3 bytes.
+    std::string tail = samples + chunk("JUNK", std::string(32768 - 8, 'x')) + std::string(3, '\0');
+    rakit::test::set_riff_size(tail);
+    for (const std::string* bytes : {&odd, &tail}) {
+        MarkerHost streamed(*bytes, "load = 'stream'");
+        REQUIRE(streamed.start());
+        play_steps(streamed, 4);
+        CHECK(streamed.host.diagnostics.text().empty());
+    }
+}
