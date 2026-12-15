@@ -627,12 +627,13 @@ TEST_CASE("stream marker problems are warnings when the stream opens") {
     points.push_back(CuePoint{.id = 9, .position = 5000, .name = "after", .length = 0});
     points.push_back(CuePoint{.id = 10, .position = 150, .name = "bad\xFF", .length = 0});
     MarkerHost marked(wav_with_markers(2000, points), "load = 'stream'");
-    marked.desc.max_stream_markers = 3;
+    // One marker more than the limit.
+    marked.desc.max_stream_markers = 4;
     REQUIRE(marked.start());
     CHECK(marked.host.diagnostics.text().empty());
-    // The first three in play order: 100, 150 and 200.
-    const std::vector<std::uint32_t> first_three{1, 10, 2};
-    CHECK(marker_ids(play_steps(marked, 10)) == first_three);
+    // The first four in play order: 100, 150, 200 and 300.
+    const std::vector<std::uint32_t> first_four{1, 10, 2, 3};
+    CHECK(marker_ids(play_steps(marked, 10)) == first_four);
     CHECK(marked.host.diagnostics.text() ==
           "warning line.wav:0:0 the stream has more markers than max_stream_markers; the later "
           "ones are not used\n"
@@ -851,4 +852,143 @@ TEST_CASE("no marker of an instance comes after its ended notification") {
         }
     }
     CHECK(low_ended);
+}
+
+TEST_CASE("a stream waits for the read of the file end before it starts") {
+    MarkerHost marked(wav_with_markers(20000, {{.id = 1, .position = 0, .name = "start"}}),
+                      "load = 'stream'");
+    marked.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(marked.start());
+    marked.play();
+    marked.update();
+    marked.host.streams.complete_reads();
+    // The header is read: the read of the file end waits, so does the
+    // stream.
+    for (int step = 0; step < 3; ++step) {
+        CHECK(marked.update().empty());
+        std::vector<float> samples(std::size_t{256} * 2);
+        rkau_context_render(marked.context, samples.data(), 256);
+        CHECK(std::ranges::all_of(samples, [](float sample) { return sample == 0.0F; }));
+    }
+    marked.host.streams.complete_reads();
+    marked.update();
+    marked.render(256);
+    const std::vector<std::uint32_t> start{1};
+    CHECK(marker_ids(marked.update()) == start);
+}
+
+TEST_CASE("a short read of the file end plays the stream with no markers from it") {
+    MarkerHost marked(wav_with_markers(20000, {{.id = 1, .position = 0, .name = "lost"}}),
+                      "load = 'stream'");
+    marked.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(marked.start());
+    marked.play();
+    marked.update();
+    marked.host.streams.complete_reads();
+    marked.update();
+    const std::size_t pending = marked.host.streams.pending_reads();
+    REQUIRE(pending >= 1);
+    marked.host.streams.complete_reads(pending - 1);
+    marked.host.streams.short_reads(true);
+    marked.host.streams.complete_reads(1);
+    marked.host.streams.short_reads(false);
+    std::vector<Received> all;
+    for (int step = 0; step < 10; ++step) {
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+        marked.host.streams.complete_reads();
+        marked.render(512);
+    }
+    CHECK(marker_ids(all).empty());
+}
+
+TEST_CASE("stream markers that do not fit in the marker memory are a warning") {
+    // One cue point and 1000 labels: the work memory for the labels is more
+    // than the marker memory of one block of 16 KiB and 256 bytes.
+    std::string bytes =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    // The cue chunk, without the empty LIST chunk of marker_chunks().
+    const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
+    bytes += cue.substr(0, cue.size() - 12);
+    std::string labels = "adtl";
+    for (std::uint32_t id = 100; id < 1100; ++id) {
+        std::string body;
+        append_u32(body, id);
+        body += 'x';
+        body += '\0';
+        labels += chunk("labl", body);
+    }
+    bytes += chunk("LIST", labels);
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+    MarkerHost marked(bytes, "load = 'stream'");
+    marked.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE * 4;
+    marked.desc.max_stream_markers = 1;
+    REQUIRE(marked.start());
+    CHECK(marker_ids(play_steps(marked, 10)).empty());
+    CHECK(marked.host.diagnostics.text() ==
+          "warning line.wav:0:0 the markers of the stream do not fit in its marker memory; it "
+          "plays with no markers\n");
+}
+
+TEST_CASE("a stream slot that opens another file reads the markers of that file") {
+    MarkerHost marked(wav_with_markers(1000, {{.id = 1, .position = 10, .name = "first"}}),
+                      "load = 'stream'\n[events.other]\nsounds = ['other.wav']\nload = 'stream'");
+    marked.host.streams.add("other.wav",
+                            wav_with_markers(1000, {{.id = 7, .position = 20, .name = "other"}}));
+    marked.desc.max_streams = 1;
+    REQUIRE(marked.start());
+    const std::vector<std::uint32_t> first{1};
+    CHECK(marker_ids(play_steps(marked, 6)) == first);
+    rkau_event_id other = 0;
+    REQUIRE(rkau_event_find(marked.context, "other", 5, &other) == RKAU_OK);
+    REQUIRE(rkau_event_play(marked.context, other, nullptr) == RKAU_OK);
+    std::vector<Received> all;
+    for (int step = 0; step < 6; ++step) {
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+        marked.render(512);
+    }
+    const std::vector<std::uint32_t> seven{7};
+    CHECK(marker_ids(all) == seven);
+}
+
+TEST_CASE("a stream of a WAV file with an odd data size reads the markers after it") {
+    // 24-bit mono: 3 bytes for each frame, so 1001 frames have an odd size
+    // and a padding byte.
+    std::string bytes =
+        rakit::test::make_wav(rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::pcm24},
+                              std::vector<double>(1001, 0.25));
+    bytes += '\0';
+    bytes += marker_chunks({{.id = 3, .position = 30, .name = "odd"}});
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+    MarkerHost marked(bytes, "load = 'stream'");
+    REQUIRE(marked.start());
+    const std::vector<std::uint32_t> three{3};
+    CHECK(marker_ids(play_steps(marked, 6)) == three);
+}
+
+TEST_CASE("a stream stopped while the read of the file end is pending closes after the read") {
+    MarkerHost marked(wav_with_markers(20000, {{.id = 1, .position = 0, .name = "a"}}),
+                      "load = 'stream'");
+    marked.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.host.streams.complete_reads();
+    marked.update();
+    REQUIRE(marked.host.streams.pending_reads() >= 1);
+    REQUIRE(rkau_instance_stop(marked.context, instance, 0.0F) == RKAU_OK);
+    marked.update();
+    marked.update();
+    CHECK(marked.host.streams.open_streams() == 1);
+    marked.host.streams.complete_reads();
+    marked.update();
+    CHECK(marked.host.streams.open_streams() == 0);
+    CHECK(marked.host.streams.errors() == 0);
 }
