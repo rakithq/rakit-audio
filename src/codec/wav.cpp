@@ -292,17 +292,12 @@ std::uint64_t wav_frame_count(const WavLayout& layout, std::uint64_t data_size) 
     return layout.has_fact ? std::min(frames, layout.fact_frames) : frames;
 }
 
-std::expected<DecodedSound, WavFailure>
-decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_tag tag) noexcept {
-    const std::expected<WavLayout, WavFailure> layout = read_wav_layout(bytes, bytes.size());
-    if (!layout) {
-        return std::unexpected(layout.error());
-    }
-    const WavFormat& format = layout->format;
-    const std::string_view chunk = bytes.substr(layout->data_offset, layout->data_size);
-    const auto frame_count = static_cast<std::size_t>(wav_frame_count(*layout, chunk.size()));
-    const bool adpcm = format.code == format_ima_adpcm;
-    if (adpcm) {
+std::expected<std::uint64_t, WavFailure> check_wav_samples(std::string_view bytes,
+                                                           const WavLayout& layout) noexcept {
+    const WavFormat& format = layout.format;
+    const std::string_view chunk = bytes.substr(layout.data_offset, layout.data_size);
+    const std::uint64_t frame_count = wav_frame_count(layout, chunk.size());
+    if (format.code == format_ima_adpcm) {
         for (std::size_t block = 0; block * format.block_frames < frame_count; ++block) {
             if (!ima_block_header_valid(chunk.data() + (block * format.block_align),
                                         format.channel_count)) {
@@ -310,6 +305,23 @@ decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_t
             }
         }
     }
+    return frame_count;
+}
+
+std::expected<DecodedSound, WavFailure>
+decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_tag tag) noexcept {
+    const std::expected<WavLayout, WavFailure> layout = read_wav_layout(bytes, bytes.size());
+    if (!layout) {
+        return std::unexpected(layout.error());
+    }
+    const std::expected<std::uint64_t, WavFailure> checked = check_wav_samples(bytes, *layout);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    const WavFormat& format = layout->format;
+    const std::string_view chunk = bytes.substr(layout->data_offset, layout->data_size);
+    const auto frame_count = static_cast<std::size_t>(*checked);
+    const bool adpcm = format.code == format_ima_adpcm;
     const std::size_t sample_count = frame_count * format.channel_count;
     float* samples = nullptr;
     if (sample_count > 0) {

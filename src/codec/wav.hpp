@@ -109,6 +109,12 @@ struct WavLayout {
 [[nodiscard]] std::expected<WavLayout, WavFailure>
 read_wav_layout(std::string_view bytes, std::uint64_t file_size) noexcept;
 
+// Checks the samples of the WAV file `bytes` with `layout` and gives its
+// frame count: each block of IMA ADPCM with frames must have step indexes of
+// 88 or less.
+[[nodiscard]] std::expected<std::uint64_t, WavFailure>
+check_wav_samples(std::string_view bytes, const WavLayout& layout) noexcept;
+
 // The value of the sample at `bytes`, which has the format `format`.
 [[nodiscard]] float wav_sample(const char* bytes, const WavFormat& format) noexcept;
 

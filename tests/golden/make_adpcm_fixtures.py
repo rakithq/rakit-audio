@@ -96,3 +96,13 @@ for i in range(5000):
     chord.append(sine(0.5, 330.0, i, 44100))
     chord.append(sine(0.3, 550.0, i, 44100) + sine(0.1, 4400.0, i, 44100))
 make("adpcm_chord_stereo", 2, 44100, chord, 1024)
+
+# Stereo, 48,000 Hz, the rate of the test contexts, for the C API tests of
+# the load modes: 480 Hz left and 720 Hz right, whole cycles in 6000 frames,
+# so that a loop has no jump. Blocks of 512 bytes hold 505 frames; 6000
+# frames end in a part of the twelfth block.
+loop = []
+for i in range(6000):
+    loop.append(sine(0.5, 480.0, i, 48000))
+    loop.append(sine(0.25, 720.0, i, 48000))
+make("adpcm_loop_stereo", 2, 48000, loop, 512)

@@ -96,7 +96,12 @@ std::expected<std::uint64_t, Prepare> read_wav_header(std::string_view bytes, St
                  reader.file_size - std::min<std::uint64_t>(layout->data_offset, reader.file_size));
     slot.format = StreamFormat::wav;
     slot.wav = format;
-    slot.data_end = layout->data_offset + (data_size / format.block_align * format.block_align);
+    slot.frame_count = codec::wav_frame_count(*layout, data_size);
+    // IMA ADPCM can end with a part of a block.
+    slot.data_end =
+        layout->data_offset + (format.code == codec::wav_format_ima_adpcm
+                                   ? data_size
+                                   : data_size / format.block_align * format.block_align);
     slot.channel_count = format.channel_count;
     slot.sample_rate = format.sample_rate;
     reader.loop_start = layout->data_offset;
@@ -168,7 +173,7 @@ bool SourcePool::can_reserve(bool decoder, bool stream) const noexcept {
 
 std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) noexcept {
     SourceTicket ticket;
-    if (sound.kind == SourceKind::decoded) {
+    if (!needs_decoder(sound.kind)) {
         return ticket;
     }
     // A stream gets a decoder too: its format is known only after its first
@@ -195,6 +200,9 @@ SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loo
     switch (sound.kind) {
     case SourceKind::decoded:
         start.decoded = sound.decoded;
+        return start;
+    case SourceKind::ima:
+        start.ima = &sound.ima;
         return start;
     case SourceKind::vorbis: {
         // The load checked the file with a decoder of the same size.

@@ -4,6 +4,7 @@
 // or a stream ring.
 #pragma once
 
+#include "codec/ima_adpcm.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/stream_ring.hpp"
@@ -23,6 +24,23 @@ enum class SourceKind : std::uint8_t {
     vorbis,
     // A file that comes in blocks from the host.
     stream,
+    // An IMA ADPCM WAV file in memory that decodes while it plays.
+    ima,
+};
+
+// True when a play of a sound of `kind` needs a slot of the decoder pool.
+// IMA ADPCM needs no memory to decode.
+[[nodiscard]] constexpr bool needs_decoder(SourceKind kind) noexcept {
+    return kind == SourceKind::vorbis || kind == SourceKind::stream;
+}
+
+// The samples of an IMA ADPCM WAV file in memory.
+struct ImaSound {
+    codec::WavFormat format;
+    // The bytes of the data chunk: whole blocks, and a part of a block at
+    // the end.
+    std::string_view samples;
+    std::uint64_t frame_count = 0;
 };
 
 // What a loaded sound gives to a play: its kind and where its data is. The
@@ -35,6 +53,8 @@ struct SoundData {
     std::string_view file;
     // For stream: the path for the host stream interface.
     std::string_view path;
+    // For ima.
+    ImaSound ima;
 };
 
 // What the game thread gives to the audio thread to start a voice.
@@ -46,6 +66,8 @@ struct SourceStart {
     std::string_view file;
     // For stream: the stream, ready to play.
     StreamSlot* stream = nullptr;
+    // For ima: the sound, which does not move while it plays.
+    const ImaSound* ima = nullptr;
 };
 
 // The sample rate of the frames of a source.
@@ -57,6 +79,8 @@ struct SourceStart {
         return source.decoder.sample_rate();
     case SourceKind::stream:
         return source.stream->sample_rate;
+    case SourceKind::ima:
+        return source.ima->format.sample_rate;
     }
     return 0;
 }
@@ -118,7 +142,11 @@ class VoiceSource {
 
     [[nodiscard]] Read read(Frame& out) noexcept;
     [[nodiscard]] Read read_vorbis(Frame& out) noexcept;
+    [[nodiscard]] Read read_ima(Frame& out) noexcept;
     [[nodiscard]] Read read_stream_wav(Frame& out) noexcept;
+    [[nodiscard]] Read read_stream_ima(Frame& out) noexcept;
+    // The next frame of the IMA ADPCM block that the reader is in.
+    void ima_frame(Frame& out) noexcept;
     [[nodiscard]] Read read_stream_vorbis(Frame& out) noexcept;
     // A frame from the last Vorbis packet.
     void window_frame(Frame& out) noexcept;
@@ -158,6 +186,14 @@ class VoiceSource {
     const float* const* window_ = nullptr;
     std::uint32_t window_count_ = 0;
     std::uint32_t window_index_ = 0;
+
+    // ima
+    const ImaSound* ima_sound_ = nullptr;
+    // IMA ADPCM: the reader of the block that plays, the frames of the block
+    // that it did not give yet, and the bytes of the block.
+    codec::ImaBlockReader ima_;
+    std::uint32_t ima_frames_left_ = 0;
+    std::uint32_t ima_block_size_ = 0;
 
     // stream
     StreamSlot* stream_ = nullptr;

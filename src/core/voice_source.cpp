@@ -1,9 +1,12 @@
 #include "core/voice_source.hpp"
 
+#include "codec/ima_adpcm.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/stream_ring.hpp"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +29,10 @@ void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
         file_ = start.file;
         file_offset_ = decoder_.header_size();
         channel_count_ = decoder_.channel_count();
+        break;
+    case SourceKind::ima:
+        ima_sound_ = start.ima;
+        channel_count_ = ima_sound_->format.channel_count;
         break;
     case SourceKind::stream:
         stream_ = start.stream;
@@ -80,6 +87,8 @@ VoiceSource::Read VoiceSource::read(Frame& out) noexcept {
         return Read::end;
     case SourceKind::vorbis:
         return read_vorbis(out);
+    case SourceKind::ima:
+        return read_ima(out);
     case SourceKind::stream:
         return stream_->format == StreamFormat::wav ? read_stream_wav(out)
                                                     : read_stream_vorbis(out);
@@ -120,6 +129,24 @@ VoiceSource::Read VoiceSource::read_vorbis(Frame& out) noexcept {
         set_window(packet);
     }
     window_frame(out);
+    return Read::frame;
+}
+
+VoiceSource::Read VoiceSource::read_ima(Frame& out) noexcept {
+    const ImaSound& sound = *ima_sound_;
+    if (pass_frames_ >= sound.frame_count) {
+        if (!loop_ || pass_frames_ == 0) {
+            return Read::end;
+        }
+        pass_frames_ = 0;
+    }
+    const codec::WavFormat& format = sound.format;
+    if (pass_frames_ % format.block_frames == 0) {
+        const auto block = static_cast<std::size_t>(pass_frames_ / format.block_frames);
+        ima_.start(sound.samples.data() + (block * format.block_align), format.channel_count);
+        ima_frames_left_ = format.block_frames;
+    }
+    ima_frame(out);
     return Read::frame;
 }
 
@@ -224,6 +251,7 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
     pass_frames_ = 0;
     window_count_ = 0;
     window_index_ = 0;
+    ima_frames_left_ = 0;
     if (stream_->format == StreamFormat::vorbis) {
         decoder_.restart();
     }
@@ -247,6 +275,9 @@ VoiceSource::Read VoiceSource::skip_to_pass_end() noexcept {
 
 VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
     const codec::WavFormat& format = stream_->wav;
+    if (format.code == codec::wav_format_ima_adpcm) {
+        return read_stream_ima(out);
+    }
     for (;;) {
         if (at_pass_end()) {
             if (const Read passed = next_pass(); passed != Read::frame) {
@@ -287,6 +318,66 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
         ++pass_frames_;
         return Read::frame;
     }
+}
+
+void VoiceSource::ima_frame(Frame& out) noexcept {
+    std::array<float, 2> samples{};
+    ima_.next(samples);
+    out = Frame{.left = samples[0], .right = channel_count_ == 2 ? samples[1] : samples[0]};
+    --ima_frames_left_;
+    ++pass_frames_;
+}
+
+VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
+    const codec::WavFormat& format = stream_->wav;
+    while (ima_frames_left_ == 0) {
+        if (at_pass_end()) {
+            if (const Read passed = next_pass(); passed != Read::frame) {
+                return passed;
+            }
+            continue;
+        }
+        ByteView view;
+        const Bytes bytes = stream_bytes(view);
+        if (bytes == Bytes::late) {
+            return Read::late;
+        }
+        if (bytes == Bytes::failed) {
+            return Read::end;
+        }
+        // The next block, which can be a part of a block at the end of the
+        // samples, with at most the frames that the pass has left.
+        const std::uint64_t position = stream_->blocks[block_].file_offset + offset_;
+        const std::uint64_t size = std::min<std::uint64_t>(
+            format.block_align, stream_->data_end - std::min(position, stream_->data_end));
+        const std::uint64_t frames = std::min<std::uint64_t>(
+            codec::ima_partial_block_frames(static_cast<std::size_t>(size), format.channel_count),
+            stream_->frame_count - std::min(pass_frames_, stream_->frame_count));
+        if (frames == 0) {
+            // The samples of this pass end here. Bytes after them are other
+            // chunks of the file.
+            if (!loop_) {
+                return Read::end;
+            }
+            if (const Read skipped = skip_to_pass_end(); skipped != Read::frame) {
+                return skipped;
+            }
+            continue;
+        }
+        if (view.size < size) {
+            // A block larger than two stream blocks cannot play.
+            return view.includes_next ? Read::end : Read::late;
+        }
+        ima_.start(view.data, format.channel_count);
+        ima_frames_left_ = static_cast<std::uint32_t>(frames);
+        ima_block_size_ = static_cast<std::uint32_t>(size);
+    }
+    ima_frame(out);
+    if (ima_frames_left_ == 0) {
+        // The block is done: the ring can fill its bytes again.
+        consume(ima_block_size_);
+    }
+    return Read::frame;
 }
 
 VoiceSource::Read VoiceSource::read_stream_vorbis(Frame& out) noexcept {

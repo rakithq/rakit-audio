@@ -43,12 +43,15 @@ enum class SoundProblem : std::uint8_t {
 // names it gets the warning but the host gives it once. A later load asks
 // the host again.
 struct Sound {
-    // The samples of the decoded mode, and of a WAV file in the compressed
-    // mode.
+    // The samples of the decoded mode, and of a PCM or float WAV file in the
+    // compressed mode.
     codec::DecodedSound decoded;
-    // The bytes of a Vorbis file in the compressed mode, from the host file
-    // interface. The host gets them back when the context is destroyed.
+    // The bytes of a Vorbis file or an IMA ADPCM WAV file in the compressed
+    // mode, from the host file interface. The host gets them back when the
+    // context is destroyed.
     std::string_view file;
+    // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
+    ImaSound ima;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.
@@ -156,6 +159,10 @@ class EventStore {
                                                         Sound& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    // Keeps the IMA ADPCM WAV file `bytes` for the compressed mode in
+    // `sound`. False when the file is not an IMA ADPCM file that can play:
+    // the decoded mode then reads it.
+    [[nodiscard]] static bool read_ima(std::string_view bytes, Sound& sound) noexcept;
     // Gives the memory and the host file of a sound back, and leaves a
     // failed sound with its key.
     void clear_sound(Sound& sound) const noexcept;

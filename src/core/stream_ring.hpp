@@ -83,8 +83,11 @@ struct StreamSlot {
     // does not change them while the voice plays.
     StreamFormat format = StreamFormat::wav;
     codec::WavFormat wav;
-    // The file offset after the last whole frame of WAV samples.
+    // The file offset after the last whole frame of WAV samples, or after the
+    // samples of IMA ADPCM.
     std::uint64_t data_end = 0;
+    // The frames of WAV samples in one pass.
+    std::uint64_t frame_count = 0;
     codec::VorbisDecoder decoder;
     // Where the voice starts to read: the block and the offset in it.
     std::uint32_t start_block = 0;

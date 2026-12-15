@@ -751,3 +751,95 @@ TEST_CASE("a stream callback cannot play or stop an instance") {
     CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
     CHECK(host.allocator.live_allocations() == 0);
 }
+
+namespace {
+
+// The ADPCM fixture with the step index of the left channel of its third
+// block set to `step_index`.
+std::string adpcm_with_step_index(std::uint8_t step_index) {
+    std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
+    const std::size_t samples = bytes.find("data") + 8;
+    bytes[samples + (std::size_t{2} * 512) + 2] = static_cast<char>(step_index);
+    return bytes;
+}
+
+// A mono IMA ADPCM WAV file with two silent blocks of `block_align` bytes.
+std::string adpcm_with_block_align(std::uint32_t block_align) {
+    std::string format;
+    for (const std::uint32_t value : {0x11U, 1U}) {
+        rakit::test::append_u16(format, value);
+    }
+    rakit::test::append_u32(format, 48000);
+    rakit::test::append_u32(format, 24000);
+    rakit::test::append_u16(format, block_align);
+    rakit::test::append_u16(format, 4);
+    rakit::test::append_u16(format, 2);
+    rakit::test::append_u16(format, 1 + ((block_align - 4) * 2));
+    std::string bytes = "RIFF";
+    rakit::test::append_u32(bytes, 0);
+    bytes += "WAVEfmt ";
+    rakit::test::append_u32(bytes, static_cast<std::uint32_t>(format.size()));
+    bytes += format + "data";
+    rakit::test::append_u32(bytes, block_align * 2);
+    // Each nibble 7: the samples go up to the highest value.
+    for (int block = 0; block < 2; ++block) {
+        bytes += std::string(4, '\0');
+        bytes += std::string(block_align - 4, '\x77');
+    }
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+    return bytes;
+}
+
+} // namespace
+
+TEST_CASE("an adpcm stream with small blocks plays the same samples as the compressed sound") {
+    for (const std::string_view settings : {"", "loop = true"}) {
+        const std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
+        StreamHost streamed("line.wav", bytes, settings);
+        streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+        streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+        REQUIRE(streamed.start());
+        StreamHost memory("line.wav", bytes, settings);
+        REQUIRE(memory.start());
+        const std::vector<float> from_stream = play_and_render(streamed, "stream", 18000);
+        const std::vector<float> from_memory = play_and_render(memory, "memory", 18000);
+        CHECK(peak(from_stream) > 0.4F);
+        CHECK(max_difference(from_stream, from_memory) <= tolerance);
+        CHECK(underruns(streamed.context) == 0);
+    }
+}
+
+TEST_CASE("an adpcm stream plays a step index above 88 as 88, which the memory modes refuse") {
+    StreamHost broken("line.wav", adpcm_with_step_index(120), "");
+    REQUIRE(broken.start());
+    CHECK(broken.host.diagnostics.text().contains(
+        "a block of the IMA ADPCM samples has a step index above 88"));
+    StreamHost highest("line.wav", adpcm_with_step_index(88), "");
+    REQUIRE(highest.start());
+    const std::vector<float> from_stream = play_and_render(broken, "stream", 6000);
+    const std::vector<float> wanted = play_and_render(highest, "memory", 6000);
+    CHECK(peak(wanted) > 0.4F);
+    CHECK(max_difference(from_stream, wanted) <= tolerance);
+}
+
+TEST_CASE("an adpcm stream with a block larger than two stream blocks ends") {
+    // The memory modes play the file.
+    StreamHost in_memory("big.wav", adpcm_with_block_align(12000), "");
+    REQUIRE(in_memory.start());
+    CHECK(peak(play_and_render(in_memory, "memory", 1024)) > 0.5F);
+
+    StreamHost streamed("big.wav", adpcm_with_block_align(12000), "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    for (int step = 0; step < 3; ++step) {
+        streamed.update();
+        CHECK(peak(render(streamed.context, 1024)) == 0.0F);
+    }
+    CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    CHECK(underruns(streamed.context) == 0);
+}

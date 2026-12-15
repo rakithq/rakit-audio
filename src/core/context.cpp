@@ -371,7 +371,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     bool needs_decoder = false;
     bool needs_stream = false;
     for (const Sound* variant : variants) {
-        needs_decoder = needs_decoder || variant->data.kind != SourceKind::decoded;
+        needs_decoder = needs_decoder || rakit::audio::needs_decoder(variant->data.kind);
         needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
     }
     if (!sources_.can_reserve(needs_decoder, needs_stream)) {
