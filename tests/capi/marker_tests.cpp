@@ -68,6 +68,14 @@ std::string marker_chunks(const std::vector<CuePoint>& points) {
     return chunk("cue ", cue) + chunk("LIST", labels);
 }
 
+// The "cue " chunk of `points` with no LIST chunk: marker_chunks() with no
+// names and no regions, without its empty LIST "adtl" chunk (12 bytes).
+std::string cue_only(const std::vector<CuePoint>& points) {
+    const std::string chunks = marker_chunks(points);
+    constexpr std::size_t empty_list_size = 12;
+    return chunks.substr(0, chunks.size() - empty_list_size);
+}
+
 // A mono 16-bit WAV file of `frames` frames at `sample_rate` with the
 // markers `points` after its samples.
 std::string wav_with_markers(std::size_t frames, const std::vector<CuePoint>& points,
@@ -904,8 +912,7 @@ TEST_CASE("stream markers that do not fit in the marker memory are a warning") {
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
     // The cue chunk, without the empty LIST chunk of marker_chunks().
-    const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
-    bytes += cue.substr(0, cue.size() - 12);
+    bytes += cue_only({{.id = 1, .position = 10, .name = ""}});
     std::string labels = "adtl";
     for (int copy = 0; copy < 1000; ++copy) {
         std::string body;
@@ -1188,8 +1195,7 @@ TEST_CASE("a large LIST INFO chunk after the stream markers gives no warning") {
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
     // A cue chunk with no adtl list, so that the walk does not end early.
-    const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
-    bytes += cue.substr(0, cue.size() - 12);
+    bytes += cue_only({{.id = 1, .position = 10, .name = ""}});
     bytes += chunk("LIST", info);
     rakit::test::set_riff_size(bytes);
     MarkerHost streamed(bytes, "load = 'stream'");
@@ -1251,8 +1257,7 @@ TEST_CASE("a file that ends in the list type of a LIST chunk is a warning") {
     for (const std::size_t body : {0U, 2U}) {
         std::string bytes =
             rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-        const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
-        bytes += cue.substr(0, cue.size() - 12);
+        bytes += cue_only({{.id = 1, .position = 10, .name = ""}});
         bytes += "LIST";
         append_u32(bytes, 100);
         bytes += std::string("adtl").substr(0, body);

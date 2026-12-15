@@ -33,11 +33,8 @@ constexpr std::string_view list_type = "adtl";
 
 // Where a walk over chunks ended.
 struct WalkEnd {
-    // The walk stopped before the end of its bytes: at a chunk that goes past
-    // that end, or at a chunk header that the end cuts.
-    bool stopped = false;
-    // The id and the bytes of the body of that chunk (empty for a cut
-    // header).
+    // The id and the bytes of the body of the chunk that goes past the end
+    // of the bytes (empty for a cut header, and when no chunk goes past).
     std::string_view chunk_id;
     std::string_view body;
     // The offset where the next chunk starts: after that chunk and its
@@ -53,7 +50,6 @@ template <class Visit> WalkEnd for_each_chunk(std::string_view chunks, Visit vis
     while (offset < chunks.size()) {
         if (chunks.size() - offset < chunk_header_size) {
             return WalkEnd{
-                .stopped = true,
                 .chunk_id = {},
                 .body = {},
                 .next_chunk = offset,
@@ -64,7 +60,6 @@ template <class Visit> WalkEnd for_each_chunk(std::string_view chunks, Visit vis
         offset += chunk_header_size;
         if (size > chunks.size() - offset) {
             return WalkEnd{
-                .stopped = true,
                 .chunk_id = chunk_id,
                 .body = chunks.substr(offset),
                 .next_chunk = std::uint64_t{offset} + size + (size % 2),
@@ -74,7 +69,7 @@ template <class Visit> WalkEnd for_each_chunk(std::string_view chunks, Visit vis
         // Chunks have an even size: an odd chunk has one byte of padding.
         offset += size + (size % 2);
     }
-    return WalkEnd{.stopped = false, .chunk_id = {}, .body = {}, .next_chunk = offset};
+    return WalkEnd{.chunk_id = {}, .body = {}, .next_chunk = offset};
 }
 
 // What a "labl" or an "ltxt" sub-chunk gives to a cue point: a name, or
@@ -226,7 +221,6 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out,
     // chunk there that the walk did not read: a tag (for example with a
     // cover image) or padding at the end of a file does not.
     const bool marker_chunk =
-        end.stopped &&
         (end.chunk_id == "cue " || (end.chunk_id == "LIST" && (end.body.size() < list_type.size() ||
                                                                end.body.starts_with(list_type))));
     // A file has more chunks only when a whole chunk header fits after the
