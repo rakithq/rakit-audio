@@ -270,6 +270,11 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
                     .fade_in_frames = plan.fade_in_frames,
                     .loop = plan.loop,
                     .bus = plan.bus,
+                    // A stream reads its markers when it opens.
+                    .markers =
+                        source->kind == SourceKind::stream ? source->stream->markers : plan.markers,
+                    .instance = handle_of(index),
+                    .event = instance.start.rules.event,
                 },
             .fade_frames = 0,
             .graph = nullptr,
@@ -313,6 +318,12 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         };
     }
     return PendingStep::done;
+}
+
+bool InstancePool::ended_notified(std::uint64_t handle) const noexcept {
+    const std::expected<std::uint32_t, Error> index = issued_slot(handle);
+    return index &&
+           instances_[*index].generation != static_cast<std::uint32_t>(handle >> generation_shift);
 }
 
 std::expected<Instance*, Error> InstancePool::find(std::uint64_t handle) noexcept {

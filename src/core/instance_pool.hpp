@@ -3,6 +3,7 @@
 #include "core/command_queue.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/markers.hpp"
 #include "core/mixer.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
@@ -29,6 +30,8 @@ struct PlayRules {
 struct VoicePlan {
     // Null for an event with no sound.
     const SoundData* sound = nullptr;
+    // The marker points that the voice gives notifications for.
+    std::span<const MarkerPoint> markers;
     double pitch_semitones = 0.0;
     float gain = 1.0F;
     std::uint32_t fade_in_frames = 0;
@@ -161,6 +164,10 @@ class InstancePool {
     // The state of the instance of `handle`. Gives Error::invalid_argument
     // for a handle that was never given.
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
+
+    // True when `handle` names an instance whose "ended" notification was
+    // given: its slot was freed after that.
+    [[nodiscard]] bool ended_notified(std::uint64_t handle) const noexcept;
 
     // Moves the game time to `time` seconds. Ends the instances whose voices
     // finished, then, when `send` is true, sends the waiting starts and stops

@@ -152,13 +152,16 @@ TEST_CASE("wav rejects files that it cannot decode, with the cause") {
     CHECK(failure_of(no_format) == "the file has no format chunk");
 
     const std::string good = make_wav(WavSpec(), {0.5});
+    // Microsoft ADPCM.
     std::string adpcm = good;
-    set_u16(adpcm, format_code_offset, 0x11);
-    CHECK(failure_of(adpcm) == "the sample format is not 16-bit or 24-bit PCM or 32-bit float");
+    set_u16(adpcm, format_code_offset, 0x2);
+    CHECK(failure_of(adpcm) ==
+          "the sample format is not 16-bit or 24-bit PCM, 32-bit float or IMA ADPCM");
     std::string eight_bit = good;
     set_u16(eight_bit, bits_offset, 8);
     set_u16(eight_bit, block_align_offset, 1);
-    CHECK(failure_of(eight_bit) == "the sample format is not 16-bit or 24-bit PCM or 32-bit float");
+    CHECK(failure_of(eight_bit) ==
+          "the sample format is not 16-bit or 24-bit PCM, 32-bit float or IMA ADPCM");
     std::string surround = make_wav(WavSpec(), {0.5, 0.5, 0.5, 0.5, 0.5, 0.5});
     set_u16(surround, channels_offset, 6);
     set_u16(surround, block_align_offset, 12);

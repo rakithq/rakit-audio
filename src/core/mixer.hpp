@@ -3,6 +3,7 @@
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/markers.hpp"
 #include "core/voice_source.hpp"
 
 #include <atomic>
@@ -34,15 +35,36 @@ struct Voice {
     // frame for the resume, also while the bus ramps out.
     bool waits = false;
     bool loop = false;
-    std::uint32_t start_number = 0;
-    // The index of the bus of the voice in the bus graph.
-    std::uint32_t bus = 0;
     bool active = false;
     // A stream block was late in the last block of the mix.
     bool late = false;
-    // Last, so that the fields that the mix uses for each frame are near the
+    std::uint32_t start_number = 0;
+    // The index of the bus of the voice in the bus graph.
+    std::uint32_t bus = 0;
+    // Next, so that the fields that the mix uses for each frame are near the
     // start of the slot.
     VoiceSource source;
+    // The marker points of the sound, the index of the next one and its
+    // frame (no_marker when there is none).
+    std::span<const MarkerPoint> markers;
+    std::uint32_t next_marker = 0;
+    std::uint64_t next_marker_frame = no_marker;
+    // The frames of one pass of the sound: the end, where a loop goes back.
+    // no_marker for a voice with no markers.
+    std::uint64_t sound_frames = 0;
+    // The passes of a loop that ended since the markers were last sent.
+    std::uint32_t marker_passes = 0;
+    // The voice mixed a block: before that, it reached no marker, also not
+    // the ones at frame 0.
+    bool played = false;
+    // The frame at the play position of a voice that decodes while it plays,
+    // in its pass.
+    std::uint64_t frame = 0;
+    // The instance and the event of the marker notifications.
+    std::uint64_t instance = 0;
+    std::uint32_t event = 0;
+
+    static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
 };
 
 // One voice and its "finished" value, which the audio thread sets to the
@@ -65,9 +87,10 @@ static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps, 1 or more.
-    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t channel_count,
-          std::uint32_t ramp_frames) noexcept
-        : voices_(voices), commands_(&commands), channel_count_(channel_count),
+    // `markers` is null when the voices give no marker notifications.
+    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
+          std::uint32_t channel_count, std::uint32_t ramp_frames) noexcept
+        : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -89,22 +112,39 @@ class Mixer {
         return underruns_.load(std::memory_order_relaxed);
     }
 
+    // The markers that the full marker queue dropped, since the context was
+    // made. Any thread can read it. There is no debug interface yet, so only
+    // tests read it.
+    [[nodiscard]] std::uint32_t dropped_markers() const noexcept {
+        return dropped_markers_.load(std::memory_order_relaxed);
+    }
+
   private:
     void apply(const Command& command) noexcept;
+    // Sends each marker point of `voice` up to `frame` to the marker queue.
+    void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
+    // Sends the marker points that `voice` reached: the rest of each pass
+    // that ended, then the points up to the play position.
+    void send_markers(Voice& voice) noexcept;
     void mix(VoiceSlot& slot, const VoiceTarget& target) noexcept;
     template <std::uint32_t Channels, bool PauseRamp>
-    void mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept;
+    void mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept;
     // Mixes a voice that decodes while it plays, from its voice source.
     template <bool PauseRamp> void mix_source(VoiceSlot& slot, VoiceTarget target) noexcept;
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.
     void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
-    static void finish(VoiceSlot& slot) noexcept;
+    // Ends a voice that decodes while it plays, at the end of its source.
+    void end_source(VoiceSlot& slot) noexcept;
+    // Ends the voice, after its markers.
+    void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
+    MarkerQueue* markers_;
     std::uint32_t channel_count_;
     std::atomic<std::uint32_t> underruns_{0};
+    std::atomic<std::uint32_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.
     BusState default_master_;
     BusGraph default_graph_;

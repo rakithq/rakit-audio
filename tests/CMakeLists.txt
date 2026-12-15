@@ -90,10 +90,12 @@ target_compile_definitions(rakit_audio_support_tests PRIVATE
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_audio_capi_tests
     SOURCES
+        capi/adpcm_tests.cpp
         capi/context_tests.cpp
         capi/event_tests.cpp
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp
+        capi/marker_tests.cpp
         capi/mix_source_tests.cpp
         capi/mix_tests.cpp
         capi/render_tests.cpp
@@ -152,7 +154,9 @@ endif()
 # resampler.
 rakit_add_test(rakit_audio_module_tests
     SOURCES
+        codec/adpcm_tests.cpp
         codec/vorbis_tests.cpp
+        codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
         core/effects_tests.cpp
         core/resampler_tests.cpp

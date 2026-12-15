@@ -1,11 +1,13 @@
 #pragma once
 
 #include "codec/wav.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/markers.hpp"
 #include "core/name_index.hpp"
 #include "core/stream_calls.hpp"
 #include "core/voice_source.hpp"
@@ -43,12 +45,19 @@ enum class SoundProblem : std::uint8_t {
 // names it gets the warning but the host gives it once. A later load asks
 // the host again.
 struct Sound {
-    // The samples of the decoded mode, and of a WAV file in the compressed
-    // mode.
+    // The samples of the decoded mode, and of a PCM or float WAV file in the
+    // compressed mode.
     codec::DecodedSound decoded;
-    // The bytes of a Vorbis file in the compressed mode, from the host file
-    // interface. The host gets them back when the context is destroyed.
+    // The bytes of a Vorbis file or an IMA ADPCM WAV file in the compressed
+    // mode, from the host file interface. The host gets them back when the
+    // context is destroyed.
     std::string_view file;
+    // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
+    ImaSound ima;
+    // The markers of a WAV file in the decoded or the compressed mode, and
+    // their points.
+    codec::WavMarkers markers;
+    MarkerPoints marker_points;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.
@@ -156,6 +165,18 @@ class EventStore {
                                                         Sound& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    // Keeps the IMA ADPCM WAV file `bytes` for the compressed mode in
+    // `sound`. False when the file is not an IMA ADPCM file that can play:
+    // the decoded mode then reads it.
+    [[nodiscard]] static bool read_ima(std::string_view bytes, Sound& sound) noexcept;
+    // Gives a warning for each kind of problem that the markers of `sound`
+    // had, at the variant that names the sound.
+    static void report_marker_problems(const Sound& sound, const data::VariantDefinition& variant,
+                                       const DiagnosticSink& sink) noexcept;
+    // Reads the markers of the WAV file `bytes` of `frame_count` frames
+    // into `sound`. Only Error::out_of_memory fails.
+    [[nodiscard]] std::expected<void, Error>
+    read_markers(std::string_view bytes, std::uint64_t frame_count, Sound& sound) const noexcept;
     // Gives the memory and the host file of a sound back, and leaves a
     // failed sound with its key.
     void clear_sound(Sound& sound) const noexcept;

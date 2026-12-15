@@ -1,6 +1,7 @@
 #include "core/context.hpp"
 
 #include "codec/vorbis.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/decibels.hpp"
@@ -10,6 +11,7 @@
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
 #include "core/play_values.hpp"
@@ -74,6 +76,16 @@ class PoolMaker {
             return std::unexpected(commands.error());
         }
         pools_.commands = std::span(*commands, command_count);
+        if (settings.notifications.notify != nullptr) {
+            // The queue needs a power of two (MarkerQueue).
+            const std::uint32_t marker_count = std::bit_ceil(settings.max_markers);
+            const std::expected<MarkerReached*, Error> markers =
+                allocator_.allocate_array<MarkerReached>(marker_count, RKAU_MEMORY_TAG_POOL);
+            if (!markers) {
+                return std::unexpected(markers.error());
+            }
+            pools_.markers = std::span(*markers, marker_count);
+        }
         return make_sources(settings);
     }
 
@@ -136,12 +148,33 @@ class PoolMaker {
             return std::unexpected(rings.error());
         }
         pools_.rings = std::span(*rings, ring_size * settings.max_streams);
+        // The marker memory of the streams, only for a context that gives
+        // marker notifications.
+        const std::size_t marker_size =
+            settings.notifications.notify != nullptr
+                ? stream_marker_memory_size(settings.stream_block_size, settings.max_stream_markers)
+                : 0;
+        if (marker_size > 0) {
+            if (marker_size > std::numeric_limits<std::size_t>::max() / settings.max_streams) {
+                return std::unexpected(Error::out_of_memory);
+            }
+            const std::expected<std::byte*, Error> markers = allocator_.allocate_array<std::byte>(
+                marker_size * settings.max_streams, RKAU_MEMORY_TAG_STREAM);
+            if (!markers) {
+                return std::unexpected(markers.error());
+            }
+            pools_.stream_markers = std::span(*markers, marker_size * settings.max_streams);
+        }
         for (std::size_t index = 0; index < pools_.streams.size(); ++index) {
             StreamSlot& slot = pools_.streams[index];
             slot.ring = pools_.rings.subspan(index * ring_size, ring_size);
             slot.blocks = pools_.blocks.subspan(index * settings.stream_ring_blocks,
                                                 settings.stream_ring_blocks);
             slot.block_size = settings.stream_block_size;
+            if (marker_size > 0) {
+                slot.marker_memory =
+                    pools_.stream_markers.subspan(index * marker_size, marker_size);
+            }
         }
         return {};
     }
@@ -167,6 +200,10 @@ class PoolMaker {
         }
         if (pools.commands.data() != nullptr) {
             allocator.deallocate_array(pools.commands.data(), pools.commands.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.markers.data() != nullptr) {
+            allocator.deallocate_array(pools.markers.data(), pools.markers.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
         release_sources(allocator, pools);
@@ -196,6 +233,10 @@ class PoolMaker {
         }
         if (pools.blocks.data() != nullptr) {
             allocator.deallocate_array(pools.blocks.data(), pools.blocks.size(),
+                                       RKAU_MEMORY_TAG_STREAM);
+        }
+        if (pools.stream_markers.data() != nullptr) {
+            allocator.deallocate_array(pools.stream_markers.data(), pools.stream_markers.size(),
                                        RKAU_MEMORY_TAG_STREAM);
         }
         if (pools.rings.data() != nullptr) {
@@ -243,8 +284,9 @@ void Context::destroy(Context* context) noexcept {
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mix_(allocator, settings.sample_rate, settings.channel_count),
-      mixer_(pools.voices, commands_, settings.channel_count, mix_.ramp_frames()),
+      markers_(pools.markers), mix_(allocator, settings.sample_rate, settings.channel_count),
+      mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
+             settings.channel_count, mix_.ramp_frames()),
       streams_(settings.streams), sources_(
                                       SourceMemory{
                                           .decoders = std::as_writable_bytes(pools.decoders),
@@ -254,7 +296,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                                           .streams = pools.streams,
                                           .readers = pools.readers,
                                       },
-                                      streams_, pools.voices),
+                                      streams_, pools.voices, settings.max_stream_markers),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
                  mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
@@ -371,7 +413,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     bool needs_decoder = false;
     bool needs_stream = false;
     for (const Sound* variant : variants) {
-        needs_decoder = needs_decoder || variant->data.kind != SourceKind::decoded;
+        needs_decoder = needs_decoder || rakit::audio::needs_decoder(variant->data.kind);
         needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
     }
     if (!sources_.can_reserve(needs_decoder, needs_stream)) {
@@ -394,6 +436,8 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         source = *reserved;
         start.voice = VoicePlan{
             .sound = &sound,
+            // With no marker queue, the voice reaches no markers.
+            .markers = pools_.markers.empty() ? std::span<const MarkerPoint>() : sound.markers,
             .pitch_semitones = values.pitch_semitones,
             .gain = gain_of_db(values.volume_db),
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
@@ -415,6 +459,13 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
     instances_.update(game_time_, buses_sent);
+    // The streams that opened read their markers: their warnings come now,
+    // when no change of the instances is in progress.
+    sources_.report_marker_problems(&Context::report_stream, this);
+    // The update read the "finished" values of the voices, which the audio
+    // thread writes after the markers of the voice: each marker of an
+    // instance comes before its "ended" notification.
+    notify_markers();
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
         if (callback.notify == nullptr) {
@@ -425,11 +476,43 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
             .type = RKAU_NOTIFICATION_ENDED,
             .instance = instance,
             .event = event,
+            .marker_id = 0,
+            .marker_position = 0,
+            .marker_length = 0,
+            .marker_name = "",
+            .marker_name_length = 0,
         };
         callback.notify(callback.user_data, &notification);
     });
     updating_ = false;
     return {};
+}
+
+void Context::notify_markers() noexcept {
+    const rkau_notification_callback& callback = settings_.notifications;
+    MarkerReached reached;
+    while (callback.notify != nullptr && markers_.pop(reached)) {
+        // A voice can play for a short time after its instance ended, for
+        // example after a steal while the command queue was full: its
+        // markers come after the "ended" notification and are not given.
+        if (instances_.ended_notified(reached.instance)) {
+            continue;
+        }
+        const codec::WavMarker& marker = *reached.marker;
+        const rkau_notification notification{
+            .struct_size = sizeof(rkau_notification),
+            .type = static_cast<rkau_notification_type>(reached.end ? RKAU_NOTIFICATION_MARKER_END
+                                                                    : RKAU_NOTIFICATION_MARKER),
+            .instance = reached.instance,
+            .event = reached.event,
+            .marker_id = marker.id,
+            .marker_position = reached.end ? marker.position + marker.length : marker.position,
+            .marker_length = marker.length,
+            .marker_name = marker.name.data(),
+            .marker_name_length = marker.name.size(),
+        };
+        callback.notify(callback.user_data, &notification);
+    }
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
@@ -466,6 +549,14 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
         out_frames += block.size();
         frame_count -= frames;
     }
+}
+
+void Context::report_stream(void* user_data, std::string_view path,
+                            std::string_view message) noexcept {
+    auto* self = static_cast<Context*>(user_data);
+    self->diagnostics_file_ = path;
+    report(self, Diagnostic{.severity = Severity::warning, .position = {}, .message = message});
+    self->diagnostics_file_ = {};
 }
 
 void Context::report(void* user_data, const Diagnostic& diagnostic) noexcept {

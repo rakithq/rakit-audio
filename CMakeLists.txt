@@ -32,9 +32,11 @@ endif()
 # The core: all behavior, in C++, with the data module and the decoders.
 # Internal; tests at module seams use it.
 add_library(rakit_audio_core OBJECT
+    src/codec/ima_adpcm.cpp
     src/codec/vorbis.cpp
     src/codec/vorbis_stb.c
     src/codec/wav.cpp
+    src/codec/wav_markers.cpp
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp

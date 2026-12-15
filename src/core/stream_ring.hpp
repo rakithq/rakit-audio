@@ -6,6 +6,7 @@
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
+#include "core/markers.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -83,14 +84,35 @@ struct StreamSlot {
     // does not change them while the voice plays.
     StreamFormat format = StreamFormat::wav;
     codec::WavFormat wav;
-    // The file offset after the last whole frame of WAV samples.
+    // The file offset after the last whole frame of WAV samples, or after the
+    // samples of IMA ADPCM.
     std::uint64_t data_end = 0;
+    // The frames of WAV samples in one pass.
+    std::uint64_t frame_count = 0;
     codec::VorbisDecoder decoder;
     // Where the voice starts to read: the block and the offset in it.
     std::uint32_t start_block = 0;
     std::uint32_t start_offset = 0;
     std::uint32_t channel_count = 0;
     std::uint32_t sample_rate = 0;
+
+    // The read of the chunks after the samples of a WAV stream, for its
+    // markers, with the state of a block. Only the game thread uses the
+    // markers; the start command gives them to the voice.
+    StreamBlock tail;
+    // block_size bytes for that read, then the memory of the markers. Empty
+    // when the context gives no marker notifications.
+    std::span<std::byte> marker_memory;
+    std::span<const MarkerPoint> markers;
 };
+
+// The marker memory of one stream (rkau_context_desc.max_stream_markers):
+// one block for the read of the chunks after the samples, one block for the
+// names and the work memory, and 256 bytes for each marker.
+[[nodiscard]] constexpr std::size_t stream_marker_memory_size(std::uint32_t block_size,
+                                                              std::uint32_t max_markers) noexcept {
+    constexpr std::size_t bytes_per_marker = 256;
+    return (std::size_t{block_size} * 2) + (bytes_per_marker * max_markers);
+}
 
 } // namespace rakit::audio

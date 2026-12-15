@@ -2,11 +2,13 @@
 
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/host_file.hpp"
+#include "core/markers.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -56,7 +58,10 @@ data::LoadMode mode_of_key(std::string_view key) noexcept {
 // the sound got its final address or its samples.
 void link_data(Sound& sound) noexcept {
     SoundData data;
-    if (!sound.file.empty()) {
+    if (sound.ima.frame_count > 0) {
+        data.kind = SourceKind::ima;
+        data.ima = sound.ima;
+    } else if (!sound.file.empty()) {
         data.kind = SourceKind::vorbis;
         data.file = sound.file;
     } else if (mode_of_key(sound.key.view()) == data::LoadMode::stream) {
@@ -66,6 +71,7 @@ void link_data(Sound& sound) noexcept {
         data.kind = SourceKind::decoded;
         data.decoded = &sound.decoded;
     }
+    data.markers = sound.marker_points.points();
     sound.data = data;
 }
 
@@ -328,6 +334,7 @@ EventStore::find_or_load_sound(std::string_view event_file, data::LoadMode mode,
     }
     release_joined();
     if (sound->problem == SoundProblem::none) {
+        report_marker_problems(*sound, variant, sink);
         return sound;
     }
     MessageBuilder message;
@@ -375,17 +382,85 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         }
         return read;
     }
+    if (mode == data::LoadMode::compressed && read_ima(file.bytes(), sound)) {
+        const std::expected<void, Error> markers =
+            read_markers(file.bytes(), sound.ima.frame_count, sound);
+        if (!markers) {
+            // The host file goes back with `file`, not with the sound.
+            sound.file = {};
+            clear_sound(sound);
+            return markers;
+        }
+        // The compressed mode keeps the bytes of the host.
+        file.keep();
+        return {};
+    }
     std::expected<codec::DecodedSound, codec::WavFailure> decoded =
         codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
     if (decoded) {
         sound.decoded = std::move(*decoded);
-    } else if (decoded.error().error == Error::invalid_file) {
+        const std::expected<void, Error> markers =
+            read_markers(file.bytes(), sound.decoded.frame_count(), sound);
+        if (!markers) {
+            clear_sound(sound);
+        }
+        return markers;
+    }
+    if (decoded.error().error == Error::invalid_file) {
         sound.problem = SoundProblem::undecodable;
         sound.reason = decoded.error().message;
     } else {
         return std::unexpected(decoded.error().error);
     }
     return {};
+}
+
+void EventStore::report_marker_problems(const Sound& sound, const data::VariantDefinition& variant,
+                                        const DiagnosticSink& sink) noexcept {
+    codec::for_each_marker_problem(sound.markers.problems(), [&](std::string_view text) noexcept {
+        MessageBuilder message;
+        message.append("the sound file '").append(sound.path()).append("' has ").append(text);
+        sink.report(Severity::warning, variant.position, message.view());
+    });
+}
+
+std::expected<void, Error> EventStore::read_markers(std::string_view bytes,
+                                                    std::uint64_t frame_count,
+                                                    Sound& sound) const noexcept {
+    std::expected<codec::WavMarkers, Error> markers =
+        codec::read_wav_markers(bytes, frame_count, allocator_, RKAU_MEMORY_TAG_SOUND);
+    if (!markers) {
+        return std::unexpected(markers.error());
+    }
+    sound.markers = std::move(*markers);
+    std::expected<MarkerPoints, Error> points = MarkerPoints::make(sound.markers, allocator_);
+    if (!points) {
+        return std::unexpected(points.error());
+    }
+    sound.marker_points = std::move(*points);
+    return {};
+}
+
+bool EventStore::read_ima(std::string_view bytes, Sound& sound) noexcept {
+    const std::expected<codec::WavLayout, codec::WavFailure> layout =
+        codec::read_wav_layout(bytes, bytes.size());
+    if (!layout || layout->format.code != codec::wav_format_ima_adpcm) {
+        return false;
+    }
+    const std::expected<std::uint64_t, codec::WavFailure> frames =
+        codec::check_wav_samples(bytes, *layout);
+    if (!frames || *frames == 0) {
+        // The decode of the decoded mode gives the warning, or the sound
+        // with no frames.
+        return false;
+    }
+    sound.file = bytes;
+    sound.ima = ImaSound{
+        .format = layout->format,
+        .samples = bytes.substr(layout->data_offset, layout->data_size),
+        .frame_count = *frames,
+    };
+    return true;
 }
 
 std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data::LoadMode mode,

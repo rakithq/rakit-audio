@@ -39,6 +39,15 @@ inline void append_u32(std::string& bytes, std::uint32_t value) {
     append_u16(bytes, value >> 16U);
 }
 
+// Sets the RIFF size of a WAV file to its byte count, after a test added or
+// removed chunks.
+inline void set_riff_size(std::string& bytes) {
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+}
+
 // The integer that a PCM file stores for `value` in [-1, 1].
 inline std::int32_t quantize(double value, std::uint32_t bits) {
     const double scale = bits == 16 ? 32768.0 : 8388608.0;

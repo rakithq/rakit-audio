@@ -148,7 +148,8 @@ enum {
     RKAU_MEMORY_TAG_TEMPORARY = 4,
     /**
      * @brief The blocks of the streams, which the host fills with stream
-     * reads. Their size comes from rkau_context_desc.
+     * reads, and the marker memory of the streams. Their size comes from
+     * rkau_context_desc.
      */
     RKAU_MEMORY_TAG_STREAM = 5,
     /**
@@ -342,10 +343,13 @@ typedef struct rkau_diagnostic {
 /**
  * @brief The host callback for warnings and errors in files. The library
  * calls it only on the game thread, during rkau_event_file_load and
- * rkau_mix_load.
+ * rkau_mix_load, and during rkau_context_update for the markers of a stream
+ * that opens (rkau_context_desc.max_stream_markers); such a warning has line
+ * and column 0.
  *
  * The callback can call the game thread functions of the context, except
- * rkau_event_file_load, rkau_mix_load and rkau_context_destroy: these give
+ * rkau_event_file_load, rkau_mix_load and rkau_context_destroy (and
+ * rkau_context_update during an update): these give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
@@ -380,12 +384,27 @@ enum {
      * @brief An event instance ended: its sound finished, or it stopped, or
      * it never started. Each instance gives this notification once.
      */
-    RKAU_NOTIFICATION_ENDED = 0
+    RKAU_NOTIFICATION_ENDED = 0,
+    /**
+     * @brief The play position of an instance reached a marker of its sound
+     * file (a cue point of a WAV file), or the start of a region. The marker
+     * fields tell which one. The position counts frames of the file, so a
+     * pitch change does not move it, and each pass of a loop gives the
+     * markers again. A marker at the frame count of the file fires at the
+     * end of the sound.
+     */
+    RKAU_NOTIFICATION_MARKER = 1,
+    /**
+     * @brief The play position of an instance reached the end of a region
+     * of its sound file. The marker fields tell which region, with
+     * marker_position at the end of the region.
+     */
+    RKAU_NOTIFICATION_MARKER_END = 2
 };
 
 /**
  * @brief A message from the library to the game, for example "this instance
- * ended".
+ * ended" or "this instance reached a marker".
  *
  * The library makes this struct and sets struct_size. A host reads only the
  * fields that struct_size covers. The struct is valid only during the call to
@@ -396,10 +415,30 @@ typedef struct rkau_notification {
     uint32_t struct_size;
     /** @brief What the notification tells, for example RKAU_NOTIFICATION_ENDED. */
     rkau_notification_type type;
-    /** @brief The handle of the instance. It is stale at the time of the call. */
+    /**
+     * @brief The handle of the instance. For RKAU_NOTIFICATION_ENDED it is
+     * stale at the time of the call; for a marker it can be stale too, when
+     * the instance ended after the marker.
+     */
     rkau_instance instance;
     /** @brief The event of the instance. */
     rkau_event_id event;
+    /** @brief For a marker: the cue point id from the file. Else 0. */
+    uint32_t marker_id;
+    /**
+     * @brief For a marker: its first frame in the sound file, at the sample
+     * rate of the file. Else 0.
+     */
+    uint32_t marker_position;
+    /** @brief For a marker: the frames of its region, or 0 for a point. Else 0. */
+    uint32_t marker_length;
+    /**
+     * @brief For a marker: its name in UTF-8, with a null character after
+     * it. Empty when the file gives no name. Else empty. Not null.
+     */
+    const char* marker_name;
+    /** @brief The bytes of marker_name, without the null character. */
+    size_t marker_name_length;
 } rkau_notification;
 
 /**
@@ -466,6 +505,10 @@ typedef struct rkau_context rkau_context;
 #define RKAU_MAX_STREAM_BLOCKS_AHEAD 64u
 /** @brief The number of decoders when rkau_context_desc.max_decoders is 0. */
 #define RKAU_DEFAULT_MAX_DECODERS 32u
+/** @brief The queue room when rkau_context_desc.max_markers is 0. */
+#define RKAU_DEFAULT_MAX_MARKERS 256u
+/** @brief The markers of a stream when rkau_context_desc.max_stream_markers is 0. */
+#define RKAU_DEFAULT_MAX_STREAM_MARKERS 64u
 /** @brief The memory when rkau_context_desc.decoder_memory_size is 0. */
 #define RKAU_DEFAULT_DECODER_MEMORY_SIZE 262144u
 /** @brief The smallest rkau_context_desc.decoder_memory_size. */
@@ -549,13 +592,16 @@ typedef struct rkau_context_desc {
      * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_STREAMS. Each stream has
      * stream_blocks_ahead + 2 blocks of stream_block_size bytes, with the tag
      * RKAU_MEMORY_TAG_STREAM: the blocks ahead, the block that plays, and one
-     * block to join packets across the end of the ring.
+     * block to join packets across the end of the ring; and, with a
+     * notification callback, the marker memory of max_stream_markers.
      */
     uint32_t max_streams;
     /**
      * @brief The bytes of one stream read, from RKAU_MIN_STREAM_BLOCK_SIZE to
      * RKAU_MAX_STREAM_BLOCK_SIZE. 0 gives RKAU_DEFAULT_STREAM_BLOCK_SIZE. A
-     * packet of an Ogg Vorbis stream must be smaller than one block.
+     * packet of an Ogg Vorbis stream must be smaller than one block, and a
+     * block of an IMA ADPCM stream (its block align) must be no larger than
+     * one block: a stream with a larger block align plays no sound.
      */
     uint32_t stream_block_size;
     /**
@@ -589,6 +635,30 @@ typedef struct rkau_context_desc {
      * the load cannot read.
      */
     uint32_t decoder_memory_size;
+    /**
+     * @brief The room of the queue of marker notifications from the audio
+     * thread to the game thread, from 1 to RKAU_MAX_POOL_SIZE. 0 gives
+     * RKAU_DEFAULT_MAX_MARKERS. The library rounds it up to a power of two.
+     * The queue must hold the markers that the voices reach between two
+     * calls of rkau_context_update: when it is full, the audio thread drops
+     * the new marker. With no notification callback, the context makes no
+     * queue and gives no marker notifications.
+     */
+    uint32_t max_markers;
+    /**
+     * @brief The most markers that one stream can have, from 1 to
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_STREAM_MARKERS. A stream
+     * of a WAV file reads its markers when it opens: one more read of the
+     * chunks after its samples, which must fit in stream_block_size bytes.
+     * The stream starts when that read is done. A stream with more markers
+     * uses the first ones and gives a warning. The warnings about the markers
+     * of a stream come at each open of the stream, during
+     * rkau_context_update. Each stream has
+     * 2 * stream_block_size + 256 * max_stream_markers bytes for its markers,
+     * with the tag RKAU_MEMORY_TAG_STREAM. With no notification callback,
+     * the context makes no such memory and reads no markers of streams.
+     */
+    uint32_t max_stream_markers;
 } rkau_context_desc;
 
 /**
@@ -644,9 +714,14 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * frame of the game, on the game thread.
  *
  * It sends the plays and stops since the last update to the audio thread,
- * ends the event instances whose sound stopped, and gives an
+ * ends the event instances whose sound stopped, and gives the
+ * notifications. First it gives an RKAU_NOTIFICATION_MARKER or
+ * RKAU_NOTIFICATION_MARKER_END notification for each marker that the voices
+ * reached since the last update, in the order that the audio thread reached
+ * them (see rkau_context_desc.max_markers). Then it gives an
  * RKAU_NOTIFICATION_ENDED notification for each instance that ended since
- * the last update. These notifications come from the states of the
+ * the last update; so all markers of an instance come before its "ended"
+ * notification. The "ended" notifications come from the states of the
  * instances, not from a queue, so none is ever lost. It opens the decoders
  * and the streams of new plays, starts the reads of the streams, and
  * closes the streams that ended. It allocates no memory.
@@ -698,23 +773,33 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * - `load`: the load mode of all sounds of the event: "compressed" (the
  *   default: the file stays in memory and decodes while it plays),
  *   "decoded" (the file decodes at load) or "stream" (the file comes in
- *   blocks through the stream interface while it plays). A WAV file with
- *   the mode "compressed" decodes at load. One file with two load modes
- *   loads twice.
+ *   blocks through the stream interface while it plays). A PCM or float
+ *   WAV file with the mode "compressed" decodes at load; an IMA ADPCM WAV
+ *   file stays in memory and decodes while it plays, with no decoder of
+ *   max_decoders. One file with two load modes loads twice.
  * - `bus`: the name of a bus of the mix file (rkau_mix_load). The default
  *   is "master". An event whose bus is not in the mix plays on the master
  *   bus, with a warning: at rkau_mix_load for an event that loaded before
  *   the mix, and at this load after it. Before a mix loads, the event plays
  *   on the master bus with no warning.
  *
- * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
- * samples, or an Ogg Vorbis file, with 1 or 2 channels and 1000 to 384000
- * frames per second. The comment header of a Vorbis file must fit in one
- * Ogg page (about 64 KB, so no large cover image). The diagnostics
- * callback gets each warning and error. A missing or broken sound file, or
- * a Vorbis file that needs more than decoder_memory_size, is a warning: the
- * event loads without that variant. For a stream, the load only checks that
- * the host can open the file: a broken stream plays no sound. The mode
+ * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
+ * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
+ * 1000 to 384000 frames per second. The comment header of a Vorbis file
+ * must fit in one Ogg page (about 64 KB, so no large cover image). The
+ * markers of a WAV file are the cue points of its "cue " chunk, with the
+ * names ("labl") and region lengths ("ltxt") of its LIST "adtl" chunk
+ * (RKAU_NOTIFICATION_MARKER). The diagnostics callback gets each warning
+ * and error. A missing or broken sound file (also an IMA ADPCM block with a
+ * step index above 88), or a Vorbis file that needs more than
+ * decoder_memory_size, is a warning: the event loads without that variant.
+ * Markers after the last frame, regions past it, marker names that are not
+ * UTF-8 and a "cue " chunk or LIST "adtl" chunk that the end of the file
+ * cuts are warnings too: the marker is not used, the region ends at the
+ * last frame, the name is empty, the markers, names and regions of the cut
+ * chunk are not used. For a stream, the load only checks
+ * that the host can open the file: a broken stream plays no sound, and a
+ * stream plays a step index above 88 as 88. The mode
  * "stream" with no stream interface is a warning, and the file loads with
  * the mode "compressed". An event with no usable variant loads and plays no
  * sound. A known key with a wrong type or value is an error. On failure,
@@ -748,7 +833,9 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
 /**
  * @brief Plays a new instance of a sound event. The sound starts at the
  * next rkau_context_update. A stream starts at the first update after its
- * first blocks are read.
+ * first blocks are read, and for a WAV stream of a context with a
+ * notification callback, also the chunks after its samples (its markers,
+ * see rkau_context_desc.max_stream_markers).
  *
  * The play picks a variant and draws the random volume and pitch, in this
  * order, from the random values of the context (rkau_context_desc,

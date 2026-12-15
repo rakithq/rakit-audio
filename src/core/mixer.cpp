@@ -3,6 +3,7 @@
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/markers.hpp"
 #include "core/resampler.hpp"
 #include "core/voice_source.hpp"
 
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace rakit::audio {
 
@@ -71,11 +73,22 @@ void Mixer::apply(const Command& command) noexcept {
             .stopping = false,
             .waits = graph_->is_paused(start.bus),
             .loop = start.loop,
-            .start_number = command.start_number,
-            .bus = start.bus,
             .active = true,
             .late = false,
+            .start_number = command.start_number,
+            .bus = start.bus,
             .source = VoiceSource(),
+            .markers = start.markers,
+            .next_marker = 0,
+            .next_marker_frame =
+                start.markers.empty() ? Voice::no_marker : start.markers.front().frame,
+            // No marker passes for a voice with no markers.
+            .sound_frames = start.markers.empty() ? Voice::no_marker : frame_count_of(source),
+            .marker_passes = 0,
+            .played = false,
+            .frame = 0,
+            .instance = start.instance,
+            .event = start.event,
         };
         voice.source.start(source, start.loop);
         // The voice no longer uses the source of an earlier start.
@@ -103,15 +116,14 @@ void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     // the compiler knows the layout of the frames, and the loop of a bus
     // that plays does no ramp work.
     const bool ramp = target.pause_step != 0.0F;
+    slot.voice.played = true;
     if (slot.voice.sound == nullptr) {
         if (ramp) {
             mix_source<true>(slot, target);
         } else {
             mix_source<false>(slot, target);
         }
-        return;
-    }
-    if (slot.voice.sound->channel_count() == 2) {
+    } else if (slot.voice.sound->channel_count() == 2) {
         if (ramp) {
             mix_channels<2, true>(slot, target);
         } else {
@@ -122,10 +134,15 @@ void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     } else {
         mix_channels<1, false>(slot, target);
     }
+    // The markers that the block reached, once for each block, so that the
+    // loops of the mix keep only counts. A voice that finished sent them.
+    if (slot.voice.active && !slot.voice.markers.empty()) {
+        send_markers(slot.voice);
+    }
 }
 
 template <std::uint32_t Channels, bool PauseRamp>
-void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
+void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept {
     Voice& voice = slot.voice;
     const codec::DecodedSound& sound = *voice.sound;
     const SoundFrames frames{
@@ -166,7 +183,8 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
         std::size_t index = voice.position >> position_fraction_bits;
         if (voice.loop && index >= frames.frame_count) {
             // Back by whole lengths of the sound, also when one step is
-            // longer than the sound.
+            // longer than the sound. Each one is a pass of the markers.
+            voice.marker_passes += static_cast<std::uint32_t>(index / frames.frame_count);
             index %= frames.frame_count;
             voice.position = (std::uint64_t{index} << position_fraction_bits) |
                              (voice.position & position_fraction_mask);
@@ -238,8 +256,13 @@ template <bool PauseRamp> void Mixer::mix_source(VoiceSlot& slot, VoiceTarget ta
             // update sees the end.
             const SourceState moved = source.advance(whole_frames);
             if (moved == SourceState::ended) {
-                finish(slot);
+                end_source(slot);
                 return;
+            }
+            voice.frame += whole_frames;
+            if (voice.loop && voice.frame >= voice.sound_frames) {
+                voice.marker_passes += static_cast<std::uint32_t>(voice.frame / voice.sound_frames);
+                voice.frame %= voice.sound_frames;
             }
             if (moved == SourceState::late) {
                 underrun(slot, frame_count - frame - 1);
@@ -268,7 +291,53 @@ void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
     }
 }
 
+void Mixer::reach_markers(Voice& voice, std::uint64_t frame) noexcept {
+    const std::span<const MarkerPoint> points = voice.markers;
+    while (voice.next_marker < points.size() && points[voice.next_marker].frame <= frame) {
+        const MarkerPoint& point = points[voice.next_marker];
+        if (!markers_->push(MarkerReached{
+                .instance = voice.instance,
+                .marker = point.marker,
+                .event = voice.event,
+                .end = point.end,
+            })) {
+            dropped_markers_.fetch_add(1, std::memory_order_relaxed);
+        }
+        ++voice.next_marker;
+    }
+    voice.next_marker_frame =
+        voice.next_marker < points.size() ? points[voice.next_marker].frame : Voice::no_marker;
+}
+
+void Mixer::end_source(VoiceSlot& slot) noexcept {
+    // At the end of the sound, the markers up to the end fire; after a
+    // failed read, only the ones that played.
+    if (!slot.voice.source.failed()) {
+        slot.voice.frame = slot.voice.sound_frames;
+    }
+    finish(slot);
+}
+
+void Mixer::send_markers(Voice& voice) noexcept {
+    for (; voice.marker_passes > 0; --voice.marker_passes) {
+        // The rest of a pass, then the next pass from its first point.
+        reach_markers(voice, voice.sound_frames);
+        voice.next_marker = 0;
+        voice.next_marker_frame = voice.markers.front().frame;
+    }
+    const std::uint64_t frame =
+        voice.sound != nullptr ? voice.position >> position_fraction_bits : voice.frame;
+    if (frame >= voice.next_marker_frame) {
+        reach_markers(voice, frame);
+    }
+}
+
 void Mixer::finish(VoiceSlot& slot) noexcept {
+    // The markers come before the "finished" value, so that the game thread
+    // gives them before the "ended" notification.
+    if (slot.voice.played && !slot.voice.markers.empty()) {
+        send_markers(slot.voice);
+    }
     slot.voice.active = false;
     slot.finished.store(slot.voice.start_number, std::memory_order_release);
 }
