@@ -995,20 +995,18 @@ TEST_CASE("param smoothing covers the full range of any size in its time") {
                         "params.rpm = { range = [1000, 5000], smoothing = 2 }\n"
                         "curves = [{ param = 'rpm', target = 'volume_db', "
                         "points = [[1000, -8], [5000, 0]] }]\n") == RKAU_OK);
-    rkau_instance instance = 0;
-    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "engine"), &instance) ==
-            RKAU_OK);
+    const rkau_instance instance = play(context.get(), find_event(context.get(), "engine"));
+    const rkau_param_id rpm = find_param(context.get(), "rpm");
     REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
-    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "rpm"),
-                                    5000.0F) == RKAU_OK);
+    REQUIRE(rkau_instance_set_param(context.get(), instance, rpm, 5000.0F) == RKAU_OK);
     // 4000 rpm in 2 seconds: 0.5 seconds move 1000 rpm, 2 dB.
     REQUIRE(rkau_context_update(context.get(), 0.5F) == RKAU_OK);
     CHECK(std::fabs(left_at(context.get(), 480, 400) - level_at_db(-6.0)) < 1e-5F);
     // A move down goes at the same speed.
-    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "rpm"),
-                                    1000.0F) == RKAU_OK);
+    REQUIRE(rkau_instance_set_param(context.get(), instance, rpm, 1000.0F) == RKAU_OK);
     REQUIRE(rkau_context_update(context.get(), 0.25F) == RKAU_OK);
-    CHECK(std::fabs(left_at(context.get(), 480, 400) - level_at_db(-7.0)) < 1e-5F);
+    const float down = left_at(context.get(), 480, 400);
+    CHECK(std::fabs(down - level_at_db(-7.0)) < 1e-5F);
 }
 
 TEST_CASE("param names of a load that runs out of memory are not found after it") {
@@ -1094,11 +1092,11 @@ TEST_CASE("param find value gives no value of another parameter with the same na
     REQUIRE(load_events(context.get(), host, events) == RKAU_OK);
     int found = 0;
     for (int param = 1; param < 64; ++param) {
-        const rkau_param_id id = find_param(context.get(), "p" + std::to_string(param));
+        const rkau_param_id param_id = find_param(context.get(), "p" + std::to_string(param));
         for (int index = 0; index < 32; ++index) {
             const std::string name = "x" + std::to_string(index);
             std::uint32_t value = 0;
-            if (rkau_param_find_value(context.get(), id, name.data(), name.size(), &value) !=
+            if (rkau_param_find_value(context.get(), param_id, name.data(), name.size(), &value) !=
                 RKAU_ERROR_NOT_FOUND) {
                 ++found;
             }
@@ -1128,4 +1126,134 @@ TEST_CASE("param value numbers after a load that ran out of memory start where t
     const rkau_param_id surface = find_param(context.get(), "surface");
     CHECK(find_value(context.get(), surface, "grass") == 1);
     CHECK(find_value(context.get(), surface, "snow") == 2);
+}
+
+namespace {
+
+// The largest absolute sample of `samples`.
+float peak_of(const std::vector<float>& samples) {
+    float largest = 0.0F;
+    for (const float sample : samples) {
+        largest = std::fmax(largest, std::fabs(sample));
+    }
+    return largest;
+}
+
+// Plays a looped sine of 0.9 at `tone` Hz through a low-pass curve from
+// `low` Hz (x 0) to 20000 Hz (x 1) at `rate`, jumps x from 1 to 0 with no
+// smoothing, and gives the peak of the second after the jump.
+float peak_after_cutoff_jump(std::uint32_t rate, double low, double tone) {
+    TestHost host;
+    rkau_context_desc desc = host.context_desc();
+    desc.sample_rate = rate;
+    const TestContext context(desc);
+    std::vector<double> sine(rate);
+    for (std::size_t index = 0; index < sine.size(); ++index) {
+        sine[index] = 0.9 * std::sin(2.0 * std::numbers::pi * tone * static_cast<double>(index) /
+                                     static_cast<double>(rate));
+    }
+    host.files.add("tone.wav",
+                   rakit::test::make_wav(
+                       WavSpec{.encoding = WavEncoding::float32, .sample_rate = rate}, sine));
+    host.files.add("events.toml",
+                   "[events.lp]\nsounds = ['tone.wav']\nloop = true\n"
+                   "params.x = { range = [0, 1], default = 1 }\n"
+                   "curves = [{ param = 'x', target = 'low_pass_hz', points = [[0, " +
+                       std::to_string(low) + "], [1, 20000]] }]\n");
+    rkau_instance instance = 0;
+    if (!context.ok() || rkau_event_file_load(context.get(), "events.toml", 11) != RKAU_OK ||
+        rkau_event_play(context.get(), find_event(context.get(), "lp"), &instance) != RKAU_OK ||
+        rkau_context_update(context.get(), 0.0F) != RKAU_OK) {
+        return -1.0F;
+    }
+    std::vector<float> before(std::size_t{rate} * 2);
+    rkau_context_render(context.get(), before.data(), rate / 2);
+    rkau_instance_set_param(context.get(), instance, find_param(context.get(), "x"), 0.0F);
+    float peak = 0.0F;
+    for (int frame = 0; frame < 60; ++frame) {
+        rkau_context_update(context.get(), 1.0F / 60.0F);
+        peak = std::fmax(peak, peak_of(render(context.get(), rate / 60)));
+    }
+    return peak;
+}
+
+} // namespace
+
+TEST_CASE("param jump of a filter cutoff over many octaves does not ring above the input") {
+    // The input peak is 0.9: a filter whose cutoff moves fast must not make
+    // the output much louder than its input.
+    CHECK(peak_after_cutoff_jump(16000, 10.0, 800.0) < 0.95F);
+    CHECK(peak_after_cutoff_jump(8000, 10.0, 400.0) < 0.95F);
+    CHECK(peak_after_cutoff_jump(22050, 10.0, 1102.5) < 0.95F);
+    CHECK(peak_after_cutoff_jump(48000, 200.0, 1000.0) < 0.95F);
+    CHECK(peak_after_cutoff_jump(44100, 100.0, 1000.0) < 0.95F);
+}
+
+namespace {
+
+// Plays a looped a.wav (0.5) with a volume curve from -6 dB to 0 dB over the
+// range of `param`, sets the top of the range after the start, and gives
+// the levels after an update of no time and after one of 1/60 seconds.
+std::vector<float> levels_after_set(std::string_view param, float top) {
+    TestHost host;
+    const TestContext context(host);
+    if (!context.ok() || load_events(context.get(), host,
+                                     "[events.e]\nsounds = ['a.wav']\nloop = true\nparams.p = " +
+                                         std::string(param) +
+                                         "\ncurves = [{ param = 'p', target = 'volume_db', "
+                                         "points = [[0, -6], [1, 0]] }]\n") != RKAU_OK) {
+        return {};
+    }
+    rkau_instance instance = 0;
+    rkau_event_play(context.get(), find_event(context.get(), "e"), &instance);
+    rkau_context_update(context.get(), 0.0F);
+    render(context.get(), 64);
+    rkau_instance_set_param(context.get(), instance, find_param(context.get(), "p"), top);
+    rkau_context_update(context.get(), 0.0F);
+    const float first = left_at(context.get(), 480, 400);
+    rkau_context_update(context.get(), 1.0F / 60.0F);
+    return {first, left_at(context.get(), 480, 400)};
+}
+
+} // namespace
+
+TEST_CASE("param smoothing so short that its speed is infinite jumps, with no NaN") {
+    const std::vector<float> levels =
+        levels_after_set("{ range = [0, 1], smoothing = 1e-310 }", 1.0F);
+    REQUIRE(levels.size() == 2);
+    CHECK(std::fabs(levels[0] - 0.5F) < 1e-5F);
+    CHECK(std::fabs(levels[1] - 0.5F) < 1e-5F);
+}
+
+TEST_CASE("param smoothing over a range too large for a double jumps, with no NaN") {
+    const std::vector<float> levels =
+        levels_after_set("{ range = [-1e308, 1e308], smoothing = 1 }", 1.0F);
+    REQUIRE(levels.size() == 2);
+    CHECK(std::fabs(levels[0] - 0.5F) < 1e-5F);
+    CHECK(std::fabs(levels[1] - 0.5F) < 1e-5F);
+}
+
+TEST_CASE("param set takes the ends of a range that a float cannot hold exactly") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.e]\nsounds = ['a.wav']\nloop = true\n"
+                        "params.p = { range = [-0.3, 0.1], default = 0.1 }\n"
+                        "curves = [{ param = 'p', target = 'volume_db', "
+                        "points = [[-0.3, -6], [0.1, 0]] }]\n") == RKAU_OK);
+    const rkau_event_id event = find_event(context.get(), "e");
+    const rkau_param_id param = find_param(context.get(), "p");
+    CHECK(rkau_event_set_param(context.get(), event, param, 0.1F) == RKAU_OK);
+    CHECK(rkau_event_set_param(context.get(), event, param, -0.3F) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), event, &instance) == RKAU_OK);
+    CHECK(rkau_instance_set_param(context.get(), instance, param, 0.1F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(std::fabs(left_at(context.get(), 64, 32) - level_at_db(0.0)) < 1e-6F);
+    // One float step past an end is outside.
+    CHECK(rkau_instance_set_param(context.get(), instance, param, std::nextafter(0.1F, 1.0F)) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_set_param(context.get(), event, param, std::nextafter(-0.3F, -1.0F)) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
 }

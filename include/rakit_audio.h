@@ -782,7 +782,7 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   bus, with a warning: at rkau_mix_load for an event that loaded before
  *   the mix, and at this load after it. Before a mix loads, the event plays
  *   on the master bus with no warning.
- * * - `params`: the game parameters of the event, at most 8, each a table
+ * - `params`: the game parameters of the event, at most 8, each a table
  *   [events.NAME.params.PARAM]. A number parameter has `range` = [min, max]
  *   (min less than max), `default` (a number in the range; the default is
  *   min) and `smoothing` (the seconds that a change across the full range
@@ -810,7 +810,8 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   variants, in the form of `sounds`. A play uses the sound set of the
  *   value of the parameter at the play, or the `sounds` of the event for a
  *   value with no set. Each set picks its variants on its own (`pick`).
- *   The other keys of the event apply to all sets.
+ *   The other keys of the event apply to all sets. A value named "param"
+ *   cannot have a set, because `param` is a key of the table.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
@@ -946,7 +947,8 @@ RKAU_API rkau_result rkau_param_find_value(rkau_context* context, rkau_param_id 
  * @param context The context.
  * @param event An id from rkau_event_find.
  * @param param An id from rkau_param_find.
- * @param value A number in the range of the parameter, or a value number.
+ * @param value A number in the range of the parameter (the float nearest to
+ * an end of the range counts as that end), or a value number.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that a
  * find never gave, a value outside the range, NaN, a value number that
  * the event does not have, and a call from a stream callback) or

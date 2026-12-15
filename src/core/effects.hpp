@@ -72,12 +72,16 @@ class Filter {
 };
 
 // The filters of one voice: a low-pass and a high-pass filter, each one on
-// or off for the life of the voice, on the two channels of the voice. A
-// change of a cutoff moves in octaves over a ramp, with new coefficients for
-// each part of step_frames frames.
+// or off for the life of the voice, on the two channels of the voice. Each
+// one is the 2-pole Butterworth filter of Filter (the same response), in the
+// state-variable form of the topology-preserving transform (Vadim
+// Zavalishin, "The Art of VA Filter Design", 2012), which stays stable and
+// does not ring when its cutoff moves fast. A change of a cutoff moves in
+// octaves over a ramp, with new coefficients for each part of step_frames
+// frames.
 class VoiceFilter {
   public:
-    static constexpr std::uint32_t step_frames = 32;
+    static constexpr std::uint32_t step_frames = 8;
 
     // Starts with the cutoffs `low_pass_hz` and `high_pass_hz`, 0 for a
     // filter that is off, and a state of silence. Each cutoff stays from
@@ -102,11 +106,16 @@ class VoiceFilter {
         // The cutoff now and at the end of the ramp.
         double cutoff = 0.0;
         double target = 0.0;
-        BiquadCoefficients coefficients;
-        // The two state values of the transposed direct form II, for each
-        // channel.
+        // The coefficients of the state-variable form for `cutoff`.
+        double a1 = 0.0;
+        double a2 = 0.0;
+        double a3 = 0.0;
+        // The two integrator states, for each channel.
         std::array<std::array<double, 2>, 2> state{};
     };
+
+    // Sets the coefficients of `stage` for its cutoff.
+    void set_coefficients(Stage& stage) const noexcept;
 
     // Starts `stage` as the filter `kind` at `cutoff_hz`, or off for 0.
     void start_stage(Stage& stage, FilterKind kind, double cutoff_hz) const noexcept;

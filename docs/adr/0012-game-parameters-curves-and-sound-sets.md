@@ -31,8 +31,10 @@ are part of the data format and of the C API that hosts build on.
    plays of an event; each play copies the start values. This is how the
    game picks the sound set of a one-shot sound before its play.
    `rkau_instance_set_param` sets the value of a playing instance.
-4. A value outside the range, NaN, or a value number that the event does
-   not have gives `RKAU_ERROR_INVALID_ARGUMENT`, and a parameter that the
+4. A value outside the range (the float nearest to an end counts as that
+   end, because the game passes a float and the file gives a double), NaN,
+   or a value number that the event does not have gives
+   `RKAU_ERROR_INVALID_ARGUMENT`, and a parameter that the
    event does not have gives `RKAU_ERROR_NOT_FOUND`. A failed set changes
    nothing. There are no new result codes.
 5. A curve maps a number parameter to `volume_db`, `pitch_semitones`,
@@ -45,16 +47,20 @@ are part of the data format and of the C API that hosts build on.
    The game thread computes the curves in `rkau_context_update`; the
    steal rules and `stop_quietest` use the volume with the curves.
 6. `smoothing` is the time in seconds that a change across the full range
-   takes, in a straight line, counted in the `dt` of the updates. A value
+   takes, in a straight line, counted in the `dt` of the updates. A speed
+   that a double cannot hold (a huge range or a tiny time) jumps, as 0 does. A value
    set before the instance starts applies at once. The mixer moves each
    change of the volume of a voice in a straight line over 5 ms, the
    length of the bus ramps, so a jump never clicks; a pitch change applies
    at the next render block.
 7. A voice of an event with a filter curve has a 2-pole Butterworth
-   low-pass or high-pass filter, the same filter as the buses
+   low-pass or high-pass filter, with the response of the bus filters
    (docs/adr/0010-bus-graph-filters-and-limiter.md), on its two channels.
-   A cutoff change moves in octaves over the same 5 ms, with new
-   coefficients for each 32 frames. A cutoff stays at most at 0.45 times
+   Its form is the state-variable filter of the topology-preserving
+   transform, not the biquad of the buses: a biquad whose coefficients
+   jump rings far above its input (QA measured +27 dB), and this form does
+   not. A cutoff change moves in octaves over the same 5 ms, with new
+   coefficients for each 8 frames. A cutoff stays at most at 0.45 times
    the output rate. A voice of an event with no filter curve has no
    filter and costs no filter work.
 8. A named parameter of an event can pick a sound set (`sound_sets`): a

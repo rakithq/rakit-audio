@@ -259,6 +259,17 @@ std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
            sizeof(codec::VorbisMemoryUnit);
 }
 
+// How far the value of `param` moves in one second: the full range over the
+// smoothing time, or 0 (the value jumps) for no smoothing and for a speed
+// that a double cannot hold.
+double smoothing_speed(const EventParam& param) noexcept {
+    if (param.smoothing_seconds <= 0.0) {
+        return 0.0;
+    }
+    const double speed = (param.max - param.min) / param.smoothing_seconds;
+    return std::isfinite(speed) ? speed : 0.0;
+}
+
 } // namespace
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
@@ -434,9 +445,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         states[params.count++] = ParamState{
             .value = param.start_value,
             .target = param.start_value,
-            .speed = param.smoothing_seconds > 0.0
-                         ? (param.max - param.min) / param.smoothing_seconds
-                         : 0.0,
+            .speed = smoothing_speed(param),
         };
     }
     SourceTicket source;
@@ -514,10 +523,14 @@ std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, s
     }
     const EventParam* found = &params[index];
     if (found->kind == ParamKind::number) {
-        if (std::isnan(value) || value < found->min || value > found->max) {
+        // The game gives a float: an end of the range counts as the float
+        // that is nearest to it.
+        const auto low = static_cast<double>(static_cast<float>(found->min));
+        const auto high = static_cast<double>(static_cast<float>(found->max));
+        if (std::isnan(value) || value < low || value > high) {
             return std::unexpected(Error::invalid_argument);
         }
-        return ParamValue{.index = index, .value = value};
+        return ParamValue{.index = index, .value = std::clamp(value, found->min, found->max)};
     }
     const std::span<const std::uint32_t> values = events_.values(*found);
     for (std::size_t position = 0; position < values.size(); ++position) {

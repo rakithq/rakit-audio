@@ -104,8 +104,20 @@ void VoiceFilter::start_stage(Stage& stage, FilterKind kind, double cutoff_hz) c
         stage.on = true;
         stage.cutoff = clamp_cutoff(cutoff_hz);
         stage.target = stage.cutoff;
-        stage.coefficients = butterworth(kind, stage.cutoff, sample_rate_);
+        set_coefficients(stage);
     }
+}
+
+void VoiceFilter::set_coefficients(Stage& stage) const noexcept {
+    // The prewarped cutoff of the bilinear transform, and the damping
+    // 1 / Q = sqrt(2) of the Butterworth filter.
+    const double half_turn = std::acos(-1.0);
+    const double gain = std::tan(half_turn * stage.cutoff / sample_rate_);
+    // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
+    const double damping = std::sqrt(2.0);
+    stage.a1 = 1.0 / (1.0 + (gain * (gain + damping)));
+    stage.a2 = gain * stage.a1;
+    stage.a3 = gain * stage.a2;
 }
 
 double VoiceFilter::clamp_cutoff(double cutoff_hz) const noexcept {
@@ -131,7 +143,7 @@ void VoiceFilter::glide(std::uint32_t frames) noexcept {
             stage->cutoff = ramp_left_ == 0
                                 ? stage->target
                                 : stage->cutoff * std::pow(stage->target / stage->cutoff, part);
-            stage->coefficients = butterworth(stage->kind, stage->cutoff, sample_rate_);
+            set_coefficients(*stage);
         }
     }
 }
@@ -160,7 +172,9 @@ template <std::uint32_t Channels>
 void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept {
     // One loop over the frames for all channels, with the state in locals.
     constexpr std::uint32_t stride = 2;
-    const BiquadCoefficients coefficients = stage.coefficients;
+    // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
+    const double damping = std::sqrt(2.0);
+    const bool low = stage.kind == FilterKind::low_pass;
     std::array<std::array<double, 2>, Channels> states{};
     for (std::uint32_t channel = 0; channel < Channels; ++channel) {
         states.at(channel) = std::span(stage.state)[channel];
@@ -170,10 +184,14 @@ void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame
         for (std::uint32_t channel = 0; channel < Channels; ++channel) {
             std::array<double, 2>& state = states.at(channel);
             const auto input = static_cast<double>(std::span(sample, Channels)[channel]);
-            const double out = (coefficients.b0 * input) + state[0];
-            state[0] = (coefficients.b1 * input) - (coefficients.a1 * out) + state[1];
-            state[1] = (coefficients.b2 * input) - (coefficients.a2 * out);
-            std::span(sample, Channels)[channel] = static_cast<float>(out);
+            // The two integrators: band-pass out `band`, low-pass out `out`.
+            const double rest = input - state[1];
+            const double band = (stage.a1 * state[0]) + (stage.a2 * rest);
+            const double out = state[1] + (stage.a2 * state[0]) + (stage.a3 * rest);
+            state[0] = band + band - state[0];
+            state[1] = out + out - state[1];
+            const double result = low ? out : input - (damping * band) - out;
+            std::span(sample, Channels)[channel] = static_cast<float>(result);
         }
         sample += stride;
     }
