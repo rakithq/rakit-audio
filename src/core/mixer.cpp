@@ -57,7 +57,7 @@ void Mixer::apply(const Command& command) noexcept {
     VoiceSlot& slot = voices_[command.voice];
     Voice& voice = slot.voice;
     if (command.type == CommandType::set_values) {
-        if (voice.active && voice.start_number == command.start_number) {
+        if (voice.active) {
             voice.gain_start = voice.gain;
             voice.gain_end = command.start.gain;
             voice.gain_left = ramp_frames_;

@@ -567,9 +567,9 @@ TEST_CASE("param filter curves use the lowest low-pass and the highest high-pass
                                   "[[events.both.curves]]\nparam = 'b'\ntarget = 'low_pass_hz'\n"
                                   "points = [[0, 3000]]\n"
                                   "[[events.both.curves]]\nparam = 'a'\ntarget = 'high_pass_hz'\n"
-                                  "points = [[0, 100]]\n"
+                                  "points = [[0, 500]]\n"
                                   "[[events.both.curves]]\nparam = 'b'\ntarget = 'high_pass_hz'\n"
-                                  "points = [[0, 500]]\n");
+                                  "points = [[0, 100]]\n");
     REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
     REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "both"), nullptr) == RKAU_OK);
     REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
@@ -1037,4 +1037,84 @@ TEST_CASE("param names of a load that runs out of memory are not found after it"
         }
     }
     CHECK(loaded);
+}
+
+TEST_CASE("param volume curves add their dB, and pitch curves add their semitones") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    std::vector<double> ramp(9600);
+    for (std::size_t index = 0; index < ramp.size(); ++index) {
+        ramp[index] = static_cast<double>(index) / 9600.0;
+    }
+    host.files.add("ramp.wav",
+                   rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, ramp));
+    host.files.add("events.toml", "[events.two]\nsounds = ['ramp.wav']\n"
+                                  "params.a = { range = [0, 1] }\nparams.b = { range = [0, 1] }\n"
+                                  "[[events.two.curves]]\nparam = 'a'\ntarget = 'volume_db'\n"
+                                  "points = [[0, -6]]\n"
+                                  "[[events.two.curves]]\nparam = 'b'\ntarget = 'volume_db'\n"
+                                  "points = [[0, -6]]\n"
+                                  "[[events.two.curves]]\nparam = 'a'\ntarget = 'pitch_semitones'\n"
+                                  "points = [[0, 5]]\n"
+                                  "[[events.two.curves]]\nparam = 'b'\ntarget = 'pitch_semitones'\n"
+                                  "points = [[0, 7]]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "two"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    // -12 dB and +12 semitones: each output frame moves 2 frames of the ramp.
+    const std::vector<float> samples = render(context.get(), 64);
+    const auto gain = static_cast<float>(std::pow(10.0, -12.0 / 20.0));
+    CHECK(std::fabs(samples[22] - samples[20] - (gain * 2.0F / 9600.0F)) < 1e-6F);
+}
+
+TEST_CASE("param find value gives no value of another parameter with the same name") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // Two parameters with 32 values each, in one name table: a search must
+    // check the parameter of each name that it meets.
+    std::string first = "params.p = { values = [";
+    std::string second = "params.q = { values = [";
+    for (int index = 0; index < 32; ++index) {
+        first += "'n" + std::to_string(index) + "', ";
+        second += "'m" + std::to_string(index) + "', ";
+    }
+    REQUIRE(load_events(context.get(), host,
+                        "[events.e]\nsounds = ['a.wav']\n" + first + "] }\n" + second + "] }\n") ==
+            RKAU_OK);
+    const rkau_param_id second_param = find_param(context.get(), "q");
+    int found = 0;
+    for (int index = 0; index < 32; ++index) {
+        const std::string name = "n" + std::to_string(index);
+        std::uint32_t value = 0;
+        if (rkau_param_find_value(context.get(), second_param, name.data(), name.size(), &value) !=
+            RKAU_ERROR_NOT_FOUND) {
+            ++found;
+        }
+    }
+    CHECK(found == 0);
+    CHECK(find_value(context.get(), second_param, "m31") == 31);
+}
+
+TEST_CASE("param value numbers after a load that ran out of memory start where they were") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.a]\nsounds = ['a.wav']\n"
+                        "params.surface = { values = ['stone'] }\n") == RKAU_OK);
+    host.files.add("more.toml", "[events.b]\nsounds = ['b.wav']\n"
+                                "params.surface = { values = ['grass', 'snow'] }\n");
+    rkau_result result = RKAU_ERROR_OUT_OF_MEMORY;
+    for (std::size_t allocations = 0; result == RKAU_ERROR_OUT_OF_MEMORY && allocations < 200;
+         ++allocations) {
+        host.allocator.fail_after(allocations);
+        result = rkau_event_file_load(context.get(), "more.toml", 9);
+        host.allocator.fail_after(1000000);
+    }
+    REQUIRE(result == RKAU_OK);
+    const rkau_param_id surface = find_param(context.get(), "surface");
+    CHECK(find_value(context.get(), surface, "grass") == 1);
+    CHECK(find_value(context.get(), surface, "snow") == 2);
 }

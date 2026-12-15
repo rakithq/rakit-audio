@@ -43,9 +43,10 @@ enum class CommandType : std::uint8_t {
     set_bus_graph,
     // Pause or resume the bus with the index `bus`.
     set_bus_paused,
-    // When `voice` still plays the start `start_number`: move its volume to
-    // the gain of `start` over the ramp of the mixer, and play with the step
-    // and the cutoffs of `start` from now on.
+    // Move the volume of `voice` to the gain of `start` over the ramp of the
+    // mixer, and play with the step and the cutoffs of `start` from now on.
+    // Only a playing instance sends it, after its start: the commands of a
+    // voice come in order, so it is for the sound that the voice plays.
     set_values,
 };
 

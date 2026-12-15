@@ -885,3 +885,15 @@ TEST_CASE("event reader gives an error with a place for bad sound sets") {
     CHECK(errors("{ param = 'surface', stone = [1] }") ==
           "invalid\nerror 5:44 a sound path must be a string\n");
 }
+
+TEST_CASE("event reader warns about a value whose sound set has no path when the event has no "
+          "sounds") {
+    const ReadResult result = read("[events.step]\n"
+                                   "params.surface = { values = ['stone'] }\n"
+                                   "sound_sets = { param = 'surface', stone = [''] }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics ==
+          "warning 3:44 the sound path is empty; the variant is left out\n"
+          "warning 3:1 the value 'stone' of 'surface' has no sound set and the event has no "
+          "'sounds'; it plays no sound\n");
+}
