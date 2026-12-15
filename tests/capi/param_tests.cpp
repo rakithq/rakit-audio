@@ -567,14 +567,14 @@ TEST_CASE("param filter curves use the lowest low-pass and the highest high-pass
                                   "[[events.both.curves]]\nparam = 'b'\ntarget = 'low_pass_hz'\n"
                                   "points = [[0, 3000]]\n"
                                   "[[events.both.curves]]\nparam = 'a'\ntarget = 'high_pass_hz'\n"
-                                  "points = [[0, 500]]\n"
+                                  "points = [[0, 2000]]\n"
                                   "[[events.both.curves]]\nparam = 'b'\ntarget = 'high_pass_hz'\n"
-                                  "points = [[0, 100]]\n");
+                                  "points = [[0, 500]]\n");
     REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
     REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "both"), nullptr) == RKAU_OK);
     REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
     const double expected = 0.5 * butterworth_gain(FilterShape::low_pass, 4000.0, 3000.0, 48000.0) *
-                            butterworth_gain(FilterShape::high_pass, 4000.0, 500.0, 48000.0);
+                            butterworth_gain(FilterShape::high_pass, 4000.0, 2000.0, 48000.0);
     CHECK(std::fabs(tone_amplitude(context.get(), 4000.0) - expected) < 1e-4);
 }
 
@@ -1072,29 +1072,40 @@ TEST_CASE("param find value gives no value of another parameter with the same na
     TestHost host;
     const TestContext context(host);
     REQUIRE(context.ok());
-    // Two parameters with 32 values each, in one name table: a search must
-    // check the parameter of each name that it meets.
-    std::string first = "params.p = { values = [";
-    std::string second = "params.q = { values = [";
-    for (int index = 0; index < 32; ++index) {
-        first += "'n" + std::to_string(index) + "', ";
-        second += "'m" + std::to_string(index) + "', ";
+    // 64 parameters in one name table: p0 has the values x0 to x31, the
+    // others the value v. A search must check the parameter of each name
+    // that it meets, also when two names fall in the same slots.
+    std::string events;
+    for (int event = 0; event < 8; ++event) {
+        events += "[events.e" + std::to_string(event) + "]\nsounds = ['a.wav']\n";
+        for (int param = 0; param < 8; ++param) {
+            const int number = (event * 8) + param;
+            events += "params.p" + std::to_string(number) + " = { values = [";
+            if (number == 0) {
+                for (int index = 0; index < 32; ++index) {
+                    events += "'x" + std::to_string(index) + "', ";
+                }
+            } else {
+                events += "'v'";
+            }
+            events += "] }\n";
+        }
     }
-    REQUIRE(load_events(context.get(), host,
-                        "[events.e]\nsounds = ['a.wav']\n" + first + "] }\n" + second + "] }\n") ==
-            RKAU_OK);
-    const rkau_param_id second_param = find_param(context.get(), "q");
+    REQUIRE(load_events(context.get(), host, events) == RKAU_OK);
     int found = 0;
-    for (int index = 0; index < 32; ++index) {
-        const std::string name = "n" + std::to_string(index);
-        std::uint32_t value = 0;
-        if (rkau_param_find_value(context.get(), second_param, name.data(), name.size(), &value) !=
-            RKAU_ERROR_NOT_FOUND) {
-            ++found;
+    for (int param = 1; param < 64; ++param) {
+        const rkau_param_id id = find_param(context.get(), "p" + std::to_string(param));
+        for (int index = 0; index < 32; ++index) {
+            const std::string name = "x" + std::to_string(index);
+            std::uint32_t value = 0;
+            if (rkau_param_find_value(context.get(), id, name.data(), name.size(), &value) !=
+                RKAU_ERROR_NOT_FOUND) {
+                ++found;
+            }
         }
     }
     CHECK(found == 0);
-    CHECK(find_value(context.get(), second_param, "m31") == 31);
+    CHECK(find_value(context.get(), find_param(context.get(), "p0"), "x31") == 31);
 }
 
 TEST_CASE("param value numbers after a load that ran out of memory start where they were") {
