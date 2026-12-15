@@ -209,19 +209,46 @@ void Mixer::mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     if (voice.filter.active()) {
         voice.filter.process(buffer.data(), target.frames, mono);
     }
-    const std::span<const float> pans(voice.pans);
-    for (std::size_t frame = 0; frame < target.frames; ++frame) {
-        if (voice.pans_left > 0) {
-            // A straight ramp that reaches its end values at its last frame.
-            --voice.pans_left;
-            ramp_pans(voice);
+    // A loop for each channel count, so that the compiler knows the layout
+    // of the frames.
+    constexpr std::uint32_t stereo = 2;
+    constexpr std::uint32_t surround_5_1 = 6;
+    constexpr std::uint32_t surround_7_1 = 8;
+    const std::span<const float> samples(buffer);
+    if (channel_count_ == stereo) {
+        pan_frames<stereo>(voice, samples, target, mono);
+    } else if (channel_count_ == surround_5_1) {
+        pan_frames<surround_5_1>(voice, samples, target, mono);
+    } else {
+        pan_frames<surround_7_1>(voice, samples, target, mono);
+    }
+}
+
+template <std::uint32_t Channels>
+void Mixer::pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
+                       bool mono) noexcept {
+    constexpr std::size_t channels = 2;
+    // The frames of the ramp of the shares, then the frames with fixed
+    // shares.
+    std::size_t frame = 0;
+    const auto add_frame = [&](std::span<const float, Channels> shares) noexcept {
+        const float left = samples[frame * channels];
+        const float sample = mono ? left : 0.5F * (left + samples[(frame * channels) + 1]);
+        float* out = target.buffer + (frame * Channels);
+        for (std::size_t channel = 0; channel < Channels; ++channel) {
+            out[channel] += sample * shares[channel];
         }
-        const float left = buffer[frame * channels];
-        const float sample = mono ? left : 0.5F * (left + buffer[(frame * channels) + 1]);
-        float* out = target.buffer + (frame * channel_count_);
-        for (std::size_t channel = 0; channel < channel_count_; ++channel) {
-            out[channel] += sample * pans[channel];
-        }
+    };
+    for (; frame < target.frames && voice.pans_left > 0; ++frame) {
+        // A straight ramp that reaches its end values at its last frame.
+        --voice.pans_left;
+        ramp_pans(voice);
+        add_frame(std::span<const float>(voice.pans).first<Channels>());
+    }
+    std::array<float, Channels> shares{};
+    std::ranges::copy(std::span<const float>(voice.pans).first<Channels>(), shares.begin());
+    for (; frame < target.frames; ++frame) {
+        add_frame(shares);
     }
 }
 

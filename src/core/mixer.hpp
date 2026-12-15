@@ -156,6 +156,11 @@ class Mixer {
     // Mixes a 3D voice: into the work buffer, through its filter, then to
     // mono and into each channel of the bus with its share.
     void mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Adds the mono mix of the two channels of `samples` (one block) to each
+    // of the `Channels` channels of `target` with the shares of `voice`.
+    template <std::uint32_t Channels>
+    void pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
+                    bool mono) noexcept;
     // Sets the shares of the channels of `voice` to the point of their ramp
     // where pans_left frames are left.
     void ramp_pans(Voice& voice) const noexcept;
