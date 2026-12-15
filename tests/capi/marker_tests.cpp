@@ -1214,3 +1214,31 @@ TEST_CASE("a cut adtl list is a warning, and its markers fire with no names") {
           "bytes that the library reads; the markers, names and regions in it and after it "
           "are not used\n");
 }
+
+TEST_CASE(
+    "a few bytes after the last chunk give no warning, a chunk that ends at the read end does") {
+    // 3 bytes of padding after the last chunk of a file with no markers.
+    std::string padded =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    padded += std::string(3, '\0');
+    rakit::test::set_riff_size(padded);
+    for (const std::string_view mode : {"stream", "compressed"}) {
+        MarkerHost plain(padded, "load = '" + std::string(mode) + "'");
+        REQUIRE(plain.start());
+        play_steps(plain, 4);
+        CHECK(plain.host.diagnostics.text().empty());
+    }
+    // A chunk that ends at the end of the one block that the stream reads,
+    // then the marker chunks.
+    std::string bytes =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    bytes += chunk("JUNK", std::string(32768 - 8, 'x'));
+    bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
+    rakit::test::set_riff_size(bytes);
+    MarkerHost streamed(bytes, "load = 'stream'");
+    REQUIRE(streamed.start());
+    CHECK(marker_ids(play_steps(streamed, 6)).empty());
+    CHECK(streamed.host.diagnostics.text() ==
+          "warning line.wav:0:0 the stream has a chunk that goes past the bytes that the library "
+          "reads; the markers, names and regions in it and after it are not used\n");
+}
