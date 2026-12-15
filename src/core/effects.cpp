@@ -93,13 +93,12 @@ void VoiceFilter::start(double low_pass_hz, double high_pass_hz, double sample_r
     sample_rate_ = sample_rate;
     ramp_frames_ = ramp_frames;
     ramp_left_ = 0;
-    start_stage(low_, FilterKind::low_pass, low_pass_hz);
-    start_stage(high_, FilterKind::high_pass, high_pass_hz);
+    start_stage(low_, low_pass_hz);
+    start_stage(high_, high_pass_hz);
 }
 
-void VoiceFilter::start_stage(Stage& stage, FilterKind kind, double cutoff_hz) const noexcept {
+void VoiceFilter::start_stage(Stage& stage, double cutoff_hz) const noexcept {
     stage = Stage();
-    stage.kind = kind;
     if (cutoff_hz > 0.0) {
         stage.on = true;
         stage.cutoff = clamp_cutoff(cutoff_hz);
@@ -156,25 +155,31 @@ void VoiceFilter::process(float* frames, std::uint32_t frame_count, bool mono) n
             part = std::min({part, step_frames, ramp_left_});
             glide(part);
         }
-        for (Stage* stage : {&low_, &high_}) {
-            if (stage->on && mono) {
-                process_stage<1>(*stage, frames, part);
-            } else if (stage->on) {
-                process_stage<2>(*stage, frames, part);
-            }
+        if (low_.on && mono) {
+            process_stage<1, true>(low_, frames, part);
+        } else if (low_.on) {
+            process_stage<2, true>(low_, frames, part);
+        }
+        if (high_.on && mono) {
+            process_stage<1, false>(high_, frames, part);
+        } else if (high_.on) {
+            process_stage<2, false>(high_, frames, part);
         }
         frames += std::size_t{part} * channels;
         frame_count -= part;
     }
 }
 
-template <std::uint32_t Channels>
+template <std::uint32_t Channels, bool LowPass>
 void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept {
     // One loop over the frames for all channels, with the state in locals.
     constexpr std::uint32_t stride = 2;
     // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
     const double damping = std::sqrt(2.0);
-    const bool low = stage.kind == FilterKind::low_pass;
+    // Locals, so that the writes to the frames cannot change them.
+    const double first = stage.a1;
+    const double second = stage.a2;
+    const double third = stage.a3;
     std::array<std::array<double, 2>, Channels> states{};
     for (std::uint32_t channel = 0; channel < Channels; ++channel) {
         states.at(channel) = std::span(stage.state)[channel];
@@ -186,11 +191,11 @@ void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame
             const auto input = static_cast<double>(std::span(sample, Channels)[channel]);
             // The two integrators: band-pass out `band`, low-pass out `out`.
             const double rest = input - state[1];
-            const double band = (stage.a1 * state[0]) + (stage.a2 * rest);
-            const double out = state[1] + (stage.a2 * state[0]) + (stage.a3 * rest);
+            const double band = (first * state[0]) + (second * rest);
+            const double out = state[1] + (second * state[0]) + (third * rest);
             state[0] = band + band - state[0];
             state[1] = out + out - state[1];
-            const double result = low ? out : input - (damping * band) - out;
+            const double result = LowPass ? out : input - (damping * band) - out;
             std::span(sample, Channels)[channel] = static_cast<float>(result);
         }
         sample += stride;

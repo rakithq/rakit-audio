@@ -102,7 +102,6 @@ class VoiceFilter {
   private:
     struct Stage {
         bool on = false;
-        FilterKind kind = FilterKind::low_pass;
         // The cutoff now and at the end of the ramp.
         double cutoff = 0.0;
         double target = 0.0;
@@ -117,12 +116,12 @@ class VoiceFilter {
     // Sets the coefficients of `stage` for its cutoff.
     void set_coefficients(Stage& stage) const noexcept;
 
-    // Starts `stage` as the filter `kind` at `cutoff_hz`, or off for 0.
-    void start_stage(Stage& stage, FilterKind kind, double cutoff_hz) const noexcept;
+    // Starts `stage` at `cutoff_hz`, or off for 0.
+    void start_stage(Stage& stage, double cutoff_hz) const noexcept;
     // Moves the cutoffs on by `frames` frames of the ramp.
     void glide(std::uint32_t frames) noexcept;
     [[nodiscard]] double clamp_cutoff(double cutoff_hz) const noexcept;
-    template <std::uint32_t Channels>
+    template <std::uint32_t Channels, bool LowPass>
     static void process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept;
 
     Stage low_;
