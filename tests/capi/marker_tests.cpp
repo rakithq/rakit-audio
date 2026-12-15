@@ -1187,7 +1187,9 @@ TEST_CASE("a large LIST INFO chunk after the stream markers gives no warning") {
     info += chunk("ICMT", std::string(40000, 'x'));
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-    bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
+    // A cue chunk with no adtl list, so that the walk does not end early.
+    const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
+    bytes += cue.substr(0, cue.size() - 12);
     bytes += chunk("LIST", info);
     rakit::test::set_riff_size(bytes);
     MarkerHost streamed(bytes, "load = 'stream'");
@@ -1241,4 +1243,25 @@ TEST_CASE(
     CHECK(streamed.host.diagnostics.text() ==
           "warning line.wav:0:0 the stream has a chunk that goes past the bytes that the library "
           "reads; the markers, names and regions in it and after it are not used\n");
+}
+
+TEST_CASE("a file that ends in the list type of a LIST chunk is a warning") {
+    // The file ends 0 to 3 bytes into the body of its LIST chunk: it can be
+    // the adtl list of the cue points.
+    for (const std::size_t body : {0U, 2U}) {
+        std::string bytes =
+            rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+        const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
+        bytes += cue.substr(0, cue.size() - 12);
+        bytes += "LIST";
+        append_u32(bytes, 100);
+        bytes += std::string("adtl").substr(0, body);
+        rakit::test::set_riff_size(bytes);
+        MarkerHost memory(bytes, "");
+        REQUIRE(memory.start());
+        CHECK(memory.host.diagnostics.text() ==
+              "warning events.toml:2:11 the sound file 'line.wav' has a chunk that goes past the "
+              "bytes that the library reads; the markers, names and regions in it and after it "
+              "are not used\n");
+    }
 }
