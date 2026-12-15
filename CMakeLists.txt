@@ -36,6 +36,7 @@ add_library(rakit_audio_core OBJECT
     src/codec/vorbis.cpp
     src/codec/vorbis_stb.c
     src/codec/wav.cpp
+    src/codec/wav_markers.cpp
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp

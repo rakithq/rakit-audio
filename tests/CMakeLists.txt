@@ -154,6 +154,7 @@ rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/adpcm_tests.cpp
         codec/vorbis_tests.cpp
+        codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
         core/effects_tests.cpp
         core/resampler_tests.cpp
