@@ -606,7 +606,12 @@ TEST_CASE("a stream reads markers before its samples with no read of the file en
     REQUIRE(marked.start());
     const std::vector<std::uint32_t> five{5};
     CHECK(marker_ids(play_steps(marked, 10)) == five);
-    // Only reads of the ring: the file has no bytes after its samples.
+    // The same reads as for a file with no markers.
+    MarkerHost plain(rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25)),
+                     "load = 'stream'");
+    REQUIRE(plain.start());
+    play_steps(plain, 10);
+    CHECK(marked.host.streams.total_reads() == plain.host.streams.total_reads());
     CHECK(marked.host.streams.errors() == 0);
 }
 
@@ -1045,4 +1050,52 @@ TEST_CASE("chunks after the samples of a stream that do not fit in one block are
     const std::vector<std::uint32_t> one{1};
     CHECK(marker_ids(play_steps(compressed, 6)) == one);
     CHECK(compressed.host.diagnostics.text().empty());
+}
+
+namespace {
+
+// A diagnostics callback that stops the instance `stop` and plays the
+// event `play` at its first warning, and keeps the results.
+struct PlayingDiagnostics {
+    rkau_context* context = nullptr;
+    rkau_instance stop = 0;
+    rkau_event_id play = 0;
+    std::vector<rkau_result> results;
+
+    static void report(void* user_data, const rkau_diagnostic* /*diagnostic*/) {
+        auto& self = *static_cast<PlayingDiagnostics*>(user_data);
+        if (!self.results.empty()) {
+            self.results.push_back(RKAU_OK);
+            return;
+        }
+        self.results.push_back(rkau_instance_stop(self.context, self.stop, 0.0F));
+        self.results.push_back(rkau_event_play(self.context, self.play, nullptr));
+        self.results.push_back(rkau_context_update(self.context, 0.0F));
+    }
+};
+
+} // namespace
+
+TEST_CASE("a stream marker warning can stop and play events, but not update") {
+    MarkerHost marked(wav_with_markers(2000, {{.id = 1, .position = 3000, .name = "after"}}),
+                      "load = 'stream'");
+    PlayingDiagnostics diagnostics;
+    marked.desc.diagnostics =
+        rkau_diagnostic_callback{.user_data = &diagnostics, .report = &PlayingDiagnostics::report};
+    REQUIRE(marked.start());
+    diagnostics.context = marked.context;
+    diagnostics.play = marked.event();
+    diagnostics.stop = marked.play();
+    std::vector<Received> all;
+    for (int step = 0; step < 10; ++step) {
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+        marked.render(512);
+    }
+    // One warning when the first stream opens, and one when the stream of
+    // the play in the callback opens.
+    const std::vector<rkau_result> wanted{RKAU_OK, RKAU_OK, RKAU_ERROR_INVALID_ARGUMENT, RKAU_OK};
+    CHECK(diagnostics.results == wanted);
+    CHECK(std::ranges::count(all, marked.ended(diagnostics.stop)) == 1);
+    CHECK(marked.host.streams.errors() == 0);
 }

@@ -148,7 +148,8 @@ enum {
     RKAU_MEMORY_TAG_TEMPORARY = 4,
     /**
      * @brief The blocks of the streams, which the host fills with stream
-     * reads. Their size comes from rkau_context_desc.
+     * reads, and the marker memory of the streams. Their size comes from
+     * rkau_context_desc.
      */
     RKAU_MEMORY_TAG_STREAM = 5,
     /**
@@ -591,7 +592,8 @@ typedef struct rkau_context_desc {
      * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_STREAMS. Each stream has
      * stream_blocks_ahead + 2 blocks of stream_block_size bytes, with the tag
      * RKAU_MEMORY_TAG_STREAM: the blocks ahead, the block that plays, and one
-     * block to join packets across the end of the ring.
+     * block to join packets across the end of the ring; and, with a
+     * notification callback, the marker memory of max_stream_markers.
      */
     uint32_t max_streams;
     /**
@@ -649,7 +651,9 @@ typedef struct rkau_context_desc {
      * of a WAV file reads its markers when it opens: one more read of the
      * chunks after its samples, which must fit in stream_block_size bytes.
      * The stream starts when that read is done. A stream with more markers
-     * uses the first ones and gives a warning. Each stream has
+     * uses the first ones and gives a warning. The warnings about the markers
+     * of a stream come at each open of the stream, during
+     * rkau_context_update. Each stream has
      * 2 * stream_block_size + 256 * max_stream_markers bytes for its markers,
      * with the tag RKAU_MEMORY_TAG_STREAM. With no notification callback,
      * the context makes no such memory and reads no markers of streams.
@@ -827,7 +831,9 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
 /**
  * @brief Plays a new instance of a sound event. The sound starts at the
  * next rkau_context_update. A stream starts at the first update after its
- * first blocks are read.
+ * first blocks are read, and for a WAV stream of a context with a
+ * notification callback, also the chunks after its samples (its markers,
+ * see rkau_context_desc.max_stream_markers).
  *
  * The play picks a variant and draws the random volume and pitch, in this
  * order, from the random values of the context (rkau_context_desc,

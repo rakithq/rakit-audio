@@ -7,6 +7,7 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
+#include "wav_bytes.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -549,4 +550,119 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
     CHECK(rkau_context_destroy(context) == RKAU_OK);
     CHECK(host.allocator.live_allocations() == 0);
     CHECK(host.streams.errors() == 0);
+}
+
+namespace {
+
+// A mono 16-bit WAV file of 4000 frames with cue points at 0, 1000, 2000
+// and 3999 after its samples, with names.
+std::string wav_with_markers() {
+    std::string bytes =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(4000, 0.25));
+    std::string cue;
+    rakit::test::append_u32(cue, 4);
+    std::string labels = "adtl";
+    std::uint32_t cue_id = 1;
+    for (const std::uint32_t position : {0U, 1000U, 2000U, 3999U}) {
+        rakit::test::append_u32(cue, cue_id);
+        rakit::test::append_u32(cue, position);
+        cue += "data";
+        rakit::test::append_u32(cue, 0);
+        rakit::test::append_u32(cue, 0);
+        rakit::test::append_u32(cue, position);
+        std::string label;
+        rakit::test::append_u32(label, cue_id);
+        label += 'm';
+        label += '\0';
+        labels += "labl";
+        rakit::test::append_u32(labels, static_cast<std::uint32_t>(label.size()));
+        labels += label;
+        ++cue_id;
+    }
+    bytes += "cue ";
+    rakit::test::append_u32(bytes, static_cast<std::uint32_t>(cue.size()));
+    bytes += cue;
+    bytes += "LIST";
+    rakit::test::append_u32(bytes, static_cast<std::uint32_t>(labels.size()));
+    bytes += labels;
+    rakit::test::set_riff_size(bytes);
+    return bytes;
+}
+
+// Checks the notifications on the game thread: the markers of each
+// instance come before its ended notification, with valid names.
+struct MarkerOrder {
+    std::map<rkau_instance, bool> ended;
+    std::size_t markers = 0;
+    std::size_t errors = 0;
+
+    static void notify(void* user_data, const rkau_notification* notification) {
+        auto& self = *static_cast<MarkerOrder*>(user_data);
+        if (notification->type == RKAU_NOTIFICATION_ENDED) {
+            if (self.ended[notification->instance]) {
+                ++self.errors;
+            }
+            self.ended[notification->instance] = true;
+            return;
+        }
+        ++self.markers;
+        if (self.ended[notification->instance] || notification->marker_name_length != 1 ||
+            notification->marker_name[0] != 'm' || notification->marker_name[1] != '\0') {
+            ++self.errors;
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("thread stress: markers of memory and stream sounds while rendering and reading") {
+    TestHost host;
+    const std::string wav = wav_with_markers();
+    host.files.add("events.toml", "[events.once]\nsounds = ['line.wav']\nload = 'stream'\n"
+                                  "[events.loop]\nsounds = ['line.wav']\nloop = true\n"
+                                  "pitch_semitones = [-5, 5]\n");
+    host.files.add("line.wav", wav);
+    host.streams.add("line.wav", wav);
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
+    MarkerOrder order;
+    rkau_context_desc desc = host.context_desc();
+    desc.max_streams = 4;
+    desc.max_voices = 8;
+    desc.max_instances = 16;
+    desc.max_commands = 8;
+    // A small queue, so that it is full at times.
+    desc.max_markers = 16;
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    desc.notifications =
+        rkau_notification_callback{.user_data = &order, .notify = &MarkerOrder::notify};
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id once = 0;
+    rkau_event_id loop = 0;
+    REQUIRE(rkau_event_find(context, "once", 4, &once) == RKAU_OK);
+    REQUIRE(rkau_event_find(context, "loop", 4, &loop) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    std::vector<rkau_instance> recent(4);
+    const std::size_t unexpected_results =
+        play_and_stop_streams(context, once, loop, blocks, recent);
+    const bool all_ended = stop_and_wait(context, recent);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    const bool destroyed = destroy_when_reads_are_done(context);
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
+    CHECK(destroyed);
+    CHECK(order.markers > 0);
+    CHECK(order.errors == 0);
+    CHECK(host.streams.errors() == 0);
+    CHECK(host.allocator.live_allocations() == 0);
 }
