@@ -9,6 +9,8 @@
 #include "core/host_allocator.hpp"
 #include "core/markers.hpp"
 #include "core/name_index.hpp"
+#include "core/param_names.hpp"
+#include "core/parameters.hpp"
 #include "core/stream_calls.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
@@ -84,21 +86,50 @@ struct SoundSettings {
     std::size_t decoder_memory_size = 0;
 };
 
-struct Event {
+// The variants of one sound set, and the state of its pick on the game
+// thread.
+struct SoundSet {
     // The value of last_variant before the first pick.
     static constexpr std::uint32_t no_variant = 0xFFFFFFFFU;
 
-    OwnedText name;
-    EventSettings settings;
     // The variants whose sound file loaded: `variant_count` items of the
-    // variant list of the store from `first_variant`. 0 when the event plays
+    // variant list of the store from `first_variant`. 0 when the set plays
     // no sound.
     std::uint32_t first_variant = 0;
     std::uint32_t variant_count = 0;
-    // The state of the pick, on the game thread: the last variant that
-    // played, and the next one of a sequence.
+    // The last variant that played, and the next one of a sequence.
     std::uint32_t last_variant = no_variant;
     std::uint32_t next_variant = 0;
+};
+
+// One game parameter of an event.
+struct EventParam {
+    // The index of the name of the parameter in ParamNames: the parameter
+    // id minus 1.
+    std::uint32_t id = 0;
+    ParamKind kind = ParamKind::number;
+    double min = 0.0;
+    double max = 0.0;
+    double smoothing_seconds = 0.0;
+    // The value that each play copies: the default, or the value of
+    // rkau_event_set_param. For a named parameter, the index of the value in
+    // its values.
+    double start_value = 0.0;
+    // The value numbers (ParamNames) of a named parameter, in file order:
+    // `value_count` items of the value list of the store from
+    // `first_value`.
+    std::uint32_t first_value = 0;
+    std::uint32_t value_count = 0;
+};
+
+struct Event {
+    // The value of set_param for an event with no sound sets.
+    static constexpr std::uint32_t no_param = 0xFFFFFFFFU;
+
+    OwnedText name;
+    EventSettings settings;
+    // The variants of `sounds`.
+    SoundSet sounds;
     // The bus name from the event file, empty for the master bus, and
     // where the name is in that file.
     OwnedText bus_name;
@@ -108,6 +139,20 @@ struct Event {
     // The index of the bus in the bus graph, which the context sets from the
     // bus name.
     std::uint32_t bus = 0;
+    // The parameters: `param_count` items of the parameter list of the
+    // store from `first_param`, in file order.
+    std::uint32_t first_param = 0;
+    std::uint32_t param_count = 0;
+    // The curves: `curve_count` items of the curve list of the store from
+    // `first_curve`.
+    std::uint32_t first_curve = 0;
+    std::uint32_t curve_count = 0;
+    // The index of the named parameter that picks the sound set, or
+    // no_param. Its sound sets are one item for each of its values in the
+    // set list of the store from `first_set`; a set with no variant plays
+    // `sounds`.
+    std::uint32_t set_param = no_param;
+    std::uint32_t first_set = 0;
 };
 
 // The loaded event files: their events and the sounds that the events use.
@@ -147,10 +192,31 @@ class EventStore {
         return files_[event.file].view();
     }
 
-    // The sounds of the variants of `event`, in file order.
-    [[nodiscard]] std::span<const Sound* const> variants(const Event& event) const noexcept {
-        return variants_.span().subspan(event.first_variant, event.variant_count);
+    // The sounds of the variants of `set`, in file order.
+    [[nodiscard]] std::span<const Sound* const> variants(const SoundSet& set) const noexcept {
+        return variants_.span().subspan(set.first_variant, set.variant_count);
     }
+
+    // The sound set that a play of `event` uses: the set of the start value
+    // of its sound set parameter, or `sounds`.
+    [[nodiscard]] SoundSet& play_set(Event& event) noexcept;
+
+    [[nodiscard]] std::span<EventParam> params(const Event& event) noexcept {
+        return params_.span().subspan(event.first_param, event.param_count);
+    }
+    // The value numbers of the named parameter `param`.
+    [[nodiscard]] std::span<const std::uint32_t> values(const EventParam& param) const noexcept {
+        return value_numbers_.span().subspan(param.first_value, param.value_count);
+    }
+    [[nodiscard]] std::span<const EventCurve> curves(const Event& event) const noexcept {
+        return curves_.span().subspan(event.first_curve, event.curve_count);
+    }
+    [[nodiscard]] std::span<const CurvePoint> points(const EventCurve& curve) const noexcept {
+        return points_.span().subspan(curve.first_point, curve.point_count);
+    }
+
+    // The names of the parameters of all loaded events.
+    [[nodiscard]] const ParamNames& param_names() const noexcept { return param_names_; }
 
   private:
     [[nodiscard]] std::expected<OwnedText, Error> copy_text(std::string_view text) const noexcept;
@@ -186,10 +252,37 @@ class EventStore {
     // the next item of the file list.
     [[nodiscard]] std::expected<Event, Error>
     make_event(const data::EventDefinition& definition) const noexcept;
-    // Removes the events, variants and sounds that a failed load added, and
-    // undoes its reads of older sounds.
-    void undo_load(std::span<Event> added, std::size_t variants_before,
-                   std::size_t sounds_before) noexcept;
+    // Adds the parameters, curves and sound sets of `definition` to `event`
+    // and loads its sounds. On failure, undo_load() removes what it added.
+    [[nodiscard]] std::expected<void, Error>
+    load_event(std::string_view path, const data::EventDefinition& definition,
+               const data::EventFileDefinition& definitions, Event& event,
+               const DiagnosticSink& sink) noexcept;
+    // Adds the parameters and curves of `definition` to `event`, with the
+    // names of its parameters. Call add_events() first, which reserves the
+    // room.
+    [[nodiscard]] std::expected<void, Error>
+    add_params(const data::EventDefinition& definition,
+               const data::EventFileDefinition& definitions, Event& event) noexcept;
+    // Loads the variants of `paths` into `set`.
+    [[nodiscard]] std::expected<void, Error>
+    load_set(std::string_view path, data::LoadMode mode,
+             std::span<const data::VariantDefinition> paths, SoundSet& set,
+             const DiagnosticSink& sink) noexcept;
+    // The sizes of the lists before a load, for undo_load().
+    struct LoadMark {
+        std::size_t variants = 0;
+        std::size_t sounds = 0;
+        std::size_t params = 0;
+        std::size_t values = 0;
+        std::size_t curves = 0;
+        std::size_t points = 0;
+        std::size_t sets = 0;
+        ParamNames::Mark names;
+    };
+    // Removes the events, variants, sounds, parameters, curves and sets that
+    // a failed load added, and undoes its reads of older sounds.
+    void undo_load(std::span<Event> added, const LoadMark& mark) noexcept;
     [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view key,
                                                          Sound&& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
@@ -217,6 +310,13 @@ class EventStore {
     // The variants of all events.
     Array<const Sound*> variants_;
     Array<OwnedText> files_;
+    Array<EventParam> params_;
+    // The value numbers of the named parameters.
+    Array<std::uint32_t> value_numbers_;
+    Array<EventCurve> curves_;
+    Array<CurvePoint> points_;
+    Array<SoundSet> sets_;
+    ParamNames param_names_;
     NameIndex<EventName> event_names_;
     NameIndex<SoundPath> sound_paths_;
     // Counts the loads, for Sound::load_number.

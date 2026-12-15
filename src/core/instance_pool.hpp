@@ -1,13 +1,16 @@
 #pragma once
 
 #include "core/command_queue.hpp"
+#include "core/decibels.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/markers.hpp"
 #include "core/mixer.hpp"
+#include "core/parameters.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -32,12 +35,39 @@ struct VoicePlan {
     const SoundData* sound = nullptr;
     // The marker points that the voice gives notifications for.
     std::span<const MarkerPoint> markers;
+    // The random volume and pitch of the instance.
+    double volume_db = 0.0;
     double pitch_semitones = 0.0;
+    // What the voice plays: the random values plus the values of the
+    // curves, each inside the limits of its event key, and the cutoffs of
+    // the curves (0 for no filter).
     float gain = 1.0F;
+    double play_pitch_semitones = 0.0;
+    double low_pass_hz = 0.0;
+    double high_pass_hz = 0.0;
     std::uint32_t fade_in_frames = 0;
     bool loop = false;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
+};
+
+// Sets the values that the voice of `plan` plays from its random values and
+// the curve values `curve`.
+inline void apply_curve_values(VoicePlan& plan, const CurveValues& curve) noexcept {
+    plan.gain =
+        gain_of_db(std::clamp(plan.volume_db + curve.volume_db, min_volume_db, max_volume_db));
+    plan.play_pitch_semitones = std::clamp(plan.pitch_semitones + curve.pitch_semitones,
+                                           min_pitch_semitones, max_pitch_semitones);
+    plan.low_pass_hz = curve.low_pass_hz;
+    plan.high_pass_hz = curve.high_pass_hz;
+}
+
+// Gives the curve values of an event for the parameter values of an
+// instance: the curves of the event store, on the game thread.
+struct CurveSource {
+    void* user_data = nullptr;
+    CurveValues (*evaluate)(void* user_data, std::uint32_t event,
+                            const InstanceParams& params) noexcept = nullptr;
 };
 
 // All that a new instance needs.
@@ -47,6 +77,8 @@ struct InstanceStart {
     // The fade out of the event, for a stop with the fade of the event and
     // for a stop by the instance limit.
     std::uint32_t fade_out_frames = 0;
+    // The curve values of the start parameter values, which `voice` uses.
+    CurveValues curve;
 };
 
 // The fade out of the last stop command of an instance, as the game thread
@@ -104,6 +136,13 @@ struct Instance {
     double start_time = 0.0;
     // The fade out of the last stop command that went.
     StopFade stop_fade;
+    // The game parameter values, and the values of the curves for them.
+    InstanceParams params;
+    CurveValues curve;
+    // New curve values wait for the next update.
+    bool values_pending = false;
+    // The sample rate of the sound, after the start command.
+    std::uint32_t sound_rate = 0;
     // The next free slot, while this one is free.
     std::uint32_t next_free = 0;
 };
@@ -152,7 +191,24 @@ class InstancePool {
     // The sound of `start` can be null: the instance then ends at the next
     // update.
     std::uint64_t play(const PlayPlan& plan, const InstanceStart& start,
-                       const SourceTicket& source) noexcept;
+                       const InstanceParams& params, const SourceTicket& source) noexcept;
+
+    // The event of the instance of `handle`. Gives Error::invalid_argument
+    // for a handle that was never given, and Error::stale_handle for an
+    // instance that ended.
+    [[nodiscard]] std::expected<std::uint32_t, Error> event_of(std::uint64_t handle) noexcept;
+
+    // Sets the parameter with the index `param` of the live instance of
+    // `handle` (checked with event_of()) to `value`. Before the start
+    // command, the value applies at once and `curves` gives the new curve
+    // values; after it, the value moves at the next updates.
+    void set_param(std::uint64_t handle, std::uint32_t param, double value,
+                   const CurveSource& curves) noexcept;
+
+    // Moves the parameter values of the instances to their targets over
+    // `seconds`, and plans a change command for each instance whose curve
+    // values change.
+    void step_params(double seconds, const CurveSource& curves) noexcept;
 
     // Stops an instance at the next update, with a fade of `fade_frames`
     // frames, or with the fade out of its event when `event_fade` is true.
@@ -235,6 +291,9 @@ class InstancePool {
     // Stops the sound of the instance whose voice `instance` took, when the
     // mixer can still play it. Gives false when the queue is full.
     [[nodiscard]] bool stop_borrowed_voice(Instance& instance) noexcept;
+    // Sets the curve values of an instance; one that started sends them at
+    // the next update.
+    void set_curve(std::uint32_t index, const CurveValues& curve) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     void add_pending(std::uint32_t index) noexcept;

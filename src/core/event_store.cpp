@@ -9,6 +9,7 @@
 #include "core/host_allocator.hpp"
 #include "core/host_file.hpp"
 #include "core/markers.hpp"
+#include "core/parameters.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -87,7 +88,10 @@ std::size_t folder_length(std::string_view path) noexcept {
 EventStore::EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept
     : allocator_(allocator), settings_(settings), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
       events_(allocator, RKAU_MEMORY_TAG_EVENT), variants_(allocator, RKAU_MEMORY_TAG_EVENT),
-      files_(allocator, RKAU_MEMORY_TAG_EVENT),
+      files_(allocator, RKAU_MEMORY_TAG_EVENT), params_(allocator, RKAU_MEMORY_TAG_EVENT),
+      value_numbers_(allocator, RKAU_MEMORY_TAG_EVENT), curves_(allocator, RKAU_MEMORY_TAG_EVENT),
+      points_(allocator, RKAU_MEMORY_TAG_EVENT), sets_(allocator, RKAU_MEMORY_TAG_EVENT),
+      param_names_(allocator),
       event_names_(allocator, RKAU_MEMORY_TAG_EVENT, EventName{.events = &events_}),
       sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT, SoundPath{.sounds = &sounds_}) {}
 
@@ -167,6 +171,32 @@ std::expected<void, Error> EventStore::add_events(std::string_view path,
     if (const std::expected<void, Error> reserved = files_.reserve_more(1); !reserved) {
         return reserved;
     }
+    // A sound set parameter has one set for each of its values.
+    const std::size_t value_count = definitions.values.size();
+    if (const std::expected<void, Error> reserved = params_.reserve_more(definitions.params.size());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = value_numbers_.reserve_more(value_count);
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = curves_.reserve_more(definitions.curves.size());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = points_.reserve_more(definitions.points.size());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = sets_.reserve_more(value_count); !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved =
+            param_names_.reserve_more(definitions.params.size(), value_count);
+        !reserved) {
+        return reserved;
+    }
     if (const std::expected<void, Error> reserved =
             event_names_.reserve(events_.size() + events.size(), events_.size());
         !reserved) {
@@ -183,38 +213,32 @@ std::expected<void, Error> EventStore::add_events(std::string_view path,
     if (!file) {
         result = std::unexpected(file.error());
     }
-    const std::size_t variants_before = variants_.size();
-    const std::size_t sounds_before = sounds_.size();
+    const LoadMark mark{
+        .variants = variants_.size(),
+        .sounds = sounds_.size(),
+        .params = params_.size(),
+        .values = value_numbers_.size(),
+        .curves = curves_.size(),
+        .points = points_.size(),
+        .sets = sets_.size(),
+        .names = param_names_.mark(),
+    };
     for (std::size_t index = 0; result && index < events.size(); ++index) {
-        const data::EventDefinition& definition = events[index];
-        std::expected<Event, Error> made = make_event(definition);
-        if (!made) {
-            result = std::unexpected(made.error());
+        std::expected<Event, Error> event = make_event(events[index]);
+        if (!event) {
+            result = std::unexpected(event.error());
             break;
         }
-        Event event = *made;
-        // A variant whose sound file cannot be used is left out, with a
-        // warning, so that the event never plays silence for it.
-        for (std::uint32_t variant = 0; result && variant < definition.variant_count; ++variant) {
-            const std::expected<const Sound*, Error> found =
-                find_or_load_sound(path, definition.load,
-                                   definitions.variants[definition.first_variant + variant], sink);
-            if (!found) {
-                result = std::unexpected(found.error());
-            } else if (*found != nullptr) {
-                variants_.push_back_within_capacity(*found);
-                ++event.variant_count;
-            }
-        }
+        result = load_event(path, events[index], definitions, *event, sink);
         if (!result) {
-            release_text(event.name);
-            release_text(event.bus_name);
+            release_text(event->name);
+            release_text(event->bus_name);
             break;
         }
-        added.push_back_within_capacity(event);
+        added.push_back_within_capacity(*event);
     }
     if (!result) {
-        undo_load(added.span(), variants_before, sounds_before);
+        undo_load(added.span(), mark);
         if (file) {
             release_text(*file);
         }
@@ -243,19 +267,147 @@ EventStore::make_event(const data::EventDefinition& definition) const noexcept {
     return Event{
         .name = *name,
         .settings = definition.settings,
-        .first_variant = static_cast<std::uint32_t>(variants_.size()),
-        .variant_count = 0,
-        .last_variant = Event::no_variant,
-        .next_variant = 0,
+        .sounds = SoundSet(),
         .bus_name = *bus_name,
         .bus_position = definition.bus_position,
         .file = static_cast<std::uint32_t>(files_.size()),
         .bus = 0,
+        .first_param = 0,
+        .param_count = 0,
+        .first_curve = 0,
+        .curve_count = 0,
+        .set_param = Event::no_param,
+        .first_set = 0,
     };
 }
 
-void EventStore::undo_load(std::span<Event> added, std::size_t variants_before,
-                           std::size_t sounds_before) noexcept {
+std::expected<void, Error> EventStore::load_event(std::string_view path,
+                                                  const data::EventDefinition& definition,
+                                                  const data::EventFileDefinition& definitions,
+                                                  Event& event,
+                                                  const DiagnosticSink& sink) noexcept {
+    if (const std::expected<void, Error> added = add_params(definition, definitions, event);
+        !added) {
+        return added;
+    }
+    // A variant whose sound file cannot be used is left out, with a
+    // warning, so that the event never plays silence for it.
+    if (const std::expected<void, Error> loaded = load_set(
+            path, definition.load,
+            definitions.variants.span().subspan(definition.first_variant, definition.variant_count),
+            event.sounds, sink);
+        !loaded) {
+        return loaded;
+    }
+    for (std::uint32_t set = 0; set < definition.set_count; ++set) {
+        const data::SoundSetDefinition& set_definition =
+            definitions.sets[definition.first_set + set];
+        if (const std::expected<void, Error> loaded =
+                load_set(path, definition.load,
+                         definitions.variants.span().subspan(set_definition.first_variant,
+                                                             set_definition.variant_count),
+                         sets_[event.first_set + set_definition.value], sink);
+            !loaded) {
+            return loaded;
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> EventStore::add_params(const data::EventDefinition& definition,
+                                                  const data::EventFileDefinition& definitions,
+                                                  Event& event) noexcept {
+    event.first_param = static_cast<std::uint32_t>(params_.size());
+    for (std::uint32_t index = 0; index < definition.param_count; ++index) {
+        const data::ParamDefinition& param = definitions.params[definition.first_param + index];
+        const std::expected<std::uint32_t, Error> name = param_names_.add(param.name);
+        if (!name) {
+            return std::unexpected(name.error());
+        }
+        EventParam added{
+            .id = *name,
+            .kind = param.kind,
+            .min = param.min,
+            .max = param.max,
+            .smoothing_seconds = param.smoothing_seconds,
+            .start_value = param.default_value,
+            .first_value = static_cast<std::uint32_t>(value_numbers_.size()),
+            .value_count = 0,
+        };
+        for (std::uint32_t value = 0; value < param.value_count; ++value) {
+            const std::expected<std::uint32_t, Error> number =
+                param_names_.add_value(*name, definitions.values[param.first_value + value].name);
+            if (!number) {
+                return std::unexpected(number.error());
+            }
+            value_numbers_.push_back_within_capacity(*number);
+            ++added.value_count;
+        }
+        params_.push_back_within_capacity(added);
+        ++event.param_count;
+    }
+    event.first_curve = static_cast<std::uint32_t>(curves_.size());
+    for (std::uint32_t index = 0; index < definition.curve_count; ++index) {
+        const data::CurveDefinition& curve = definitions.curves[definition.first_curve + index];
+        curves_.push_back_within_capacity(EventCurve{
+            .param = curve.param,
+            .target = curve.target,
+            .first_point = static_cast<std::uint32_t>(points_.size()),
+            .point_count = curve.point_count,
+        });
+        points_.append_within_capacity(
+            definitions.points.span().subspan(curve.first_point, curve.point_count));
+        ++event.curve_count;
+    }
+    if (definition.set_count > 0) {
+        event.set_param = definition.set_param;
+        event.first_set = static_cast<std::uint32_t>(sets_.size());
+        const std::uint32_t value_count = params_[event.first_param + event.set_param].value_count;
+        for (std::uint32_t value = 0; value < value_count; ++value) {
+            sets_.push_back_within_capacity(SoundSet());
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> EventStore::load_set(std::string_view path, data::LoadMode mode,
+                                                std::span<const data::VariantDefinition> paths,
+                                                SoundSet& set,
+                                                const DiagnosticSink& sink) noexcept {
+    set.first_variant = static_cast<std::uint32_t>(variants_.size());
+    for (const data::VariantDefinition& variant : paths) {
+        const std::expected<const Sound*, Error> found =
+            find_or_load_sound(path, mode, variant, sink);
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        if (*found != nullptr) {
+            variants_.push_back_within_capacity(*found);
+            ++set.variant_count;
+        }
+    }
+    return {};
+}
+
+SoundSet& EventStore::play_set(Event& event) noexcept {
+    if (event.set_param == Event::no_param) {
+        return event.sounds;
+    }
+    const auto value =
+        static_cast<std::uint32_t>(params_[event.first_param + event.set_param].start_value);
+    SoundSet& set = sets_[event.first_set + value];
+    return set.variant_count > 0 ? set : event.sounds;
+}
+
+void EventStore::undo_load(std::span<Event> added, const LoadMark& mark) noexcept {
+    const std::size_t variants_before = mark.variants;
+    const std::size_t sounds_before = mark.sounds;
+    params_.truncate(mark.params);
+    value_numbers_.truncate(mark.values);
+    curves_.truncate(mark.curves);
+    points_.truncate(mark.points);
+    sets_.truncate(mark.sets);
+    param_names_.undo(mark.names);
     // Out of memory: remove all that this load added.
     for (Event& event : added) {
         release_text(event.name);

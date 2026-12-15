@@ -4,7 +4,7 @@
 #include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
-#include "core/decibels.hpp"
+#include "core/curves.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
@@ -14,6 +14,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
@@ -286,7 +287,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
       markers_(pools.markers), mix_(allocator, settings.sample_rate, settings.channel_count),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
-             settings.channel_count, mix_.ramp_frames()),
+             settings.channel_count, settings.sample_rate, mix_.ramp_frames()),
       streams_(settings.streams), sources_(
                                       SourceMemory{
                                           .decoders = std::as_writable_bytes(pools.decoders),
@@ -401,7 +402,8 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         .max_instances = event_settings.max_instances,
         .at_limit = event_settings.at_limit,
     };
-    const std::span<const Sound* const> variants = events_.variants(found_event);
+    SoundSet& set = events_.play_set(found_event);
+    const std::span<const Sound* const> variants = events_.variants(set);
     // The plan comes first, so that a play that fails draws no random values
     // and does not move the pick on. The decoder and the stream that a
     // variant can need are free before the pick, too.
@@ -423,10 +425,23 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         .rules = rules,
         .voice = VoicePlan(),
         .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
+        .curve = CurveValues(),
     };
+    // Each play copies the start values of the parameters of its event.
+    InstanceParams params;
+    const std::span<ParamState> states(params.values);
+    for (const EventParam& param : events_.params(found_event)) {
+        states[params.count++] = ParamState{
+            .value = param.start_value,
+            .target = param.start_value,
+            .speed = param.smoothing_seconds > 0.0
+                         ? (param.max - param.min) / param.smoothing_seconds
+                         : 0.0,
+        };
+    }
     SourceTicket source;
     if (!variants.empty()) {
-        const PlayValues values = draw_play_values(found_event, random_);
+        const PlayValues values = draw_play_values(found_event, set, random_);
         const SoundData& sound = variants[values.variant]->data;
         // can_reserve() checked that this cannot fail.
         const std::expected<SourceTicket, Error> reserved = sources_.reserve(sound);
@@ -434,18 +449,118 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
             return std::unexpected(reserved.error());
         }
         source = *reserved;
+        start.curve = evaluate_curves(event, params);
         start.voice = VoicePlan{
             .sound = &sound,
             // With no marker queue, the voice reaches no markers.
             .markers = pools_.markers.empty() ? std::span<const MarkerPoint>() : sound.markers,
+            .volume_db = values.volume_db,
             .pitch_semitones = values.pitch_semitones,
-            .gain = gain_of_db(values.volume_db),
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
             .loop = event_settings.loop,
             .bus = found_event.bus,
         };
+        apply_curve_values(start.voice, start.curve);
     }
-    return instances_.play(*plan, start, source);
+    return instances_.play(*plan, start, params, source);
+}
+
+CurveValues Context::evaluate_curves(std::uint32_t event, const InstanceParams& params) noexcept {
+    // The event of an instance exists: events are never removed.
+    const Event& found = **events_.event(event);
+    return rakit::audio::evaluate_curves(
+        events_.curves(found),
+        [this](const EventCurve& curve) noexcept { return events_.points(curve); }, params);
+}
+
+CurveValues Context::evaluate_for(void* user_data, std::uint32_t event,
+                                  const InstanceParams& params) noexcept {
+    return static_cast<Context*>(user_data)->evaluate_curves(event, params);
+}
+
+std::expected<std::uint32_t, Error> Context::find_param(std::string_view name) const noexcept {
+    const std::uint32_t index = events_.param_names().find(name);
+    if (index == ParamNames::not_found) {
+        return std::unexpected(Error::not_found);
+    }
+    return index + 1;
+}
+
+std::expected<std::uint32_t, Error>
+Context::find_param_value(std::uint32_t param, std::string_view name) const noexcept {
+    const ParamNames& names = events_.param_names();
+    if (param == 0 || param > names.param_count()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::uint32_t value = names.find_value(param - 1, name);
+    if (value == ParamNames::not_found) {
+        return std::unexpected(Error::not_found);
+    }
+    return value;
+}
+
+std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, std::uint32_t param,
+                                                                 double value) noexcept {
+    if (param == 0 || param > events_.param_names().param_count()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::span<EventParam> params = events_.params(event);
+    std::uint32_t index = 0;
+    while (index < params.size() && params[index].id != param - 1) {
+        ++index;
+    }
+    if (index == params.size()) {
+        return std::unexpected(Error::not_found);
+    }
+    const EventParam* found = &params[index];
+    if (found->kind == ParamKind::number) {
+        if (std::isnan(value) || value < found->min || value > found->max) {
+            return std::unexpected(Error::invalid_argument);
+        }
+        return ParamValue{.index = index, .value = value};
+    }
+    const std::span<const std::uint32_t> values = events_.values(*found);
+    for (std::size_t position = 0; position < values.size(); ++position) {
+        if (static_cast<double>(values[position]) == value) {
+            return ParamValue{.index = index, .value = static_cast<double>(position)};
+        }
+    }
+    return std::unexpected(Error::invalid_argument);
+}
+
+std::expected<void, Error> Context::set_event_param(std::uint32_t event, std::uint32_t param,
+                                                    double value) noexcept {
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<Event*, Error> found = events_.event(event);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    const std::expected<ParamValue, Error> checked = checked_param(**found, param, value);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    events_.params(**found)[checked->index].start_value = checked->value;
+    return {};
+}
+
+std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, std::uint32_t param,
+                                                       double value) noexcept {
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<std::uint32_t, Error> event = instances_.event_of(instance);
+    if (!event) {
+        return std::unexpected(event.error());
+    }
+    const std::expected<ParamValue, Error> checked =
+        checked_param(**events_.event(*event), param, value);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    instances_.set_param(instance, checked->index, checked->value, curve_source());
+    return {};
 }
 
 std::expected<void, Error> Context::update(double delta_seconds) noexcept {
@@ -458,6 +573,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
+    instances_.step_params(delta_seconds, curve_source());
     instances_.update(game_time_, buses_sent);
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.

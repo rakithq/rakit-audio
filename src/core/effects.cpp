@@ -20,7 +20,7 @@ constexpr double milliseconds_per_second = 1000.0;
 
 } // namespace
 
-Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept : active_(true) {
+BiquadCoefficients butterworth(FilterKind kind, double cutoff_hz, double sample_rate) noexcept {
     // The bilinear transform of the 2-pole Butterworth filter with its
     // cutoff prewarped: the biquad of the Audio EQ Cookbook (Robert
     // Bristow-Johnson) with Q = 1 / sqrt(2). 1 - cos(w) is written as
@@ -36,18 +36,23 @@ Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept :
     const double alpha = std::sin(angle) / std::sqrt(2.0);
     // All coefficients are divided by the first feedback coefficient.
     const double scale = 1.0 / (1.0 + alpha);
+    BiquadCoefficients coefficients;
     if (kind == FilterKind::low_pass) {
-        b0_ = one_minus_cosine * half * scale;
-        b1_ = one_minus_cosine * scale;
+        coefficients.b0 = one_minus_cosine * half * scale;
+        coefficients.b1 = one_minus_cosine * scale;
     } else {
         const double one_plus_cosine = 1.0 + cosine;
-        b0_ = one_plus_cosine * half * scale;
-        b1_ = -one_plus_cosine * scale;
+        coefficients.b0 = one_plus_cosine * half * scale;
+        coefficients.b1 = -one_plus_cosine * scale;
     }
-    b2_ = b0_;
-    a1_ = -(cosine + cosine) * scale;
-    a2_ = (1.0 - alpha) * scale;
+    coefficients.b2 = coefficients.b0;
+    coefficients.a1 = -(cosine + cosine) * scale;
+    coefficients.a2 = (1.0 - alpha) * scale;
+    return coefficients;
 }
+
+Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept
+    : active_(true), coefficients_(butterworth(kind, cutoff_hz, sample_rate)) {}
 
 void Filter::process(float* frames, std::uint32_t frame_count,
                      std::uint32_t channel_count) noexcept {
@@ -55,6 +60,7 @@ void Filter::process(float* frames, std::uint32_t frame_count,
         return;
     }
     const std::span<std::array<double, 2>> states(state_);
+    const BiquadCoefficients& coefficients = coefficients_;
     for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
         std::array<double, 2>& state = states[channel];
         double first = state[0];
@@ -62,9 +68,9 @@ void Filter::process(float* frames, std::uint32_t frame_count,
         float* sample = frames + channel;
         for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
             const auto input = static_cast<double>(*sample);
-            const double out = (b0_ * input) + first;
-            first = (b1_ * input) - (a1_ * out) + second;
-            second = (b2_ * input) - (a2_ * out);
+            const double out = (coefficients.b0 * input) + first;
+            first = (coefficients.b1 * input) - (coefficients.a1 * out) + second;
+            second = (coefficients.b2 * input) - (coefficients.a2 * out);
             *sample = static_cast<float>(out);
             sample += channel_count;
         }
@@ -80,6 +86,98 @@ bool Filter::is_silent() const noexcept {
     return std::ranges::all_of(state_, [](const std::array<double, 2>& state) noexcept {
         return state[0] == 0.0 && state[1] == 0.0;
     });
+}
+
+void VoiceFilter::start(double low_pass_hz, double high_pass_hz, double sample_rate,
+                        std::uint32_t ramp_frames) noexcept {
+    sample_rate_ = sample_rate;
+    ramp_frames_ = ramp_frames;
+    ramp_left_ = 0;
+    start_stage(low_, FilterKind::low_pass, low_pass_hz);
+    start_stage(high_, FilterKind::high_pass, high_pass_hz);
+}
+
+void VoiceFilter::start_stage(Stage& stage, FilterKind kind, double cutoff_hz) const noexcept {
+    stage = Stage();
+    stage.kind = kind;
+    if (cutoff_hz > 0.0) {
+        stage.on = true;
+        stage.cutoff = clamp_cutoff(cutoff_hz);
+        stage.target = stage.cutoff;
+        stage.coefficients = butterworth(kind, stage.cutoff, sample_rate_);
+    }
+}
+
+double VoiceFilter::clamp_cutoff(double cutoff_hz) const noexcept {
+    return std::clamp(cutoff_hz, min_cutoff_hz, max_cutoff_hz(sample_rate_));
+}
+
+void VoiceFilter::set(double low_pass_hz, double high_pass_hz) noexcept {
+    if (low_.on) {
+        low_.target = clamp_cutoff(low_pass_hz);
+    }
+    if (high_.on) {
+        high_.target = clamp_cutoff(high_pass_hz);
+    }
+    ramp_left_ = ramp_frames_;
+}
+
+void VoiceFilter::glide(std::uint32_t frames) noexcept {
+    // The part of the distance in octaves that these frames cover.
+    const double part = static_cast<double>(frames) / static_cast<double>(ramp_left_);
+    ramp_left_ -= frames;
+    for (Stage* stage : {&low_, &high_}) {
+        if (stage->on && stage->cutoff != stage->target) {
+            stage->cutoff = ramp_left_ == 0
+                                ? stage->target
+                                : stage->cutoff * std::pow(stage->target / stage->cutoff, part);
+            stage->coefficients = butterworth(stage->kind, stage->cutoff, sample_rate_);
+        }
+    }
+}
+
+void VoiceFilter::process(float* frames, std::uint32_t frame_count) noexcept {
+    constexpr std::uint32_t channels = 2;
+    while (frame_count > 0) {
+        std::uint32_t part = frame_count;
+        if (ramp_left_ > 0) {
+            part = std::min({part, step_frames, ramp_left_});
+            glide(part);
+        }
+        if (low_.on) {
+            process_stage(low_, frames, part);
+        }
+        if (high_.on) {
+            process_stage(high_, frames, part);
+        }
+        frames += std::size_t{part} * channels;
+        frame_count -= part;
+    }
+}
+
+void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept {
+    constexpr std::uint32_t channels = 2;
+    const BiquadCoefficients& coefficients = stage.coefficients;
+    const std::span<std::array<double, 2>> states(stage.state);
+    for (std::uint32_t channel = 0; channel < channels; ++channel) {
+        std::array<double, 2>& state = states[channel];
+        double first = state[0];
+        double second = state[1];
+        float* sample = frames + channel;
+        for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+            const auto input = static_cast<double>(*sample);
+            const double out = (coefficients.b0 * input) + first;
+            first = (coefficients.b1 * input) - (coefficients.a1 * out) + second;
+            second = (coefficients.b2 * input) - (coefficients.a2 * out);
+            *sample = static_cast<float>(out);
+            sample += channels;
+        }
+        if (std::abs(first) < silent_state && std::abs(second) < silent_state) {
+            first = 0.0;
+            second = 0.0;
+        }
+        state = {first, second};
+    }
 }
 
 Limiter::Limiter(const LimiterSettings& settings, double sample_rate,

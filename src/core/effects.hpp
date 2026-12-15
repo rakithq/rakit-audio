@@ -28,6 +28,20 @@ enum class FilterKind : std::uint8_t {
     high_pass,
 };
 
+// The coefficients of a biquad, divided by its first feedback coefficient.
+struct BiquadCoefficients {
+    double b0 = 1.0;
+    double b1 = 0.0;
+    double b2 = 0.0;
+    double a1 = 0.0;
+    double a2 = 0.0;
+};
+
+// The coefficients of the 2-pole Butterworth filter of `kind` with its
+// cutoff at `cutoff_hz` (see Filter).
+[[nodiscard]] BiquadCoefficients butterworth(FilterKind kind, double cutoff_hz,
+                                             double sample_rate) noexcept;
+
 // A 2-pole Butterworth filter: 12 dB per octave, -3 dB at its cutoff. It is
 // a biquad from the bilinear transform, with the cutoff prewarped, so that
 // the cutoff is exact at each sample rate. The math is in double precision,
@@ -51,14 +65,60 @@ class Filter {
 
   private:
     bool active_ = false;
-    double b0_ = 1.0;
-    double b1_ = 0.0;
-    double b2_ = 0.0;
-    double a1_ = 0.0;
-    double a2_ = 0.0;
+    BiquadCoefficients coefficients_;
     // The two state values of the transposed direct form II, for each
     // channel.
     std::array<std::array<double, 2>, max_channels> state_{};
+};
+
+// The filters of one voice: a low-pass and a high-pass filter, each one on
+// or off for the life of the voice, on the two channels of the voice. A
+// change of a cutoff moves in octaves over a ramp, with new coefficients for
+// each part of step_frames frames.
+class VoiceFilter {
+  public:
+    static constexpr std::uint32_t step_frames = 32;
+
+    // Starts with the cutoffs `low_pass_hz` and `high_pass_hz`, 0 for a
+    // filter that is off, and a state of silence. Each cutoff stays from
+    // min_cutoff_hz to max_cutoff_hz(sample_rate). A change moves over
+    // `ramp_frames` frames.
+    void start(double low_pass_hz, double high_pass_hz, double sample_rate,
+               std::uint32_t ramp_frames) noexcept;
+    // Moves the cutoffs of the filters that are on to new values over the
+    // ramp, from the cutoffs at this time.
+    void set(double low_pass_hz, double high_pass_hz) noexcept;
+    // True when a filter is on.
+    [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }
+    // Filters `frame_count` interleaved frames of 2 channels in place.
+    void process(float* frames, std::uint32_t frame_count) noexcept;
+
+  private:
+    struct Stage {
+        bool on = false;
+        FilterKind kind = FilterKind::low_pass;
+        // The cutoff now and at the end of the ramp.
+        double cutoff = 0.0;
+        double target = 0.0;
+        BiquadCoefficients coefficients;
+        // The two state values of the transposed direct form II, for each
+        // channel.
+        std::array<std::array<double, 2>, 2> state{};
+    };
+
+    // Starts `stage` as the filter `kind` at `cutoff_hz`, or off for 0.
+    void start_stage(Stage& stage, FilterKind kind, double cutoff_hz) const noexcept;
+    // Moves the cutoffs on by `frames` frames of the ramp.
+    void glide(std::uint32_t frames) noexcept;
+    [[nodiscard]] double clamp_cutoff(double cutoff_hz) const noexcept;
+    static void process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept;
+
+    Stage low_;
+    Stage high_;
+    double sample_rate_ = 0.0;
+    std::uint32_t ramp_frames_ = 1;
+    // The frames left of the ramp.
+    std::uint32_t ramp_left_ = 0;
 };
 
 struct LimiterSettings {

@@ -1,0 +1,584 @@
+// Tests of game parameters through the C API: the ids, the values, the
+// curves, the smoothing and the sound sets.
+#include "rakit_audio.h"
+#include "rakit_test.hpp"
+#include "test_host.hpp"
+#include "tone_measure.hpp"
+#include "wav_bytes.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using rakit::test::amplitude_of;
+using rakit::test::butterworth_gain;
+using rakit::test::FilterShape;
+using rakit::test::TestContext;
+using rakit::test::TestHost;
+using rakit::test::WavEncoding;
+using rakit::test::WavSpec;
+
+namespace {
+
+// A float WAV file of 0.01 seconds with the same value in each frame.
+std::string level_wav(double level, std::size_t frames = 480) {
+    return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32},
+                                 std::vector<double>(frames, level));
+}
+
+// Loads `toml` as events.toml, with the sound files a.wav and b.wav.
+rkau_result load_events(rkau_context* context, TestHost& host, std::string_view toml) {
+    host.files.add("a.wav", level_wav(0.5));
+    host.files.add("b.wav", level_wav(0.25));
+    host.files.add("events.toml", std::string(toml));
+    return rkau_event_file_load(context, "events.toml", 11);
+}
+
+rkau_event_id find_event(rkau_context* context, std::string_view name) {
+    rkau_event_id event = 0;
+    rkau_event_find(context, name.data(), name.size(), &event);
+    return event;
+}
+
+// Renders `frames` stereo frames.
+std::vector<float> render(rkau_context* context, std::uint32_t frames) {
+    std::vector<float> samples(std::size_t{frames} * 2, 99.0F);
+    rkau_context_render(context, samples.data(), frames);
+    return samples;
+}
+
+// The left sample of the frame `frame` of the next `frames` frames.
+float left_at(rkau_context* context, std::uint32_t frames, std::uint32_t frame) {
+    return render(context, frames)[std::size_t{frame} * 2];
+}
+
+// The level of a.wav (0.5) after a volume change of `db`.
+float level_at_db(double volume_db) {
+    return static_cast<float>(0.5 * std::pow(10.0, volume_db / 20.0));
+}
+
+// A looping sine tone at `frequency` (a whole number of periods in 4800
+// frames at 48,000 Hz) with the amplitude 0.5, as tone.wav.
+void add_tone(TestHost& host, double frequency) {
+    std::vector<double> tone(4800);
+    for (std::size_t index = 0; index < tone.size(); ++index) {
+        tone[index] = 0.5 * std::sin(2.0 * std::numbers::pi * frequency *
+                                     static_cast<double>(index) / 48000.0);
+    }
+    host.files.add("tone.wav",
+                   rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, tone));
+}
+
+// The amplitude of `frequency` in the left channel of the next `frames`
+// frames, after `settle` frames that are not measured.
+double tone_amplitude(rkau_context* context, double frequency, std::uint32_t settle = 2400,
+                      std::uint32_t frames = 4800) {
+    render(context, settle);
+    const std::vector<float> samples = render(context, frames);
+    std::vector<float> left(frames);
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        left[index] = samples[index * 2];
+    }
+    // The tone has whole periods in 4800 frames, so the phase at the first
+    // measured frame does not change the amplitude.
+    return amplitude_of(left, frequency, 0, 48000.0);
+}
+
+rkau_param_id find_param(rkau_context* context, std::string_view name) {
+    rkau_param_id param = 0;
+    rkau_param_find(context, name.data(), name.size(), &param);
+    return param;
+}
+
+// A looping event "engine" with a.wav and a volume curve from -6 dB to
+// 0 dB over speed 0 to 1, with `smoothing`, and a named parameter "gear".
+constexpr std::string_view engine_events =
+    "[events.engine]\nsounds = ['a.wav']\nloop = true\n"
+    "params.speed = { range = [0, 1], smoothing = SMOOTHING }\n"
+    "params.gear = { values = ['low', 'high'] }\n"
+    "curves = [{ param = 'speed', target = 'volume_db', points = [[0, -6], [1, 0]] }]\n"
+    "[events.horn]\nsounds = ['b.wav']\n";
+
+std::string engine_with_smoothing(double seconds) {
+    std::string text(engine_events);
+    text.replace(text.find("SMOOTHING"), 9, std::to_string(seconds));
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("param find gives one id for each parameter name of all loaded events") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.car]\nsounds = ['a.wav']\n"
+                        "params.speed = { range = [0, 1] }\n"
+                        "params.load = { range = [0, 1] }\n"
+                        "[events.truck]\nsounds = ['b.wav']\n"
+                        "params.speed = { range = [0, 200] }\n") == RKAU_OK);
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    const rkau_param_id load = find_param(context.get(), "load");
+    CHECK(speed != 0);
+    CHECK(load != 0);
+    CHECK(speed != load);
+
+    rkau_param_id missing = 7;
+    CHECK(rkau_param_find(context.get(), "sped", 4, &missing) == RKAU_ERROR_NOT_FOUND);
+    CHECK(missing == 0);
+}
+
+TEST_CASE("param find keeps the ids of earlier files when a later file has the same name") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.car]\nsounds = ['a.wav']\nparams.speed = { range = [0, 1] }\n") ==
+            RKAU_OK);
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    host.files.add("more.toml", "[events.bike]\nsounds = ['b.wav']\n"
+                                "params.gear = { values = ['low', 'high'] }\n"
+                                "params.speed = { range = [0, 50] }\n");
+    REQUIRE(rkau_event_file_load(context.get(), "more.toml", 9) == RKAU_OK);
+    CHECK(find_param(context.get(), "speed") == speed);
+    CHECK(find_param(context.get(), "gear") != 0);
+    CHECK(find_param(context.get(), "gear") != speed);
+}
+
+TEST_CASE("param find finds no name of a file that failed to load") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(load_events(context.get(), host,
+                      "[events.car]\nsounds = ['a.wav']\nparams.speed = { range = [0, 1] }\n"
+                      "pick = 'bad'\n") == RKAU_ERROR_INVALID_FILE);
+    rkau_param_id param = 7;
+    CHECK(rkau_param_find(context.get(), "speed", 5, &param) == RKAU_ERROR_NOT_FOUND);
+    CHECK(param == 0);
+}
+
+TEST_CASE("param find gives invalid argument for a null context, name or output") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkau_param_id param = 7;
+    CHECK(rkau_param_find(nullptr, "a", 1, &param) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(param == 0);
+    param = 7;
+    CHECK(rkau_param_find(context.get(), nullptr, 1, &param) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(param == 0);
+    CHECK(rkau_param_find(context.get(), "a", 1, nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("param find value gives one number for each value name of a parameter") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.step]\nsounds = ['a.wav']\n"
+                        "params.surface = { values = ['stone', 'grass'] }\n"
+                        "params.shoe = { values = ['grass', 'boot'] }\n"
+                        "[events.slide]\nsounds = ['b.wav']\n"
+                        "params.surface = { values = ['snow', 'grass'] }\n") == RKAU_OK);
+    const rkau_param_id surface = find_param(context.get(), "surface");
+    const rkau_param_id shoe = find_param(context.get(), "shoe");
+    const auto value = [&](rkau_param_id param, std::string_view name) {
+        std::uint32_t number = 99;
+        const rkau_result result =
+            rkau_param_find_value(context.get(), param, name.data(), name.size(), &number);
+        return result == RKAU_OK ? static_cast<int>(number) : -static_cast<int>(result);
+    };
+    CHECK(value(surface, "stone") == 0);
+    CHECK(value(surface, "grass") == 1);
+    CHECK(value(surface, "snow") == 2);
+    CHECK(value(shoe, "grass") == 0);
+    CHECK(value(shoe, "boot") == 1);
+    CHECK(value(shoe, "stone") == -RKAU_ERROR_NOT_FOUND);
+    CHECK(value(surface, "") == -RKAU_ERROR_NOT_FOUND);
+}
+
+TEST_CASE("param find value gives not found for a number parameter and invalid argument for a "
+          "bad id") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.car]\nsounds = ['a.wav']\n"
+                        "params.speed = { range = [0, 1] }\n") == RKAU_OK);
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    std::uint32_t number = 99;
+    CHECK(rkau_param_find_value(context.get(), speed, "fast", 4, &number) == RKAU_ERROR_NOT_FOUND);
+    CHECK(number == 0);
+    number = 99;
+    CHECK(rkau_param_find_value(context.get(), 0, "fast", 4, &number) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(number == 0);
+    CHECK(rkau_param_find_value(context.get(), speed + 1, "fast", 4, &number) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_param_find_value(nullptr, speed, "fast", 4, &number) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_param_find_value(context.get(), speed, nullptr, 4, &number) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_param_find_value(context.get(), speed, "fast", 4, nullptr) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("param curves give the volume of the default value when the game sets nothing") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.engine]\nsounds = ['a.wav']\nloop = true\n"
+                        "params.speed = { range = [0, 1], default = 0.5 }\n"
+                        "curves = [{ param = 'speed', target = 'volume_db', "
+                        "points = [[0, -6], [1, 0]] }]\n") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "engine"), nullptr) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    // Half way: -3 dB.
+    CHECK(std::fabs(left_at(context.get(), 64, 32) - level_at_db(-3.0)) < 1e-5F);
+
+    TestHost other_host;
+    const TestContext other(other_host);
+    REQUIRE(load_events(other.get(), other_host,
+                        "[events.idle]\nsounds = ['a.wav']\nloop = true\n"
+                        "params.speed = { range = [0, 1] }\n"
+                        "curves = [{ param = 'speed', target = 'volume_db', "
+                        "points = [[0, -6], [1, 0]] }]\n") == RKAU_OK);
+    REQUIRE(rkau_event_play(other.get(), find_event(other.get(), "idle"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(other.get(), 0.0F) == RKAU_OK);
+    CHECK(std::fabs(left_at(other.get(), 64, 32) - level_at_db(-6.0)) < 1e-5F);
+}
+
+TEST_CASE("param event set changes the start value of later plays") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host, engine_with_smoothing(0.0)) == RKAU_OK);
+    const rkau_event_id engine = find_event(context.get(), "engine");
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    rkau_instance first = 0;
+    REQUIRE(rkau_event_play(context.get(), engine, &first) == RKAU_OK);
+    CHECK(rkau_event_set_param(context.get(), engine, speed, 1.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    // The instance that played before the set keeps -6 dB.
+    CHECK(std::fabs(left_at(context.get(), 64, 32) - level_at_db(-6.0)) < 1e-5F);
+    REQUIRE(rkau_instance_stop(context.get(), first, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), engine, nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(std::fabs(left_at(context.get(), 64, 32) - level_at_db(0.0)) < 1e-5F);
+}
+
+TEST_CASE("param instance set before the start applies at once, with no smoothing") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host, engine_with_smoothing(10.0)) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "engine"), &instance) ==
+            RKAU_OK);
+    CHECK(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "speed"),
+                                  0.5F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(std::fabs(left_at(context.get(), 64, 32) - level_at_db(-3.0)) < 1e-5F);
+}
+
+namespace {
+
+// A context with engine_events and a second file whose event "boat" has
+// the parameters "wind" and "gear" (with the value "reverse"), and one
+// playing instance of "engine".
+// Loads engine_events and more.toml into `context`.
+bool load_set_events(rkau_context* context, TestHost& host) {
+    host.files.add("more.toml", "[events.boat]\nsounds = ['b.wav']\n"
+                                "params.wind = { range = [0, 1] }\n"
+                                "params.gear = { values = ['reverse'] }\n");
+    return load_events(context, host, engine_with_smoothing(0.0)) == RKAU_OK &&
+           rkau_event_file_load(context, "more.toml", 9) == RKAU_OK;
+}
+
+std::uint32_t find_value(rkau_context* context, rkau_param_id param, std::string_view name) {
+    std::uint32_t value = 0;
+    rkau_param_find_value(context, param, name.data(), name.size(), &value);
+    return value;
+}
+
+rkau_instance play(rkau_context* context, rkau_event_id event) {
+    rkau_instance instance = 0;
+    rkau_event_play(context, event, &instance);
+    return instance;
+}
+
+struct SetFixture {
+    TestHost host;
+    TestContext context{host};
+    bool loaded = load_set_events(context.get(), host);
+    rkau_event_id engine = find_event(context.get(), "engine");
+    rkau_param_id speed = find_param(context.get(), "speed");
+    rkau_param_id gear = find_param(context.get(), "gear");
+    rkau_param_id wind = find_param(context.get(), "wind");
+    std::uint32_t high = find_value(context.get(), gear, "high");
+    std::uint32_t reverse = find_value(context.get(), gear, "reverse");
+    rkau_instance instance = play(context.get(), engine);
+
+    // The result of the set on the event and on the instance, or
+    // RKAU_ERROR_FILE_WRITE when they differ.
+    rkau_result set_both(rkau_param_id param, float value) const {
+        const rkau_result on_event = rkau_event_set_param(context.get(), engine, param, value);
+        const rkau_result on_instance =
+            rkau_instance_set_param(context.get(), instance, param, value);
+        return on_event == on_instance ? on_event : RKAU_ERROR_FILE_WRITE;
+    }
+};
+
+} // namespace
+
+TEST_CASE("param set gives invalid argument for a number outside the range") {
+    const SetFixture fixture;
+    REQUIRE((fixture.loaded && fixture.instance != 0));
+    CHECK(fixture.set_both(fixture.speed, 1.5F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.speed, -0.01F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.speed, NAN) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.speed, INFINITY) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.speed, 0.0F) == RKAU_OK);
+    CHECK(fixture.set_both(fixture.speed, 1.0F) == RKAU_OK);
+}
+
+TEST_CASE("param set gives invalid argument for a value number that the event does not have") {
+    const SetFixture fixture;
+    REQUIRE((fixture.loaded && fixture.instance != 0));
+    CHECK(fixture.set_both(fixture.gear, static_cast<float>(fixture.reverse)) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.gear, 0.5F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.gear, -1.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.gear, static_cast<float>(fixture.high)) == RKAU_OK);
+}
+
+TEST_CASE("param set gives not found for a parameter of another event and invalid argument for "
+          "a bad id") {
+    const SetFixture fixture;
+    REQUIRE((fixture.loaded && fixture.instance != 0));
+    CHECK(fixture.set_both(fixture.wind, 0.0F) == RKAU_ERROR_NOT_FOUND);
+    CHECK(fixture.set_both(0, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(fixture.set_both(fixture.wind + 1, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("param set gives invalid argument for a bad context, event or handle") {
+    const SetFixture fixture;
+    rkau_context* context = fixture.context.get();
+    CHECK(rkau_event_set_param(nullptr, fixture.engine, fixture.speed, 0.0F) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_set_param(context, 0, fixture.speed, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_set_param(context, 99, fixture.speed, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_set_param(nullptr, fixture.instance, fixture.speed, 0.0F) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_set_param(context, 0, fixture.speed, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_instance_set_param(context, fixture.instance + 1, fixture.speed, 0.0F) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("param instance set gives stale handle for an instance that ended") {
+    const SetFixture fixture;
+    rkau_context* context = fixture.context.get();
+    REQUIRE(rkau_instance_stop(context, fixture.instance, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context, 0.0F) == RKAU_OK);
+    CHECK(rkau_instance_set_param(context, fixture.instance, fixture.speed, 0.0F) ==
+          RKAU_ERROR_STALE_HANDLE);
+}
+
+TEST_CASE("param set that fails keeps the value that was set before") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host, engine_with_smoothing(0.0)) == RKAU_OK);
+    const rkau_event_id engine = find_event(context.get(), "engine");
+    const rkau_param_id speed = find_param(context.get(), "speed");
+    REQUIRE(rkau_event_set_param(context.get(), engine, speed, 0.5F) == RKAU_OK);
+    CHECK(rkau_event_set_param(context.get(), engine, speed, 2.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), engine, &instance) == RKAU_OK);
+    CHECK(rkau_instance_set_param(context.get(), instance, speed, NAN) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(std::fabs(left_at(context.get(), 64, 32) - level_at_db(-3.0)) < 1e-5F);
+}
+
+TEST_CASE("param smoothing moves the value over time and the volume follows the curve") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The full range in 1 second.
+    REQUIRE(load_events(context.get(), host, engine_with_smoothing(1.0)) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "engine"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(std::fabs(left_at(context.get(), 480, 400) - level_at_db(-6.0)) < 1e-5F);
+    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "speed"),
+                                    1.0F) == RKAU_OK);
+    // Each update of 0.25 seconds moves the value by 0.25: -4.5, -3, -1.5
+    // and 0 dB, then no more change.
+    const std::vector<double> expected_db = {-4.5, -3.0, -1.5, 0.0, 0.0};
+    for (const double volume_db : expected_db) {
+        REQUIRE(rkau_context_update(context.get(), 0.25F) == RKAU_OK);
+        CHECK(std::fabs(left_at(context.get(), 480, 400) - level_at_db(volume_db)) < 1e-5F);
+    }
+}
+
+TEST_CASE("param change ramps the volume in a straight line over 5 ms") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host, engine_with_smoothing(0.0)) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "engine"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    render(context.get(), 64);
+    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "speed"),
+                                    1.0F) == RKAU_OK);
+    // With no smoothing, the next update sends the new volume.
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const std::vector<float> samples = render(context.get(), 480);
+    const float before = level_at_db(-6.0);
+    const float after = level_at_db(0.0);
+    // 5 ms is 240 frames at 48,000 Hz; frame N has N + 1 steps of the ramp.
+    for (const std::uint32_t frame : {0U, 119U, 238U, 239U, 300U}) {
+        const float part = std::fmin(static_cast<float>(frame + 1) / 240.0F, 1.0F);
+        CHECK(std::fabs(samples[std::size_t{frame} * 2] - (before + ((after - before) * part))) <
+              1e-5F);
+    }
+}
+
+TEST_CASE("param pitch curve changes the play speed at the start and while it plays") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // A ramp: frame N has the value N / 4800, so the change from one output
+    // frame to the next tells the play speed.
+    std::vector<double> ramp(4800);
+    for (std::size_t index = 0; index < ramp.size(); ++index) {
+        ramp[index] = static_cast<double>(index) / 4800.0;
+    }
+    host.files.add("ramp.wav",
+                   rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, ramp));
+    host.files.add("events.toml", "[events.siren]\nsounds = ['ramp.wav']\n"
+                                  "params.speed = { range = [0, 1], default = 1 }\n"
+                                  "curves = [{ param = 'speed', target = 'pitch_semitones', "
+                                  "points = [[0, 0], [1, 12]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "siren"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const std::vector<float> fast = render(context.get(), 64);
+    CHECK(std::fabs(fast[20] - (20.0F / 4800.0F)) < 1e-6F);
+    CHECK(std::fabs(fast[22] - fast[20] - (2.0F / 4800.0F)) < 1e-6F);
+    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "speed"),
+                                    0.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const std::vector<float> slow = render(context.get(), 64);
+    // It goes on from frame 128 of the sound at the normal speed.
+    CHECK(std::fabs(slow[0] - (128.0F / 4800.0F)) < 1e-6F);
+    CHECK(std::fabs(slow[2] - slow[0] - (1.0F / 4800.0F)) < 1e-6F);
+}
+
+TEST_CASE("param low-pass curve filters the voice with a Butterworth filter") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_tone(host, 4000.0);
+    host.files.add("events.toml", "[events.muffled]\nsounds = ['tone.wav']\nloop = true\n"
+                                  "params.depth = { range = [0, 1] }\n"
+                                  "curves = [{ param = 'depth', target = 'low_pass_hz', "
+                                  "points = [[0, 1000], [1, 8000]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "muffled"), &instance) ==
+            RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const double low = butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, 48000.0);
+    CHECK(std::fabs(tone_amplitude(context.get(), 4000.0) - (0.5 * low)) < 1e-4);
+    // Half way in octaves: sqrt(1000 * 8000) Hz.
+    REQUIRE(rkau_instance_set_param(context.get(), instance, find_param(context.get(), "depth"),
+                                    0.5F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const double middle =
+        butterworth_gain(FilterShape::low_pass, 4000.0, std::sqrt(8000000.0), 48000.0);
+    CHECK(std::fabs(tone_amplitude(context.get(), 4000.0) - (0.5 * middle)) < 1e-4);
+}
+
+TEST_CASE("param high-pass curve filters the voice with a Butterworth filter") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_tone(host, 4000.0);
+    host.files.add("events.toml", "[events.thin]\nsounds = ['tone.wav']\nloop = true\n"
+                                  "params.depth = { range = [0, 1] }\n"
+                                  "curves = [{ param = 'depth', target = 'high_pass_hz', "
+                                  "points = [[0, 8000], [1, 1000]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "thin"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const double high = butterworth_gain(FilterShape::high_pass, 4000.0, 8000.0, 48000.0);
+    CHECK(std::fabs(tone_amplitude(context.get(), 4000.0) - (0.5 * high)) < 1e-4);
+}
+
+TEST_CASE("param filter curves use the lowest low-pass and the highest high-pass cutoff") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_tone(host, 4000.0);
+    host.files.add("events.toml", "[events.both]\nsounds = ['tone.wav']\nloop = true\n"
+                                  "params.a = { range = [0, 1] }\nparams.b = { range = [0, 1] }\n"
+                                  "[[events.both.curves]]\nparam = 'a'\ntarget = 'low_pass_hz'\n"
+                                  "points = [[0, 6000]]\n"
+                                  "[[events.both.curves]]\nparam = 'b'\ntarget = 'low_pass_hz'\n"
+                                  "points = [[0, 3000]]\n"
+                                  "[[events.both.curves]]\nparam = 'a'\ntarget = 'high_pass_hz'\n"
+                                  "points = [[0, 100]]\n"
+                                  "[[events.both.curves]]\nparam = 'b'\ntarget = 'high_pass_hz'\n"
+                                  "points = [[0, 500]]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "both"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const double expected = 0.5 * butterworth_gain(FilterShape::low_pass, 4000.0, 3000.0, 48000.0) *
+                            butterworth_gain(FilterShape::high_pass, 4000.0, 500.0, 48000.0);
+    CHECK(std::fabs(tone_amplitude(context.get(), 4000.0) - expected) < 1e-4);
+}
+
+TEST_CASE("param filter cutoff stays at most 0.45 times the output rate") {
+    TestHost host;
+    rkau_context_desc desc = host.context_desc();
+    desc.sample_rate = 16000;
+    const TestContext context(desc);
+    REQUIRE(context.ok());
+    // 2000 Hz at 16,000 Hz: 8 frames for each period.
+    std::vector<double> tone(1600);
+    for (std::size_t index = 0; index < tone.size(); ++index) {
+        tone[index] =
+            0.5 * std::sin(2.0 * std::numbers::pi * 2000.0 * static_cast<double>(index) / 16000.0);
+    }
+    host.files.add("tone.wav",
+                   rakit::test::make_wav(
+                       WavSpec{.encoding = WavEncoding::float32, .sample_rate = 16000}, tone));
+    host.files.add("events.toml", "[events.top]\nsounds = ['tone.wav']\nloop = true\n"
+                                  "params.a = { range = [0, 1] }\n"
+                                  "curves = [{ param = 'a', target = 'high_pass_hz', "
+                                  "points = [[0, 20000]] }]\n");
+    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "top"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    render(context.get(), 800);
+    const std::vector<float> samples = render(context.get(), 1600);
+    std::vector<float> left(1600);
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        left[index] = samples[index * 2];
+    }
+    const double expected = 0.5 * butterworth_gain(FilterShape::high_pass, 2000.0, 7200.0, 16000.0);
+    CHECK(std::fabs(amplitude_of(left, 2000.0, 0, 16000.0) - expected) < 1e-4);
+}

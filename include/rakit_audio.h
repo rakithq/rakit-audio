@@ -782,6 +782,35 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   bus, with a warning: at rkau_mix_load for an event that loaded before
  *   the mix, and at this load after it. Before a mix loads, the event plays
  *   on the master bus with no warning.
+ * * - `params`: the game parameters of the event, at most 8, each a table
+ *   [events.NAME.params.PARAM]. A number parameter has `range` = [min, max]
+ *   (min less than max), `default` (a number in the range; the default is
+ *   min) and `smoothing` (the seconds that a change across the full range
+ *   takes, 0 or more; the default 0 applies a change at the next update).
+ *   A named parameter has `values` = a list of 1 to 32 different names and
+ *   `default` (one of them; the default is the first). The game finds a
+ *   parameter with rkau_param_find and sets it with rkau_event_set_param
+ *   and rkau_instance_set_param.
+ * - `curves`: a list of at most 16 tables [[events.NAME.curves]], each with
+ *   `param` (a number parameter of the event), `target` ("volume_db",
+ *   "pitch_semitones", "low_pass_hz" or "high_pass_hz") and `points` (1 to
+ *   64 pairs [x, y], x in the range and going up; y from -96 to 24 dB, from
+ *   -24 to 24 semitones, or from 10 to 20000 Hz). Between two points the
+ *   value moves in a straight line in dB, in semitones, or in octaves for
+ *   Hz. Before the first point and after the last one, it stays at the
+ *   value of that point. The dB and semitone values of all curves add to
+ *   the random `volume_db` and `pitch_semitones` of the instance, and each
+ *   sum stays inside the limits of its key. A voice of an event with a
+ *   "low_pass_hz" or "high_pass_hz" curve has a 2-pole Butterworth filter
+ *   (12 dB per octave), with the lowest low-pass cutoff and the highest
+ *   high-pass cutoff of the curves, at most 0.45 times the sample rate of
+ *   the context. A change of a voice value moves over 5 ms in the mixer.
+ * - `sound_sets`: a table with `param` (a named parameter of the event) and
+ *   a list of paths for each value of the parameter that has its own
+ *   variants, in the form of `sounds`. A play uses the sound set of the
+ *   value of the parameter at the play, or the `sounds` of the event for a
+ *   value with no set. Each set picks its variants on its own (`pick`).
+ *   The other keys of the event apply to all sets.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
@@ -861,6 +890,92 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);
+
+/* ------------------------------------------------------------------------
+ * Game parameters
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a game parameter of the events of a context. One id is for
+ * all events that have a parameter with the same name. 0 is never a
+ * parameter id.
+ */
+typedef uint32_t rkau_param_id;
+
+/**
+ * @brief Finds a game parameter by its name (`params` in
+ * rkau_event_file_load). Call it once, not for each frame.
+ *
+ * @param context The context.
+ * @param name The name of the parameter (UTF-8, `name_length` bytes, with
+ * no terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_param Gets the id of the parameter, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND
+ * (no loaded event has a parameter with this name).
+ */
+RKAU_API rkau_result rkau_param_find(rkau_context* context, const char* name, size_t name_length,
+                                     rkau_param_id* out_param);
+
+/**
+ * @brief Finds the number of a value name of a named parameter, for
+ * rkau_event_set_param and rkau_instance_set_param. One number is for the
+ * name in all events that have the parameter. Call it once, not for each
+ * frame.
+ *
+ * @param context The context.
+ * @param param An id from rkau_param_find.
+ * @param name The value name (UTF-8, `name_length` bytes, with no
+ * terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_value Gets the number of the value, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that
+ * rkau_param_find never gave) or RKAU_ERROR_NOT_FOUND (no loaded event has
+ * this value name for the parameter).
+ */
+RKAU_API rkau_result rkau_param_find_value(rkau_context* context, rkau_param_id param,
+                                           const char* name, size_t name_length,
+                                           uint32_t* out_value);
+
+/**
+ * @brief Sets the start value of a game parameter for the later plays of a
+ * sound event. Each play copies the start values of its event; until the
+ * game sets one, the start value is the `default` of the parameter. The
+ * value of a named parameter is a number from rkau_param_find_value.
+ *
+ * @param context The context.
+ * @param event An id from rkau_event_find.
+ * @param param An id from rkau_param_find.
+ * @param value A number in the range of the parameter, or a value number.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that a
+ * find never gave, a value outside the range, NaN, a value number that
+ * the event does not have, and a call from a stream callback) or
+ * RKAU_ERROR_NOT_FOUND (the event has no such parameter). On failure,
+ * nothing changes.
+ */
+RKAU_API rkau_result rkau_event_set_param(rkau_context* context, rkau_event_id event,
+                                          rkau_param_id param, float value);
+
+/**
+ * @brief Sets the value of a game parameter of an event instance. Before
+ * the instance starts (rkau_context_update), the value applies at once. After
+ * it, a number value moves to the new value at the speed of the `smoothing`
+ * of the parameter, in each rkau_context_update, and the curves of the
+ * event change the voice. A named value changes no sound that plays: the
+ * sound set is picked at the play.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param param An id from rkau_param_find.
+ * @param value A number in the range of the parameter, or a value number.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (as for
+ * rkau_event_set_param, and for the handle 0 and a handle that
+ * rkau_event_play never gave), RKAU_ERROR_STALE_HANDLE or
+ * RKAU_ERROR_NOT_FOUND (the event of the instance has no such parameter).
+ * On failure, nothing changes.
+ */
+RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instance instance,
+                                             rkau_param_id param, float value);
 
 /* ------------------------------------------------------------------------
  * Event instances

@@ -42,6 +42,7 @@ add_library(rakit_audio_core OBJECT
     src/core/decimal.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/param_names.cpp
     src/core/instance_pool.cpp
     src/core/mix.cpp
     src/core/mixer.cpp
@@ -69,6 +70,7 @@ set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
 add_library(rakit_audio
     src/capi/context.cpp
     src/capi/event.cpp
+    src/capi/param.cpp
     src/capi/mix.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_audio_core>)
