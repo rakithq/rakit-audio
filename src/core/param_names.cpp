@@ -4,6 +4,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/name_index.hpp"
+#include "core/parameters.hpp"
 #include "rakit_audio.h"
 
 #include <cstddef>
@@ -44,9 +45,13 @@ std::expected<void, Error> ParamNames::reserve_more(std::size_t params,
     return value_index_.reserve(values_.size() + values, values_.size());
 }
 
-std::expected<std::uint32_t, Error> ParamNames::add(std::string_view name) noexcept {
+std::expected<std::uint32_t, Error> ParamNames::add(std::string_view name,
+                                                    ParamKind kind) noexcept {
     const std::uint32_t found = find(name);
     if (found != not_found) {
+        if (params_[found].kind != kind) {
+            return std::unexpected(Error::invalid_file);
+        }
         return found;
     }
     const std::expected<Name, Error> text = copy(name);
@@ -54,7 +59,7 @@ std::expected<std::uint32_t, Error> ParamNames::add(std::string_view name) noexc
         return std::unexpected(text.error());
     }
     const auto position = static_cast<std::uint32_t>(params_.size());
-    params_.push_back_within_capacity(Param{.name = *text, .value_count = 0});
+    params_.push_back_within_capacity(Param{.name = *text, .kind = kind, .value_count = 0});
     param_index_.insert(position);
     return position;
 }

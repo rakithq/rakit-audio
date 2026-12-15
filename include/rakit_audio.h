@@ -790,7 +790,9 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   A named parameter has `values` = a list of 1 to 32 different names and
  *   `default` (one of them; the default is the first). The game finds a
  *   parameter with rkau_param_find and sets it with rkau_event_set_param
- *   and rkau_instance_set_param.
+ *   and rkau_instance_set_param. One parameter name has one kind in all
+ *   events: a parameter with a range whose name has values in an earlier
+ *   event (or the other way) is an error.
  * - `curves`: a list of at most 16 tables [[events.NAME.curves]], each with
  *   `param` (a number parameter of the event), `target` ("volume_db",
  *   "pitch_semitones", "low_pass_hz" or "high_pass_hz") and `points` (1 to
@@ -930,7 +932,8 @@ RKAU_API rkau_result rkau_param_find(rkau_context* context, const char* name, si
  * @param name The value name (UTF-8, `name_length` bytes, with no
  * terminating zero).
  * @param name_length The length of `name` in bytes.
- * @param out_value Gets the number of the value, or 0 on failure.
+ * @param out_value Gets the number of the value, 1 or more, or 0 on failure:
+ * 0 is never a value number.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that
  * rkau_param_find never gave) or RKAU_ERROR_NOT_FOUND (no loaded event has
  * this value name for the parameter).

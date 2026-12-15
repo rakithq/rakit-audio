@@ -286,7 +286,7 @@ std::expected<void, Error> EventStore::load_event(std::string_view path,
                                                   const data::EventFileDefinition& definitions,
                                                   Event& event,
                                                   const DiagnosticSink& sink) noexcept {
-    if (const std::expected<void, Error> added = add_params(definition, definitions, event);
+    if (const std::expected<void, Error> added = add_params(definition, definitions, event, sink);
         !added) {
         return added;
     }
@@ -316,12 +316,24 @@ std::expected<void, Error> EventStore::load_event(std::string_view path,
 
 std::expected<void, Error> EventStore::add_params(const data::EventDefinition& definition,
                                                   const data::EventFileDefinition& definitions,
-                                                  Event& event) noexcept {
+                                                  Event& event,
+                                                  const DiagnosticSink& sink) noexcept {
     event.first_param = static_cast<std::uint32_t>(params_.size());
     for (std::uint32_t index = 0; index < definition.param_count; ++index) {
         const data::ParamDefinition& param = definitions.params[definition.first_param + index];
-        const std::expected<std::uint32_t, Error> name = param_names_.add(param.name);
+        const std::expected<std::uint32_t, Error> name = param_names_.add(param.name, param.kind);
         if (!name) {
+            if (name.error() == Error::invalid_file) {
+                sink.report(Severity::error, param.position,
+                            MessageBuilder()
+                                .append("the parameter '")
+                                .append(param.name)
+                                .append(param.kind == ParamKind::number
+                                            ? "' has values in another event"
+                                            : "' has a range in another event")
+                                .append("; one parameter name has one kind in all events")
+                                .view());
+            }
             return std::unexpected(name.error());
         }
         EventParam added{

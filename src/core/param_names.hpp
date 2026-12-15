@@ -7,6 +7,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/name_index.hpp"
+#include "core/parameters.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -49,8 +50,11 @@ class ParamNames {
     // name gets no memory.
     [[nodiscard]] std::expected<void, Error> reserve_more(std::size_t params,
                                                           std::size_t values) noexcept;
-    // The index of the parameter with `name`, which is added when it is new.
-    [[nodiscard]] std::expected<std::uint32_t, Error> add(std::string_view name) noexcept;
+    // The index of the parameter with `name` and `kind`, which is added
+    // when it is new. Gives Error::invalid_file when the name has the other
+    // kind: one name has one kind in all events.
+    [[nodiscard]] std::expected<std::uint32_t, Error> add(std::string_view name,
+                                                          ParamKind kind) noexcept;
     // The number of the value `name` of the parameter `param`, which is
     // added when it is new.
     [[nodiscard]] std::expected<std::uint32_t, Error> add_value(std::uint32_t param,
@@ -70,6 +74,7 @@ class ParamNames {
     };
     struct Param {
         Name name;
+        ParamKind kind = ParamKind::number;
         // The value names of the parameter so far.
         std::uint32_t value_count = 0;
     };

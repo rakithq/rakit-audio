@@ -260,10 +260,12 @@ class EventStore {
                const DiagnosticSink& sink) noexcept;
     // Adds the parameters and curves of `definition` to `event`, with the
     // names of its parameters. Call add_events() first, which reserves the
-    // room.
+    // room. Gives Error::invalid_file, with an error to `sink`, for a
+    // parameter name that has the other kind in another event.
     [[nodiscard]] std::expected<void, Error>
     add_params(const data::EventDefinition& definition,
-               const data::EventFileDefinition& definitions, Event& event) noexcept;
+               const data::EventFileDefinition& definitions, Event& event,
+               const DiagnosticSink& sink) noexcept;
     // Loads the variants of `paths` into `set`.
     [[nodiscard]] std::expected<void, Error>
     load_set(std::string_view path, data::LoadMode mode,

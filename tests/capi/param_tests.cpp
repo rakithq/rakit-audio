@@ -228,11 +228,12 @@ TEST_CASE("param find value gives one number for each value name of a parameter"
             rkau_param_find_value(context.get(), param, name.data(), name.size(), &number);
         return result == RKAU_OK ? static_cast<int>(number) : -static_cast<int>(result);
     };
-    CHECK(value(surface, "stone") == 0);
-    CHECK(value(surface, "grass") == 1);
-    CHECK(value(surface, "snow") == 2);
-    CHECK(value(shoe, "grass") == 0);
-    CHECK(value(shoe, "boot") == 1);
+    // Value numbers start at 1, so that 0 is never a value number.
+    CHECK(value(surface, "stone") == 1);
+    CHECK(value(surface, "grass") == 2);
+    CHECK(value(surface, "snow") == 3);
+    CHECK(value(shoe, "grass") == 1);
+    CHECK(value(shoe, "boot") == 2);
     CHECK(value(shoe, "stone") == -RKAU_ERROR_NOT_FOUND);
     CHECK(value(surface, "") == -RKAU_ERROR_NOT_FOUND);
 }
@@ -997,7 +998,7 @@ TEST_CASE("param value numbers of a name can differ from its place in the values
     host.files.add("first.toml", "[events.slide]\nsounds = ['c.wav']\n"
                                  "params.surface = { values = ['mud', 'grass'] }\n");
     REQUIRE(rkau_event_file_load(context.get(), "first.toml", 10) == RKAU_OK);
-    // "stone" is the value number 2, but the second value of "step".
+    // "stone" is the value number 3, but the second value of "step".
     REQUIRE(load_events(context.get(), host,
                         "[events.step]\nsounds = ['c.wav']\n"
                         "params.surface = { values = ['grass', 'stone'] }\n"
@@ -1005,10 +1006,12 @@ TEST_CASE("param value numbers of a name can differ from its place in the values
                         "}\n") == RKAU_OK);
     const rkau_event_id step = find_event(context.get(), "step");
     const rkau_param_id surface = find_param(context.get(), "surface");
-    REQUIRE(find_value(context.get(), surface, "stone") == 2);
+    REQUIRE(find_value(context.get(), surface, "stone") == 3);
     CHECK(play_level(context.get(), step) == 0.25F);
-    REQUIRE(rkau_event_set_param(context.get(), step, surface, 2.0F) == RKAU_OK);
+    REQUIRE(rkau_event_set_param(context.get(), step, surface, 3.0F) == RKAU_OK);
     CHECK(play_level(context.get(), step) == 0.5F);
+    // 1 is "mud", which "step" does not have, and 0 is no value.
+    CHECK(rkau_event_set_param(context.get(), step, surface, 1.0F) == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_event_set_param(context.get(), step, surface, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
 }
 
@@ -1055,7 +1058,7 @@ TEST_CASE("param names of a load that runs out of memory are not found after it"
         const rkau_result found = rkau_param_find(context.get(), "surface", 7, &param);
         CHECK(found == (loaded ? RKAU_OK : RKAU_ERROR_NOT_FOUND));
         if (loaded) {
-            CHECK(find_value(context.get(), param, "grass") == 1);
+            CHECK(find_value(context.get(), param, "grass") == 2);
             CHECK(play_level(context.get(), find_event(context.get(), "step")) ==
                   level_at_db(-6.0));
         }
@@ -1129,7 +1132,7 @@ TEST_CASE("param find value gives no value of another parameter with the same na
         }
     }
     CHECK(found == 0);
-    CHECK(find_value(context.get(), find_param(context.get(), "p0"), "x31") == 31);
+    CHECK(find_value(context.get(), find_param(context.get(), "p0"), "x31") == 32);
 }
 
 TEST_CASE("param value numbers after a load that ran out of memory start where they were") {
@@ -1150,8 +1153,8 @@ TEST_CASE("param value numbers after a load that ran out of memory start where t
     }
     REQUIRE(result == RKAU_OK);
     const rkau_param_id surface = find_param(context.get(), "surface");
-    CHECK(find_value(context.get(), surface, "grass") == 1);
-    CHECK(find_value(context.get(), surface, "snow") == 2);
+    CHECK(find_value(context.get(), surface, "grass") == 2);
+    CHECK(find_value(context.get(), surface, "snow") == 3);
 }
 
 namespace {
@@ -1317,4 +1320,58 @@ TEST_CASE("param curve over the widest range gives finite values") {
     CHECK(std::isfinite(level));
     CHECK(level > level_at_db(-6.0));
     CHECK(level < level_at_db(0.0));
+}
+
+TEST_CASE("param value number 0 is never a value, so a failed find cannot pick one") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    add_step_files(host);
+    REQUIRE(load_events(context.get(), host, step_events) == RKAU_OK);
+    const rkau_event_id step = find_event(context.get(), "step");
+    const rkau_param_id surface = find_param(context.get(), "surface");
+    std::uint32_t value = 99;
+    CHECK(rkau_param_find_value(context.get(), surface, "stnoe", 5, &value) ==
+          RKAU_ERROR_NOT_FOUND);
+    CHECK(value == 0);
+    CHECK(rkau_event_set_param(context.get(), step, surface, static_cast<float>(value)) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("param name with names in one event and a range in another fails the load") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(load_events(context.get(), host,
+                      "[events.named]\nsounds = ['a.wav']\n"
+                      "params.surface = { values = ['grass', 'stone'] }\n"
+                      "[events.number]\nsounds = ['b.wav']\n"
+                      "params.surface = { range = [0, 10] }\n") == RKAU_ERROR_INVALID_FILE);
+    CHECK(host.diagnostics.text() ==
+          "error events.toml:6:8 the parameter 'surface' has values in another event; one "
+          "parameter name has one kind in all events\n");
+    rkau_param_id param = 7;
+    CHECK(rkau_param_find(context.get(), "surface", 7, &param) == RKAU_ERROR_NOT_FOUND);
+}
+
+TEST_CASE("param name with a range in a later file than its names fails that load only") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.named]\nsounds = ['a.wav']\n"
+                        "params.surface = { values = ['grass'] }\n") == RKAU_OK);
+    host.files.add("more.toml", "[events.number]\nsounds = ['b.wav']\n"
+                                "params.speed = { range = [0, 1] }\n"
+                                "params.surface = { range = [0, 10] }\n");
+    CHECK(rkau_event_file_load(context.get(), "more.toml", 9) == RKAU_ERROR_INVALID_FILE);
+    CHECK(host.diagnostics.text() ==
+          "error more.toml:4:8 the parameter 'surface' has values in another event; one "
+          "parameter name has one kind in all events\n");
+    rkau_param_id param = 7;
+    CHECK(rkau_param_find(context.get(), "speed", 5, &param) == RKAU_ERROR_NOT_FOUND);
+    CHECK(rkau_param_find(context.get(), "surface", 7, &param) == RKAU_OK);
+    host.files.add("number.toml", "[events.number]\nsounds = ['b.wav']\n"
+                                  "params.surface = { values = ['grass', 'mud'] }\n");
+    CHECK(rkau_event_file_load(context.get(), "number.toml", 11) == RKAU_OK);
 }

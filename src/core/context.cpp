@@ -505,7 +505,8 @@ Context::find_param_value(std::uint32_t param, std::string_view name) const noex
     if (value == ParamNames::not_found) {
         return std::unexpected(Error::not_found);
     }
-    return value;
+    // Value numbers start at 1, as ids do, so that 0 is never one.
+    return value + 1;
 }
 
 std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, std::uint32_t param,
@@ -534,7 +535,7 @@ std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, s
     }
     const std::span<const std::uint32_t> values = events_.values(*found);
     for (std::size_t position = 0; position < values.size(); ++position) {
-        if (static_cast<double>(values[position]) == value) {
+        if (static_cast<double>(values[position] + 1) == value) {
             return ParamValue{.index = index, .value = static_cast<double>(position)};
         }
     }

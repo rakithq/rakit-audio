@@ -24,10 +24,13 @@ are part of the data format and of the C API that hosts build on.
    parameter has a list of 1 to 32 `values` and a `default` (the first
    value when it is not given).
 2. `rkau_param_find` gives one id for each parameter name in the context,
-   for all events that have a parameter with that name. For a named
-   parameter, `rkau_param_find_value` gives one number for each value
-   name, for all events. The game finds ids and numbers once, and sets a
-   value as a `float`: a number, or a value number.
+   for all events that have a parameter with that name. One name has one
+   kind in all events: a load whose parameter has the other kind of an
+   earlier one fails with an error. For a named parameter,
+   `rkau_param_find_value` gives one number for each value name, for all
+   events, from 1 on: 0 is never a value number, as 0 is never an id, so a
+   failed find cannot pick a value. The game finds ids and numbers once,
+   and sets a value as a `float`: a number, or a value number.
 3. `rkau_event_set_param` sets the start value of a parameter for the later
    plays of an event; each play copies the start values. This is how the
    game picks the sound set of a one-shot sound before its play.
