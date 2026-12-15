@@ -420,10 +420,6 @@ void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
         voice.gain_left -= std::min(voice.gain_left, silent_frames);
         voice.gain = ramp_value(voice.gain_start, voice.gain_end, voice.gain_left, ramp_frames_);
     }
-    if (voice.pans_left > 0) {
-        voice.pans_left -= std::min(voice.pans_left, silent_frames);
-        ramp_pans(voice);
-    }
     if (voice.ramp_left > 0) {
         voice.ramp_left -= std::min(voice.ramp_left, silent_frames);
         voice.fade =

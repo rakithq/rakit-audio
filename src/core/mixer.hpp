@@ -157,7 +157,9 @@ class Mixer {
     // mono and into each channel of the bus with its share.
     void mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept;
     // Adds the mono mix of the two channels of `samples` (one block) to each
-    // of the `Channels` channels of `target` with the shares of `voice`.
+    // of the `Channels` channels of `target` with the shares of `voice`. The
+    // ramp of the shares moves on in all frames of the block, also in the
+    // silence of a late stream.
     template <std::uint32_t Channels>
     void pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
                     bool mono) noexcept;
