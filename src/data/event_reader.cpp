@@ -4,6 +4,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/reader_support.hpp"
 #include "data/toml.hpp"
@@ -13,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -745,6 +747,198 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
     return true;
 }
 
+// Reads a number from `lowest` to `highest` into `out`, or gives an error.
+void read_number_in(const TomlValue& value, double lowest, double highest,
+                    std::string_view range_text, double& out, Reporter& reporter) noexcept {
+    double number = 0.0;
+    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
+        reporter.error(value.position, MessageBuilder()
+                                           .append("'")
+                                           .append(value.key)
+                                           .append("' must be a number from ")
+                                           .append(range_text));
+        return;
+    }
+    out = number;
+}
+
+// Reads a distance, more than 0, into `out`, or gives an error.
+void read_distance(const TomlValue& value, double& out, Reporter& reporter) noexcept {
+    double number = 0.0;
+    if (!number_value(value, number) || !std::isfinite(number) || number <= 0.0) {
+        reporter.error(value.position, MessageBuilder().append("'").append(value.key).append(
+                                           "' must be a distance more than 0"));
+        return;
+    }
+    out = number;
+}
+
+// Reads the `attenuation` of a spatial table: a name, or [distance, dB]
+// points with the distances going up.
+std::expected<void, Error> read_attenuation(const TomlValue& value, SpatialDefinition& spatial,
+                                            Array<CurvePoint>& points,
+                                            Reporter& reporter) noexcept {
+    if (value.type == TomlType::string) {
+        constexpr std::array<NamedValue<AttenuationKind>, 2> names = {
+            NamedValue<AttenuationKind>{.name = "inverse", .value = AttenuationKind::inverse},
+            NamedValue<AttenuationKind>{.name = "linear", .value = AttenuationKind::linear},
+        };
+        read_name(value, names, "'inverse', 'linear' or a list of [distance, dB] points",
+                  spatial.attenuation, reporter);
+        return {};
+    }
+    const auto form_error = [&](const TomlValue& item) noexcept {
+        reporter.error(item.position,
+                       MessageBuilder().append("'attenuation' must be 'inverse', 'linear' or a "
+                                               "list of [distance, dB] points"));
+    };
+    if (value.type != TomlType::array || value.first_child == nullptr) {
+        form_error(value);
+        return {};
+    }
+    spatial.first_point = static_cast<std::uint32_t>(points.size());
+    std::uint32_t count = 0;
+    for (const TomlValue* item = value.first_child; item != nullptr; item = item->next) {
+        if (count == max_curve_points) {
+            reporter.error(value.position,
+                           MessageBuilder().append("'attenuation' can have at most 64 points"));
+            return {};
+        }
+        const TomlValue* x_value = item->first_child;
+        const TomlValue* y_value = x_value == nullptr ? nullptr : x_value->next;
+        CurvePoint point;
+        if (item->type != TomlType::array || y_value == nullptr || y_value->next != nullptr ||
+            !number_value(*x_value, point.x) || !number_value(*y_value, point.y)) {
+            form_error(*item);
+            return {};
+        }
+        if (!std::isfinite(point.x) || point.x < 0.0) {
+            reporter.error(item->position, MessageBuilder().append(
+                                               "each distance of 'attenuation' must be 0 or more"));
+            return {};
+        }
+        if (count > 0 && point.x <= points[points.size() - 1].x) {
+            reporter.error(item->position,
+                           MessageBuilder().append("the distances of 'attenuation' must go up"));
+            return {};
+        }
+        if (std::isnan(point.y) || point.y < min_volume_db || point.y > 0.0) {
+            reporter.error(item->position, MessageBuilder().append(
+                                               "each dB of 'attenuation' must be from -96 to 0"));
+            return {};
+        }
+        if (const std::expected<void, Error> added = points.push_back(point); !added) {
+            return added;
+        }
+        ++count;
+    }
+    spatial.attenuation = AttenuationKind::points;
+    spatial.point_count = count;
+    return {};
+}
+
+// The keys of a spatial table that the checks of more than one key point
+// to, or null for a key that the table does not have.
+struct SpatialKeys {
+    const TomlValue* min = nullptr;
+    const TomlValue* max = nullptr;
+    const TomlValue* inner = nullptr;
+    const TomlValue* outer = nullptr;
+};
+
+// Checks the keys of a spatial table that depend on each other.
+void check_spatial(const SpatialDefinition& spatial, const SpatialKeys& keys,
+                   Reporter& reporter) noexcept {
+    if (spatial.attenuation == AttenuationKind::points) {
+        for (const TomlValue* key : {keys.min, keys.max}) {
+            if (key != nullptr) {
+                reporter.error(key->key_position,
+                               MessageBuilder().append("'").append(key->key).append(
+                                   "' is not used with attenuation points"));
+            }
+        }
+    } else if (spatial.min_distance >= spatial.max_distance) {
+        // The defaults are in order, so the table has one of the two keys.
+        const TomlValue& key = keys.max != nullptr ? *keys.max : *keys.min;
+        reporter.error(key.key_position,
+                       MessageBuilder().append("'max_distance' must be more than 'min_distance'"));
+    }
+    if (spatial.cone.inner_degrees > spatial.cone.outer_degrees) {
+        // The defaults are equal, so the table has one of the two keys.
+        const TomlValue& key = keys.inner != nullptr ? *keys.inner : *keys.outer;
+        reporter.error(key.key_position,
+                       MessageBuilder().append(
+                           "'cone_inner_degrees' must not be more than 'cone_outer_degrees'"));
+    }
+}
+
+// Reads the `spatial` table of an event: the event is a 3D event.
+std::expected<void, Error> read_spatial(const TomlValue& table, SpatialDefinition& spatial,
+                                        Array<CurvePoint>& points, Reporter& reporter) noexcept {
+    if (table.type != TomlType::table) {
+        reporter.error(table.position, MessageBuilder().append("'spatial' must be a table"));
+        return {};
+    }
+    spatial.enabled = true;
+    const TomlValue* min_key = nullptr;
+    const TomlValue* max_key = nullptr;
+    const TomlValue* inner_key = nullptr;
+    const TomlValue* outer_key = nullptr;
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key->key == "min_distance") {
+            min_key = key;
+            read_distance(*key, spatial.min_distance, reporter);
+        } else if (key->key == "max_distance") {
+            max_key = key;
+            read_distance(*key, spatial.max_distance, reporter);
+        } else if (key->key == "attenuation") {
+            if (const std::expected<void, Error> read =
+                    read_attenuation(*key, spatial, points, reporter);
+                !read) {
+                return read;
+            }
+        } else if (key->key == "doppler") {
+            read_number_in(*key, 0.0, max_doppler, "0 to 10", spatial.doppler, reporter);
+        } else if (key->key == "cone_inner_degrees") {
+            inner_key = key;
+            read_number_in(*key, 0.0, full_cone_degrees, "0 to 360", spatial.cone.inner_degrees,
+                           reporter);
+        } else if (key->key == "cone_outer_degrees") {
+            outer_key = key;
+            read_number_in(*key, 0.0, full_cone_degrees, "0 to 360", spatial.cone.outer_degrees,
+                           reporter);
+        } else if (key->key == "cone_outer_volume_db") {
+            read_number_in(*key, min_volume_db, 0.0, "-96 to 0", spatial.cone.outer_volume_db,
+                           reporter);
+        } else {
+            reporter.unknown_key(*key);
+        }
+    }
+    check_spatial(
+        spatial,
+        SpatialKeys{.min = min_key, .max = max_key, .inner = inner_key, .outer = outer_key},
+        reporter);
+    return {};
+}
+
+// Reads the curves and the sound sets of an event whose parameters are read:
+// the keys `curves` and `sound_sets`, or null for a key that the event does
+// not have.
+std::expected<void, Error> read_param_tables(const TomlValue* curves, const TomlValue* sound_sets,
+                                             EventDefinition& event, EventFileDefinition& file,
+                                             Reporter& reporter) noexcept {
+    if (curves != nullptr) {
+        if (const std::expected<void, Error> read = read_curves(*curves, event, file, reporter);
+            !read) {
+            return read;
+        }
+    }
+    if (sound_sets != nullptr) {
+        return read_sound_sets(*sound_sets, event, file, reporter);
+    }
+    return {};
+}
+
 // Reads one [events.NAME] table into `event`.
 std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& event,
                                       EventFileDefinition& file, Reporter& reporter) noexcept {
@@ -779,23 +973,21 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
                 !read) {
                 return read;
             }
+        } else if (key->key == "spatial") {
+            if (const std::expected<void, Error> read =
+                    read_spatial(*key, event.spatial, file.points, reporter);
+                !read) {
+                return read;
+            }
         } else if (!read_setting(*key, event.settings, reporter)) {
             reporter.unknown_key(*key);
         }
     }
     // The curves name parameters, which can come later in the table.
-    if (curves != nullptr) {
-        if (const std::expected<void, Error> read = read_curves(*curves, event, file, reporter);
-            !read) {
-            return read;
-        }
-    }
-    if (sound_sets != nullptr) {
-        if (const std::expected<void, Error> read =
-                read_sound_sets(*sound_sets, event, file, reporter);
-            !read) {
-            return read;
-        }
+    if (const std::expected<void, Error> read =
+            read_param_tables(curves, sound_sets, event, file, reporter);
+        !read) {
+        return read;
     }
     if (sounds == nullptr && sound_sets == nullptr) {
         reporter.warning(table.key_position, MessageBuilder()

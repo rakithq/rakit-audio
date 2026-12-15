@@ -32,7 +32,7 @@ struct Orientation {
 // give the default orientation. Gives nothing when only one of them is zero,
 // when they are parallel, or when a value is not finite.
 [[nodiscard]] std::optional<Orientation> make_orientation(const Vector3& forward,
-                                                          const Vector3& up) noexcept;
+                                                          const Vector3& upward) noexcept;
 
 // Where the listener is, where it looks, and how it moves.
 struct Listener {
@@ -75,10 +75,15 @@ struct Attenuation {
 // The volume, from 0 to 1, of a sound at `distance` from the listener.
 [[nodiscard]] double distance_gain(const Attenuation& attenuation, double distance) noexcept;
 
+// The largest Doppler amount of an event.
+constexpr double max_doppler = 10.0;
+// A full circle: a cone angle of 360 degrees is no cone.
+constexpr double full_cone_degrees = 360.0;
+
 // The sound cone of a source. The angles are full angles in degrees.
 struct Cone {
-    double inner_degrees = 360.0;
-    double outer_degrees = 360.0;
+    double inner_degrees = full_cone_degrees;
+    double outer_degrees = full_cone_degrees;
     double outer_volume_db = 0.0;
 };
 
@@ -93,5 +98,39 @@ struct Cone {
 // stays from 0.5 to 2.
 [[nodiscard]] double doppler_ratio(double doppler, double speed_of_sound, const Listener& listener,
                                    const Vector3& position, const Vector3& velocity) noexcept;
+
+// Where a sound source is, how it moves and where it points (zero for no
+// direction).
+struct SourcePlace {
+    Vector3 position;
+    Vector3 velocity;
+    Vector3 forward;
+};
+
+// The 3D settings of an event.
+struct SpatialSettings {
+    Attenuation attenuation;
+    double doppler = 1.0;
+    Cone cone;
+};
+
+// What the 3D place of a sound changes in its voice.
+struct SpatialValues {
+    // The share of each output channel.
+    ChannelGains pans{};
+    // The volume of the distance and the cone, from 0 to 1.
+    double gain = 1.0;
+    // The Doppler pitch change.
+    double doppler_semitones = 0.0;
+
+    friend bool operator==(const SpatialValues&, const SpatialValues&) = default;
+};
+
+// The values of a sound of an event with `settings` at `place`, heard by
+// `listener`, for an output of `channel_count` channels.
+[[nodiscard]] SpatialValues spatial_values(const SpatialSettings& settings,
+                                           const Listener& listener, const SourcePlace& place,
+                                           std::uint32_t channel_count,
+                                           double speed_of_sound) noexcept;
 
 } // namespace rakit::audio
