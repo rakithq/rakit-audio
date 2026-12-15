@@ -72,8 +72,8 @@ class Filter {
 // state-variable form of the topology-preserving transform (Vadim
 // Zavalishin, "The Art of VA Filter Design", 2012), which stays stable and
 // does not ring when its cutoff moves fast. A change of a cutoff moves in
-// octaves over a ramp, with new coefficients for each part of step_frames
-// frames.
+// octaves, at most one octave for each ramp length, with new coefficients
+// for each part of step_frames frames.
 class VoiceFilter {
   public:
     static constexpr std::uint32_t step_frames = 8;
@@ -81,11 +81,12 @@ class VoiceFilter {
     // Starts with the cutoffs `low_pass_hz` and `high_pass_hz`, 0 for a
     // filter that is off, and a state of silence. Each cutoff stays from
     // min_cutoff_hz to max_cutoff_hz(sample_rate). A change moves over
-    // `ramp_frames` frames.
+    // `ramp_frames` frames for each octave, at least one.
     void start(double low_pass_hz, double high_pass_hz, double sample_rate,
                std::uint32_t ramp_frames) noexcept;
-    // Moves the cutoffs of the filters that are on to new values over the
-    // ramp, from the cutoffs at this time.
+    // Moves the cutoffs of the filters that are on to new values, from the
+    // cutoffs at this time: over one ramp for each octave of the largest
+    // move, at least one.
     void set(double low_pass_hz, double high_pass_hz) noexcept;
     // True when a filter is on.
     [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }

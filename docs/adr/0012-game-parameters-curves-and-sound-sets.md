@@ -66,8 +66,10 @@ are part of the data format and of the C API that hosts build on.
    not. A cutoff change moves in octaves over the same 5 ms, but at most
    one octave in each 5 ms (a jump of 11 octaves takes 55 ms), with new
    coefficients for each 8 frames: a faster move leaves the state far from
-   the new cutoff, and a high-pass drop thumped above its input. A cutoff stays at most at 0.45 times
-   the output rate. A voice of an event with no filter curve has no
+   the new cutoff, and the output of a high-pass drop went above its
+   input. So a curve that moves volume and a cutoff together can move the
+   cutoff later than the volume. A cutoff stays at most at 0.45 times the
+   output rate. A voice of an event with no filter curve has no
    filter and costs no filter work.
 8. A named parameter of an event can pick a sound set (`sound_sets`): a
    list of variants for each value. A play uses the set of the value of

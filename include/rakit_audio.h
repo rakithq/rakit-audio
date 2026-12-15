@@ -784,14 +784,13 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   on the master bus with no warning.
  * - `params`: the game parameters of the event, at most 8, each a table
  *   [events.NAME.params.PARAM]. A number parameter has `range` = [min, max]
- *   (min less than max, both at most 3.4e38 in size, the float limit), `default` (a number in the
- * range; the default is min) and `smoothing` (the seconds that a change across the full range
- *   takes, 0 or more; the default 0 applies a change at the next update).
- *   A named parameter has `values` = a list of 1 to 32 different names and
- *   `default` (one of them; the default is the first). The game finds a
- *   parameter with rkau_param_find and sets it with rkau_event_set_param
- *   and rkau_instance_set_param. One parameter name has one kind in all
- *   events: a parameter with a range whose name has values in an earlier
+ *   (min less than max, both at most 3.4e38 in size, the float limit),
+ *   `default` (a number in the range; the default is min) and `smoothing`
+ *   (the seconds that a change across the full range takes, 0 or more; the default 0 applies a
+ * change at the next update). A named parameter has `values` = a list of 1 to 32 different names
+ * and `default` (one of them; the default is the first). The game finds a parameter with
+ * rkau_param_find and sets it with rkau_event_set_param and rkau_instance_set_param. One parameter
+ * name has one kind in all events: a parameter with a range whose name has values in an earlier
  *   event (or the other way) is an error.
  * - `curves`: a list of at most 16 tables [[events.NAME.curves]], each with
  *   `param` (a number parameter of the event), `target` ("volume_db",

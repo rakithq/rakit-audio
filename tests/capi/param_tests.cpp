@@ -1375,3 +1375,18 @@ TEST_CASE("param name with a range in a later file than its names fails that loa
                                   "params.surface = { values = ['grass', 'mud'] }\n");
     CHECK(rkau_event_file_load(context.get(), "number.toml", 11) == RKAU_OK);
 }
+
+TEST_CASE("param name with a range in one event and names in another fails the load") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(load_events(context.get(), host,
+                      "[events.number]\nsounds = ['b.wav']\n"
+                      "params.surface = { range = [0, 10] }\n"
+                      "[events.named]\nsounds = ['a.wav']\n"
+                      "params.surface = { values = ['grass', 'stone'] }\n") ==
+          RKAU_ERROR_INVALID_FILE);
+    CHECK(host.diagnostics.text() ==
+          "error events.toml:6:8 the parameter 'surface' has a range in another event; one "
+          "parameter name has one kind in all events\n");
+}
