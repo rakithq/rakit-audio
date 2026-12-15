@@ -1,6 +1,7 @@
 // Tests of the 3D panner module: positions and an output layout in, channel
 // gains and distance, cone and Doppler values out.
 #include "core/panner.hpp"
+#include "core/parameters.hpp"
 #include "rakit_test.hpp"
 
 #include <array>
@@ -10,9 +11,11 @@
 #include <initializer_list>
 #include <limits>
 #include <numbers>
+#include <span>
 
 using rakit::audio::ChannelGains;
 using rakit::audio::Listener;
+using rakit::audio::Orientation;
 using rakit::audio::pan_gains;
 using rakit::audio::Vector3;
 
@@ -35,13 +38,13 @@ Vector3 at_angle(double degrees, double distance = 1.0) {
 bool gains_are(const ChannelGains& gains, std::initializer_list<double> expected) {
     std::size_t channel = 0;
     for (const double value : expected) {
-        if (!near(static_cast<double>(gains[channel]), value)) {
+        if (!near(static_cast<double>(std::span(gains)[channel]), value)) {
             return false;
         }
         ++channel;
     }
     for (; channel < gains.size(); ++channel) {
-        if (gains[channel] != 0.0F) {
+        if (std::span(gains)[channel] != 0.0F) {
             return false;
         }
     }
@@ -133,9 +136,12 @@ TEST_CASE("panner uses the place and the directions of the listener") {
     // At 10,0,0, looking along +X, with up +Y: +Z is on the right.
     const Listener listener{
         .position = {.x = 10.0, .y = 0.0, .z = 0.0},
-        .orientation = {.forward = {.x = 1.0, .y = 0.0, .z = 0.0},
-                        .up = {.x = 0.0, .y = 1.0, .z = 0.0}},
-        .velocity = {},
+        .orientation =
+            {
+                .forward = {.x = 1.0, .y = 0.0, .z = 0.0},
+                .up = {.x = 0.0, .y = 1.0, .z = 0.0},
+            },
+        .velocity = Vector3(),
     };
     CHECK(gains_are(pan_gains(listener, {.x = 10.0, .y = 0.0, .z = 4.0}, 2), {0.0, 1.0}));
     CHECK(gains_are(pan_gains(listener, {.x = 10.0, .y = 0.0, .z = -4.0}, 2), {1.0, 0.0}));
@@ -145,9 +151,8 @@ TEST_CASE("panner uses the place and the directions of the listener") {
 
 TEST_CASE("panner orientation normalizes forward and turns up to 90 degrees from it") {
     using rakit::audio::make_orientation;
-    using rakit::audio::Orientation;
-    const auto same = [](const Vector3& a, const Vector3& b) {
-        return near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z);
+    const auto same = [](const Vector3& first, const Vector3& second) {
+        return near(first.x, second.x) && near(first.y, second.y) && near(first.z, second.z);
     };
     const auto made =
         make_orientation({.x = 0.0, .y = 0.0, .z = -5.0}, {.x = 0.0, .y = 1.0, .z = -1.0});
@@ -160,7 +165,7 @@ TEST_CASE("panner orientation normalizes forward and turns up to 90 degrees from
     CHECK(same(turned->forward, {.x = 0.6, .y = 0.0, .z = 0.8}));
     CHECK(same(turned->up, {.x = 0.0, .y = 1.0, .z = 0.0}));
     // Both zero: the default orientation.
-    const auto zero = make_orientation({}, {});
+    const auto zero = make_orientation(Vector3(), Vector3());
     REQUIRE(zero.has_value());
     CHECK(same(zero->forward, Orientation().forward));
     CHECK(same(zero->up, Orientation().up));
@@ -169,16 +174,16 @@ TEST_CASE("panner orientation normalizes forward and turns up to 90 degrees from
 TEST_CASE("panner orientation refuses one zero direction, parallel directions and bad numbers") {
     using rakit::audio::make_orientation;
     const Vector3 forward{.x = 0.0, .y = 0.0, .z = -1.0};
-    const Vector3 up{.x = 0.0, .y = 1.0, .z = 0.0};
+    const Vector3 upward{.x = 0.0, .y = 1.0, .z = 0.0};
     const double infinity = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    CHECK(!make_orientation({}, up).has_value());
+    CHECK(!make_orientation({}, upward).has_value());
     CHECK(!make_orientation(forward, {}).has_value());
     CHECK(!make_orientation(forward, {.x = 0.0, .y = 0.0, .z = 2.0}).has_value());
     CHECK(!make_orientation(forward, {.x = 0.0, .y = 0.0, .z = -3.0}).has_value());
-    CHECK(!make_orientation({.x = nan, .y = 0.0, .z = -1.0}, up).has_value());
+    CHECK(!make_orientation({.x = nan, .y = 0.0, .z = -1.0}, upward).has_value());
     CHECK(!make_orientation(forward, {.x = 0.0, .y = infinity, .z = 0.0}).has_value());
-    CHECK(make_orientation(forward, up).has_value());
+    CHECK(make_orientation(forward, upward).has_value());
 }
 
 TEST_CASE("panner distance gain follows the inverse, linear and point attenuation") {
@@ -188,7 +193,11 @@ TEST_CASE("panner distance gain follows the inverse, linear and point attenuatio
     using rakit::audio::distance_gain;
     // Inverse: min / distance, 1 inside min, the max value after max.
     const Attenuation inverse{
-        .kind = AttenuationKind::inverse, .min_distance = 2.0, .max_distance = 10.0, .points = {}};
+        .kind = AttenuationKind::inverse,
+        .min_distance = 2.0,
+        .max_distance = 10.0,
+        .points = {},
+    };
     CHECK(near(distance_gain(inverse, 0.0), 1.0));
     CHECK(near(distance_gain(inverse, 2.0), 1.0));
     CHECK(near(distance_gain(inverse, 4.0), 0.5));
@@ -196,19 +205,28 @@ TEST_CASE("panner distance gain follows the inverse, linear and point attenuatio
     CHECK(near(distance_gain(inverse, 50.0), 0.2));
     // Linear: 1 at min to 0 at max.
     const Attenuation linear{
-        .kind = AttenuationKind::linear, .min_distance = 2.0, .max_distance = 10.0, .points = {}};
+        .kind = AttenuationKind::linear,
+        .min_distance = 2.0,
+        .max_distance = 10.0,
+        .points = {},
+    };
     CHECK(near(distance_gain(linear, 1.0), 1.0));
     CHECK(near(distance_gain(linear, 6.0), 0.5));
     CHECK(near(distance_gain(linear, 8.0), 0.25));
     CHECK(distance_gain(linear, 10.0) == 0.0);
     CHECK(distance_gain(linear, 20.0) == 0.0);
     // Points: a straight line in dB, the first and the last value outside.
-    const std::array points{CurvePoint{.x = 1.0, .y = 0.0}, CurvePoint{.x = 10.0, .y = -6.0},
-                            CurvePoint{.x = 20.0, .y = -20.0}};
-    const Attenuation custom{.kind = AttenuationKind::points,
-                             .min_distance = 1.0,
-                             .max_distance = 100.0,
-                             .points = points};
+    const std::array points{
+        CurvePoint{.x = 1.0, .y = 0.0},
+        CurvePoint{.x = 10.0, .y = -6.0},
+        CurvePoint{.x = 20.0, .y = -20.0},
+    };
+    const Attenuation custom{
+        .kind = AttenuationKind::points,
+        .min_distance = 1.0,
+        .max_distance = 100.0,
+        .points = points,
+    };
     CHECK(near(distance_gain(custom, 0.0), 1.0));
     CHECK(near(distance_gain(custom, 5.5), std::pow(10.0, -3.0 / 20.0)));
     CHECK(near(distance_gain(custom, 15.0), std::pow(10.0, -13.0 / 20.0)));
@@ -261,7 +279,10 @@ TEST_CASE("panner Doppler ratio follows the speeds along the line, from 0.5 to 2
     CHECK(near(doppler_ratio(0.0, sound, still, ahead, toward(34.3)), 1.0));
     // A listener that goes to the source: (343 + 34.3) / 343.
     const Listener moving{
-        .position = {}, .orientation = {}, .velocity = {.x = 0.0, .y = 0.0, .z = -34.3}};
+        .position = Vector3(),
+        .orientation = Orientation(),
+        .velocity = {.x = 0.0, .y = 0.0, .z = -34.3},
+    };
     CHECK(near(doppler_ratio(1.0, sound, moving, ahead, {}), 1.1));
     // Both, and a speed of sound in other units.
     CHECK(near(doppler_ratio(1.0, 200.0, moving, ahead, toward(34.3)), 234.3 / 165.7));
@@ -273,7 +294,10 @@ TEST_CASE("panner Doppler ratio follows the speeds along the line, from 0.5 to 2
     CHECK(near(doppler_ratio(1.0, sound, still, ahead, toward(1000.0)), 2.0));
     CHECK(near(doppler_ratio(1.0, sound, still, ahead, toward(-1000.0)), 0.5));
     const Listener away{
-        .position = {}, .orientation = {}, .velocity = {.x = 0.0, .y = 0.0, .z = 400.0}};
+        .position = Vector3(),
+        .orientation = Orientation(),
+        .velocity = {.x = 0.0, .y = 0.0, .z = 400.0},
+    };
     CHECK(near(doppler_ratio(1.0, sound, away, ahead, {}), 0.5));
     // At the place of the listener there is no line.
     CHECK(near(doppler_ratio(1.0, sound, moving, {}, toward(100.0)), 1.0));

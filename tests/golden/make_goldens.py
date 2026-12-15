@@ -320,6 +320,59 @@ jumped = [value * quiet for value in tone_played[:JUMP_FRAME]] + [
 ]
 write_float_wav("param_jump_stereo", 2, mono_to_stereo(jumped, 14400))
 
+# ---------------------------------------------------------------------------
+# 3D events (docs/adr/0013): a looping tone circles the listener at distance
+# 2 (inverse attenuation with min_distance 1: gain 0.5), 7.5 degrees to the
+# right at each update, one update before each block of 256 frames. Stereo
+# pans with the sine law: the left-right part s of the direction gives the
+# angle (s + 1) * 45 degrees, left = cos, right = sin. 5.1 pans between the
+# two nearest speakers (front 30, back 110 degrees on each side) with the
+# angle part * 90 degrees. Each new set of shares moves in a straight line
+# over 240 frames from the first frame of the next block; the share of a
+# frame is the value after one more step of the ramp.
+
+CIRCLE_BLOCKS = 48
+CIRCLE_BLOCK = 256
+CIRCLE_STEP = 7.5
+SPEAKERS_5_1 = ((30.0, 1), (110.0, 5), (250.0, 4), (330.0, 0))
+
+
+def circle_shares(degrees, channels):
+    shares = [0.0] * channels
+    if channels == 2:
+        angle = (math.sin(math.radians(degrees)) + 1.0) * math.pi / 4.0
+        shares[0] = math.cos(angle)
+        shares[1] = math.sin(angle)
+        return shares
+    degrees %= 360.0
+    after = next((i for i, (at, _) in enumerate(SPEAKERS_5_1) if at > degrees), 0)
+    before_at, before = SPEAKERS_5_1[after - 1]
+    after_at, after_channel = SPEAKERS_5_1[after]
+    part = ((degrees - before_at) % 360.0) / ((after_at - before_at) % 360.0)
+    shares[before] = math.cos(part * math.pi / 2.0)
+    shares[after_channel] = math.sin(part * math.pi / 2.0)
+    return shares
+
+
+def circle(channels):
+    frames = []
+    shares = circle_shares(0.0, channels)
+    for block in range(CIRCLE_BLOCKS):
+        start = shares
+        end = circle_shares(block * CIRCLE_STEP, channels)
+        for k in range(CIRCLE_BLOCK):
+            frame = block * CIRCLE_BLOCK + k
+            left = max(RAMP_FRAMES - 1 - k, 0) if block > 0 else 0
+            now = [e + (s - e) * left / RAMP_FRAMES for s, e in zip(start, end)]
+            value = tone_played[frame % TONE_FRAMES] * 0.5
+            frames.append(tuple(value * share for share in now))
+        shares = end
+    return frames
+
+
+write_float_wav("spatial_circle_stereo", 2, circle(2))
+write_float_wav("spatial_circle_5_1", 6, circle(6))
+
 # The pick orders that tests/capi/variant_tests.cpp expects (4 variants, 12
 # plays). Run the script with --picks to print them.
 if "--picks" in sys.argv:

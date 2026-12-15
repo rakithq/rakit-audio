@@ -108,7 +108,8 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
         !is_supported_channel_count(settings->channel_count) ||
         settings->max_voices > RKAU_MAX_POOL_SIZE || settings->max_instances > RKAU_MAX_POOL_SIZE ||
         settings->max_commands > RKAU_MAX_POOL_SIZE || settings->max_markers > RKAU_MAX_POOL_SIZE ||
-        settings->max_stream_markers > RKAU_MAX_POOL_SIZE) {
+        settings->max_stream_markers > RKAU_MAX_POOL_SIZE ||
+        !std::isfinite(settings->speed_of_sound) || settings->speed_of_sound < 0.0F) {
         return std::unexpected(Error::invalid_argument);
     }
     return Context::create(
@@ -135,6 +136,9 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_markers = pool_size(settings->max_markers, RKAU_DEFAULT_MAX_MARKERS),
             .max_stream_markers =
                 pool_size(settings->max_stream_markers, RKAU_DEFAULT_MAX_STREAM_MARKERS),
+            .speed_of_sound =
+                static_cast<double>(settings->speed_of_sound == 0.0F ? RKAU_DEFAULT_SPEED_OF_SOUND
+                                                                     : settings->speed_of_sound),
         });
 }
 

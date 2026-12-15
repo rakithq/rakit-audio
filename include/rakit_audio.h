@@ -515,6 +515,8 @@ typedef struct rkau_context rkau_context;
 #define RKAU_MIN_DECODER_MEMORY_SIZE 4096u
 /** @brief The largest rkau_context_desc.decoder_memory_size. */
 #define RKAU_MAX_DECODER_MEMORY_SIZE 67108864u
+/** @brief The speed of sound that 0 in rkau_context_desc gives. */
+#define RKAU_DEFAULT_SPEED_OF_SOUND 343.0f
 
 /**
  * @brief The settings for a new context.
@@ -659,6 +661,13 @@ typedef struct rkau_context_desc {
      * the context makes no such memory and reads no markers of streams.
      */
     uint32_t max_stream_markers;
+    /**
+     * @brief The speed of sound for the Doppler pitch of 3D events, in units
+     * of the game per second, more than 0 and finite. 0 gives
+     * RKAU_DEFAULT_SPEED_OF_SOUND (343, the speed in air in meters per
+     * second).
+     */
+    float speed_of_sound;
 } rkau_context_desc;
 
 /**
@@ -814,6 +823,28 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   value with no set. Each set picks its variants on its own (`pick`).
  *   The other keys of the event apply to all sets. A value named "param"
  *   cannot have a set, because `param` is a key of the table.
+ * - `spatial`: a table that makes the event a 3D event: it pans to the
+ *   direction of its place (rkau_instance_set_position) from the listener
+ *   (rkau_listener_set). An event with no such table is 2D and does not
+ *   pan. A 3D event plays the mono mix of a stereo file, and no 3D sound
+ *   goes to the center or low frequency channel. Its keys, all optional:
+ *   `min_distance` and `max_distance` (more than 0, min less than max; the
+ *   defaults are 1 and 100); `attenuation`: "inverse" (the default:
+ *   min_distance / distance, at most 1, and the value of max_distance
+ *   after it), "linear" (from 1 at min_distance to 0 at max_distance) or a
+ *   list of 1 to 64 points [distance, dB] (distances 0 or more and going
+ *   up, dB from -96 to 0, a straight line in dB between two points, the
+ *   value of the first or last point outside them; min_distance and
+ *   max_distance are then an error); `doppler`: the Doppler amount from 0
+ *   (off) to 10, the default is 1 (see rkau_context_desc.speed_of_sound);
+ *   the Doppler pitch stays from -12 to 12 semitones, and with the
+ *   `pitch_semitones` and the curves, from -24 to 24; `cone_inner_degrees`
+ *   and `cone_outer_degrees`: full angles around the forward direction of
+ *   the instance from 0 to 360, inner at most outer, the default 360 (no
+ *   cone); `cone_outer_volume_db`: the volume outside the outer angle, from
+ *   -96 to 0, the default 0. Between the two angles the volume moves in a
+ *   straight line in dB. The distance and cone volume counts for
+ *   `stop_quietest` and for the steal of a voice.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
@@ -1041,6 +1072,103 @@ enum {
  */
 RKAU_API rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
                                              rkau_instance_state* out_state);
+
+/* ------------------------------------------------------------------------
+ * 3D sound
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief A point or a direction in the 3D space of the game.
+ *
+ * The space is right-handed: when forward is -Z and up is +Y, right is +X.
+ * Distances and speeds are in the units of the game.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_vector3 {
+    float x;
+    float y;
+    float z;
+} rkau_vector3;
+
+/**
+ * @brief The listener: the point and the directions from which the player
+ * hears the 3D events. A context has one listener. Until the first
+ * rkau_listener_set, it is at 0,0,0, looks to -Z with +Y up, and does not
+ * move.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_listener).
+ */
+typedef struct rkau_listener {
+    /** @brief sizeof(rkau_listener). */
+    uint32_t struct_size;
+    rkau_vector3 position;
+    /**
+     * @brief The direction in which the listener looks, of any length. Zero
+     * here and in `up` gives the default directions.
+     */
+    rkau_vector3 forward;
+    /**
+     * @brief The up direction of the listener, of any length. It need not be
+     * at 90 degrees to `forward`: the library turns it to 90 degrees.
+     */
+    rkau_vector3 up;
+    /** @brief The speed and direction of the listener, for the Doppler pitch. */
+    rkau_vector3 velocity;
+} rkau_listener;
+
+/**
+ * @brief Sets the listener. The change applies at the next
+ * rkau_context_update, to all 3D instances; the last call before an update
+ * is the one that applies.
+ *
+ * @param context The context.
+ * @param listener The new listener.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a value that is
+ * not finite, for a zero `forward` or `up` when the other is not zero, for
+ * parallel `forward` and `up`, and for a call from a stream callback) or
+ * RKAU_ERROR_INVALID_STRUCT_SIZE. On failure, nothing changes.
+ */
+RKAU_API rkau_result rkau_listener_set(rkau_context* context, const rkau_listener* listener);
+
+/**
+ * @brief The place of a 3D event instance: where it is, how it moves and
+ * where it points.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_instance_position).
+ */
+typedef struct rkau_instance_position {
+    /** @brief sizeof(rkau_instance_position). */
+    uint32_t struct_size;
+    rkau_vector3 position;
+    /** @brief The speed and direction of the sound, for the Doppler pitch. */
+    rkau_vector3 velocity;
+    /**
+     * @brief The direction of the sound cone of the event, of any length.
+     * Zero means no direction: the cone does not change the volume.
+     */
+    rkau_vector3 forward;
+} rkau_instance_position;
+
+/**
+ * @brief Sets the place of an event instance. Before the instance starts
+ * (rkau_context_update), the place applies at once, so the sound starts
+ * there. After it, the place applies at the next rkau_context_update. A new
+ * instance is at 0,0,0, does not move, and has no direction. For an event
+ * that is not 3D (no `spatial` table), the place changes no sound.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param position The new place.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a value that is
+ * not finite, the handle 0, a handle that rkau_event_play never gave, and a
+ * call from a stream callback), RKAU_ERROR_INVALID_STRUCT_SIZE or
+ * RKAU_ERROR_STALE_HANDLE. On failure, nothing changes.
+ */
+RKAU_API rkau_result rkau_instance_set_position(rkau_context* context, rkau_instance instance,
+                                                const rkau_instance_position* position);
 
 /* ------------------------------------------------------------------------
  * Mix

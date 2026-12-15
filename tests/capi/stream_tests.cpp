@@ -480,8 +480,21 @@ struct ReentrantStreams {
     // stop_instance, or 0, and the results.
     rkau_param_id set_param = 0;
     std::vector<rkau_result> sets;
+    // The callbacks set the listener and the place of stop_instance, and the
+    // results.
+    bool set_places = false;
+    std::vector<rkau_result> places;
 
     void play_and_stop() {
+        if (set_places) {
+            rkau_listener listener{};
+            listener.struct_size = sizeof(listener);
+            rkau_instance_position position{};
+            position.struct_size = sizeof(position);
+            places.push_back(rkau_listener_set(context, &listener));
+            places.push_back(rkau_instance_set_position(context, stop_instance, &position));
+            return;
+        }
         if (set_param != 0) {
             sets.push_back(rkau_event_set_param(context, play_event, set_param, 1.0F));
             sets.push_back(rkau_instance_set_param(context, stop_instance, set_param, 1.0F));
@@ -757,6 +770,28 @@ TEST_CASE("a stream callback cannot play or stop an instance") {
     CHECK(all_refused(streams.plays));
     CHECK(all_refused(streams.stops));
     streams.play_event = 0;
+    streams.stop_instance = 0;
+    CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+// A change of the listener or of a place during a change of the instances
+// would change a voice in the middle of the change, as a parameter does.
+TEST_CASE("a stream callback cannot set the listener or the place of an instance") {
+    TestHost host;
+    ReentrantStreams streams;
+    const rkau_event_id event_id = start_reentrant(host, streams);
+    REQUIRE(event_id != 0);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(streams.context, event_id, &instance) == RKAU_OK);
+    streams.stop_instance = instance;
+    streams.set_places = true;
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    render(streams.context, 13000);
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    CHECK(streams.places.size() >= 4);
+    CHECK(all_refused(streams.places));
+    streams.set_places = false;
     streams.stop_instance = 0;
     CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
     CHECK(host.allocator.live_allocations() == 0);

@@ -6,6 +6,7 @@
 #include "core/event_settings.hpp"
 #include "core/markers.hpp"
 #include "core/mixer.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
@@ -49,15 +50,19 @@ struct VoicePlan {
     bool loop = false;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
+    // The voice of a 3D event, and the values of its place.
+    bool spatial = false;
+    SpatialValues place;
 };
 
-// Sets the values that the voice of `plan` plays from its random values and
-// the curve values `curve`.
+// Sets the values that the voice of `plan` plays from its random values, the
+// curve values `curve` and the Doppler pitch of its place.
 inline void apply_curve_values(VoicePlan& plan, const CurveValues& curve) noexcept {
     plan.gain =
         gain_of_db(std::clamp(plan.volume_db + curve.volume_db, min_volume_db, max_volume_db));
-    plan.play_pitch_semitones = std::clamp(plan.pitch_semitones + curve.pitch_semitones,
-                                           min_pitch_semitones, max_pitch_semitones);
+    plan.play_pitch_semitones =
+        std::clamp(plan.pitch_semitones + curve.pitch_semitones + plan.place.doppler_semitones,
+                   min_pitch_semitones, max_pitch_semitones);
     plan.low_pass_hz = curve.low_pass_hz;
     plan.high_pass_hz = curve.high_pass_hz;
 }
@@ -68,6 +73,15 @@ struct CurveSource {
     void* user_data = nullptr;
     CurveValues (*evaluate)(void* user_data, std::uint32_t event,
                             const InstanceParams& params) noexcept = nullptr;
+};
+
+// Gives the values of the place of an instance of an event: the 3D
+// settings of the event store and the listener of the context, on the game
+// thread.
+struct SpatialSource {
+    void* user_data = nullptr;
+    SpatialValues (*evaluate)(void* user_data, std::uint32_t event,
+                              const SourcePlace& place) noexcept = nullptr;
 };
 
 // All that a new instance needs.
@@ -141,6 +155,10 @@ struct Instance {
     CurveValues curve;
     // New curve values wait for the next update.
     bool values_pending = false;
+    // The place of the instance, and a change of it that waits for the next
+    // update.
+    SourcePlace place;
+    bool place_changed = false;
     // The sample rate of the sound, after the start command.
     std::uint32_t sound_rate = 0;
     // The next free slot, while this one is free.
@@ -204,6 +222,17 @@ class InstancePool {
     // values; after it, the value moves at the next updates.
     void set_param(std::uint64_t handle, std::uint32_t param, double value,
                    const CurveSource& curves) noexcept;
+
+    // Sets the place of the live instance of `handle` (checked with
+    // event_of()). Before the start command, the place applies at once and
+    // `spatial` gives its values; after it, at the next update_places().
+    void set_place(std::uint64_t handle, const SourcePlace& place,
+                   const SpatialSource& spatial) noexcept;
+
+    // Gives new place values to the 3D instances whose place changed, or to
+    // all of them when `listener_changed` is true, and plans a change
+    // command for each instance whose values change.
+    void update_places(bool listener_changed, const SpatialSource& spatial) noexcept;
 
     // Moves the parameter values of the instances to their targets over
     // `seconds`, and plans a change command for each instance whose curve
@@ -294,6 +323,11 @@ class InstancePool {
     // Sets the curve values of an instance; one that started sends them at
     // the next update.
     void set_curve(std::uint32_t index, const CurveValues& curve) noexcept;
+    // Sets the place values of a 3D instance; one that started sends them
+    // at the next update.
+    void set_place_values(std::uint32_t index, const SpatialValues& values) noexcept;
+    // Marks a started instance to send its voice values at the next update.
+    void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     void add_pending(std::uint32_t index) noexcept;

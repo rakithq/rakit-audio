@@ -4,6 +4,7 @@
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/markers.hpp"
+#include "core/panner.hpp"
 #include "core/resampler.hpp"
 #include "core/voice_source.hpp"
 
@@ -71,6 +72,11 @@ void Mixer::apply(const Command& command) noexcept {
             voice.gain_end = command.start.gain;
             voice.gain_left = ramp_frames_;
             voice.step = command.start.step;
+            if (voice.spatial) {
+                voice.pans_start = voice.pans;
+                voice.pans_end = command.start.pans;
+                voice.pans_left = ramp_frames_;
+            }
             voice.filter.set(static_cast<double>(command.start.low_pass_hz),
                              static_cast<double>(command.start.high_pass_hz));
         }
@@ -113,6 +119,11 @@ void Mixer::apply(const Command& command) noexcept {
             .instance = start.instance,
             .event = start.event,
             .filter = VoiceFilter(),
+            .spatial = start.spatial,
+            .pans = start.pans,
+            .pans_start = start.pans,
+            .pans_end = start.pans,
+            .pans_left = 0,
         };
         voice.filter.start(static_cast<double>(start.low_pass_hz),
                            static_cast<double>(start.high_pass_hz), sample_rate_, ramp_frames_);
@@ -139,7 +150,9 @@ void Mixer::apply(const Command& command) noexcept {
 
 void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     slot.voice.played = true;
-    if (slot.voice.filter.active()) {
+    if (slot.voice.spatial) {
+        mix_spatial(slot, target);
+    } else if (slot.voice.filter.active()) {
         mix_filtered(slot, target);
     } else {
         mix_unfiltered(slot, target, channel_count_);
@@ -169,6 +182,46 @@ void Mixer::mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept {
         const float left = buffer[frame * channels];
         out[0] += left;
         out[1] += mono ? left : buffer[(frame * channels) + 1];
+    }
+}
+
+void Mixer::ramp_pans(Voice& voice) const noexcept {
+    const std::span<float> pans(voice.pans);
+    const std::span<const float> starts(voice.pans_start);
+    const std::span<const float> ends(voice.pans_end);
+    for (std::size_t channel = 0; channel < channel_count_; ++channel) {
+        pans[channel] = ramp_value(starts[channel], ends[channel], voice.pans_left, ramp_frames_);
+    }
+}
+
+void Mixer::mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept {
+    constexpr std::size_t channels = 2;
+    const std::span<float> buffer(filter_buffer_.data(), std::size_t{target.frames} * channels);
+    std::ranges::fill(buffer, 0.0F);
+    VoiceTarget local = target;
+    local.buffer = buffer.data();
+    Voice& voice = slot.voice;
+    // A mono sound plays the same value on its two channels: one filter
+    // pass and the left channel are enough.
+    const bool mono = voice.sound != nullptr ? voice.sound->channel_count() == 1
+                                             : voice.source.channel_count() == 1;
+    mix_unfiltered(slot, local, channels);
+    if (voice.filter.active()) {
+        voice.filter.process(buffer.data(), target.frames, mono);
+    }
+    const std::span<const float> pans(voice.pans);
+    for (std::size_t frame = 0; frame < target.frames; ++frame) {
+        if (voice.pans_left > 0) {
+            // A straight ramp that reaches its end values at its last frame.
+            --voice.pans_left;
+            ramp_pans(voice);
+        }
+        const float left = buffer[frame * channels];
+        const float sample = mono ? left : 0.5F * (left + buffer[(frame * channels) + 1]);
+        float* out = target.buffer + (frame * channel_count_);
+        for (std::size_t channel = 0; channel < channel_count_; ++channel) {
+            out[channel] += sample * pans[channel];
+        }
     }
 }
 
@@ -339,6 +392,10 @@ void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
     if (voice.gain_left > 0) {
         voice.gain_left -= std::min(voice.gain_left, silent_frames);
         voice.gain = ramp_value(voice.gain_start, voice.gain_end, voice.gain_left, ramp_frames_);
+    }
+    if (voice.pans_left > 0) {
+        voice.pans_left -= std::min(voice.pans_left, silent_frames);
+        ramp_pans(voice);
     }
     if (voice.ramp_left > 0) {
         voice.ramp_left -= std::min(voice.ramp_left, silent_frames);

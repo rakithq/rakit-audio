@@ -72,6 +72,7 @@ add_library(rakit_audio
     src/capi/context.cpp
     src/capi/event.cpp
     src/capi/param.cpp
+    src/capi/spatial.cpp
     src/capi/mix.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_audio_core>)

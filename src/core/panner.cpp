@@ -15,36 +15,41 @@
 namespace rakit::audio {
 namespace {
 
-const double pi = std::acos(-1.0);
+const double half_turn = std::acos(-1.0);
+constexpr double degrees_per_half_turn = 180.0;
+constexpr double full_circle = 360.0;
 
-double dot(const Vector3& a, const Vector3& b) noexcept {
-    return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
+double dot(const Vector3& first, const Vector3& second) noexcept {
+    return (first.x * second.x) + (first.y * second.y) + (first.z * second.z);
 }
 
-Vector3 cross(const Vector3& a, const Vector3& b) noexcept {
-    return {.x = (a.y * b.z) - (a.z * b.y),
-            .y = (a.z * b.x) - (a.x * b.z),
-            .z = (a.x * b.y) - (a.y * b.x)};
+Vector3 cross(const Vector3& first, const Vector3& second) noexcept {
+    return {
+        .x = (first.y * second.z) - (first.z * second.y),
+        .y = (first.z * second.x) - (first.x * second.z),
+        .z = (first.x * second.y) - (first.y * second.x),
+    };
 }
 
-Vector3 minus(const Vector3& a, const Vector3& b) noexcept {
-    return {.x = a.x - b.x, .y = a.y - b.y, .z = a.z - b.z};
+Vector3 minus(const Vector3& first, const Vector3& second) noexcept {
+    return {.x = first.x - second.x, .y = first.y - second.y, .z = first.z - second.z};
 }
 
-Vector3 scaled(const Vector3& a, double factor) noexcept {
-    return {.x = a.x * factor, .y = a.y * factor, .z = a.z * factor};
+Vector3 scaled(const Vector3& vector, double factor) noexcept {
+    return {.x = vector.x * factor, .y = vector.y * factor, .z = vector.z * factor};
 }
 
 // The length, also of a vector whose squared length is too large for a
 // double.
-double length_of(const Vector3& a) noexcept {
-    return std::hypot(a.x, a.y, a.z);
+double length_of(const Vector3& vector) noexcept {
+    return std::hypot(vector.x, vector.y, vector.z);
 }
 
 // The linear gain of a volume in decibels, in double.
 double gain_of(double volume_db) noexcept {
     constexpr double decibels_per_tenfold = 20.0;
-    return std::pow(10.0, volume_db / decibels_per_tenfold);
+    constexpr double tenfold = 10.0;
+    return std::pow(tenfold, volume_db / decibels_per_tenfold);
 }
 
 // A speaker on the circle around the listener: its angle from straight
@@ -56,32 +61,28 @@ struct Speaker {
 
 // The two speakers of stereo. Stereo pans with the sine law, not on the
 // circle.
-constexpr std::array<Speaker, 2> speakers_stereo{{
-    {.degrees = 330.0, .channel = 0},
-    {.degrees = 30.0, .channel = 1},
-}};
+constexpr std::array speakers_stereo{
+    Speaker{.degrees = 330.0, .channel = 0},
+    Speaker{.degrees = 30.0, .channel = 1},
+};
 // The speakers of 5.1 and 7.1 that 3D sounds use, by angle: no center and
 // no low frequency channel.
-constexpr std::array<Speaker, 4> speakers_5_1{{
-    {.degrees = 30.0, .channel = 1},
-    {.degrees = 110.0, .channel = 5},
-    {.degrees = 250.0, .channel = 4},
-    {.degrees = 330.0, .channel = 0},
-}};
-constexpr std::array<Speaker, 6> speakers_7_1{{
-    {.degrees = 30.0, .channel = 1},
-    {.degrees = 90.0, .channel = 7},
-    {.degrees = 150.0, .channel = 5},
-    {.degrees = 210.0, .channel = 4},
-    {.degrees = 270.0, .channel = 6},
-    {.degrees = 330.0, .channel = 0},
-}};
+constexpr std::array speakers_5_1{
+    Speaker{.degrees = 30.0, .channel = 1},
+    Speaker{.degrees = 110.0, .channel = 5},
+    Speaker{.degrees = 250.0, .channel = 4},
+    Speaker{.degrees = 330.0, .channel = 0},
+};
+constexpr std::array speakers_7_1{
+    Speaker{.degrees = 30.0, .channel = 1},  Speaker{.degrees = 90.0, .channel = 7},
+    Speaker{.degrees = 150.0, .channel = 5}, Speaker{.degrees = 210.0, .channel = 4},
+    Speaker{.degrees = 270.0, .channel = 6}, Speaker{.degrees = 330.0, .channel = 0},
+};
 
 // Pans a sound at `degrees` (0 to 360) between the two speakers of
 // `speakers` on each side of it, with constant power.
 void pan_on_circle(std::span<const Speaker> speakers, double degrees,
                    ChannelGains& gains) noexcept {
-    constexpr double full_circle = 360.0;
     // The first speaker after the angle, and the one before it, on the
     // circle.
     std::size_t next = 0;
@@ -92,21 +93,23 @@ void pan_on_circle(std::span<const Speaker> speakers, double degrees,
     const Speaker& after = speakers[next % speakers.size()];
     const double span = std::fmod(after.degrees - before.degrees + full_circle, full_circle);
     const double part = std::fmod(degrees - before.degrees + full_circle, full_circle) / span;
-    const double angle = part * pi / 2.0;
-    gains[before.channel] = static_cast<float>(std::cos(angle));
-    gains[after.channel] = static_cast<float>(std::sin(angle));
+    const double angle = part * half_turn / 2.0;
+    const std::span<float> shares(gains);
+    shares[before.channel] = static_cast<float>(std::cos(angle));
+    shares[after.channel] = static_cast<float>(std::sin(angle));
 }
 
 } // namespace
 
-std::optional<Orientation> make_orientation(const Vector3& forward, const Vector3& up) noexcept {
-    for (const double value : {forward.x, forward.y, forward.z, up.x, up.y, up.z}) {
+std::optional<Orientation> make_orientation(const Vector3& forward,
+                                            const Vector3& upward) noexcept {
+    for (const double value : {forward.x, forward.y, forward.z, upward.x, upward.y, upward.z}) {
         if (!std::isfinite(value)) {
             return std::nullopt;
         }
     }
     const double forward_length = length_of(forward);
-    const double up_length = length_of(up);
+    const double up_length = length_of(upward);
     if (forward_length == 0.0 && up_length == 0.0) {
         return Orientation();
     }
@@ -115,7 +118,7 @@ std::optional<Orientation> make_orientation(const Vector3& forward, const Vector
     }
     const Vector3 unit_forward = scaled(forward, 1.0 / forward_length);
     // Up without its part along forward.
-    const Vector3 square_up = minus(up, scaled(unit_forward, dot(up, unit_forward)));
+    const Vector3 square_up = minus(upward, scaled(unit_forward, dot(upward, unit_forward)));
     const double square_length = length_of(square_up);
     // Directions that are parallel, or so near to it that the rounding of
     // the numbers decides the up direction.
@@ -137,22 +140,23 @@ ChannelGains pan_gains(const Listener& listener, const Vector3& position,
     const double length = std::hypot(horizontal, dot(direction, orientation.up));
     // The gains of the direction on the horizontal plane.
     ChannelGains gains{};
+    const std::span<float> shares(gains);
     std::span<const Speaker> speakers;
-    if (channel_count == 2) {
+    if (channel_count == speakers_stereo.size()) {
         speakers = std::span<const Speaker>(speakers_stereo);
         if (horizontal > 0.0) {
             // The sine law: the left-right part of the direction, from -1 to
             // 1, gives an angle from 0 to 90 degrees.
-            const double angle = ((side / horizontal) + 1.0) * pi / 4.0;
-            gains[0] = static_cast<float>(std::cos(angle));
-            gains[1] = static_cast<float>(std::sin(angle));
+            const double angle = ((side / horizontal) + 1.0) * half_turn / 4.0;
+            shares[0] = static_cast<float>(std::cos(angle));
+            shares[1] = static_cast<float>(std::sin(angle));
         }
     } else {
-        speakers = channel_count == 6 ? std::span<const Speaker>(speakers_5_1)
-                                      : std::span<const Speaker>(speakers_7_1);
+        constexpr std::uint32_t channels_5_1 = 6;
+        speakers = channel_count == channels_5_1 ? std::span<const Speaker>(speakers_5_1)
+                                                 : std::span<const Speaker>(speakers_7_1);
         if (horizontal > 0.0) {
-            constexpr double full_circle = 360.0;
-            double degrees = std::atan2(side, ahead) * 180.0 / pi;
+            double degrees = std::atan2(side, ahead) * degrees_per_half_turn / half_turn;
             if (degrees < 0.0) {
                 degrees += full_circle;
             }
@@ -165,8 +169,8 @@ ChannelGains pan_gains(const Listener& listener, const Vector3& position,
     if (flat < 1.0) {
         const double spread = (1.0 - flat) / static_cast<double>(speakers.size());
         for (const Speaker& speaker : speakers) {
-            const double gain = static_cast<double>(gains[speaker.channel]);
-            gains[speaker.channel] = static_cast<float>(std::sqrt((flat * gain * gain) + spread));
+            const auto gain = static_cast<double>(shares[speaker.channel]);
+            shares[speaker.channel] = static_cast<float>(std::sqrt((flat * gain * gain) + spread));
         }
     }
     return gains;
@@ -197,7 +201,8 @@ double cone_gain(const Cone& cone, const Vector3& position, const Vector3& forwa
     }
     const double cosine =
         dot(scaled(forward, 1.0 / forward_length), scaled(to_listener, 1.0 / distance));
-    const double degrees = std::acos(std::clamp(cosine, -1.0, 1.0)) * 180.0 / pi;
+    const double degrees =
+        std::acos(std::clamp(cosine, -1.0, 1.0)) * degrees_per_half_turn / half_turn;
     const double inner = cone.inner_degrees / 2.0;
     const double outer = cone.outer_degrees / 2.0;
     if (degrees <= inner) {
@@ -233,6 +238,21 @@ double doppler_ratio(double doppler, double speed_of_sound, const Listener& list
         return min_ratio;
     }
     return std::clamp(heard / sent, min_ratio, max_ratio);
+}
+
+SpatialValues spatial_values(const SpatialSettings& settings, const Listener& listener,
+                             const SourcePlace& place, std::uint32_t channel_count,
+                             double speed_of_sound) noexcept {
+    constexpr double semitones_per_octave = 12.0;
+    const double distance = length_of(minus(place.position, listener.position));
+    return SpatialValues{
+        .pans = pan_gains(listener, place.position, channel_count),
+        .gain = distance_gain(settings.attenuation, distance) *
+                cone_gain(settings.cone, place.position, place.forward, listener.position),
+        .doppler_semitones = semitones_per_octave *
+                             std::log2(doppler_ratio(settings.doppler, speed_of_sound, listener,
+                                                     place.position, place.velocity)),
+    };
 }
 
 } // namespace rakit::audio
