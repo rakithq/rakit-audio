@@ -134,17 +134,20 @@ VoiceSource::Read VoiceSource::read_vorbis(Frame& out) noexcept {
 
 VoiceSource::Read VoiceSource::read_ima(Frame& out) noexcept {
     const ImaSound& sound = *ima_sound_;
-    if (pass_frames_ >= sound.frame_count) {
-        if (!loop_ || pass_frames_ == 0) {
-            return Read::end;
+    if (ima_frames_left_ == 0) {
+        // The load gives no IMA ADPCM sound with no frames, so a loop always
+        // has frames.
+        if (pass_frames_ >= sound.frame_count) {
+            if (!loop_) {
+                return Read::end;
+            }
+            pass_frames_ = 0;
         }
-        pass_frames_ = 0;
-    }
-    const codec::WavFormat& format = sound.format;
-    if (pass_frames_ % format.block_frames == 0) {
+        const codec::WavFormat& format = sound.format;
         const auto block = static_cast<std::size_t>(pass_frames_ / format.block_frames);
         ima_.start(sound.samples.data() + (block * format.block_align), format.channel_count);
-        ima_frames_left_ = format.block_frames;
+        ima_frames_left_ = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(format.block_frames, sound.frame_count - pass_frames_));
     }
     ima_frame(out);
     return Read::frame;
@@ -251,7 +254,6 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
     pass_frames_ = 0;
     window_count_ = 0;
     window_index_ = 0;
-    ima_frames_left_ = 0;
     if (stream_->format == StreamFormat::vorbis) {
         decoder_.restart();
     }

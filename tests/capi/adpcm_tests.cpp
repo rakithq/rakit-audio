@@ -159,3 +159,61 @@ TEST_CASE("a compressed adpcm play needs no decoder") {
     CHECK(rkau_event_play(context.get(), find(context.get(), "line"), nullptr) == RKAU_OK);
     CHECK(rkau_event_play(context.get(), find(context.get(), "line"), nullptr) == RKAU_OK);
 }
+
+TEST_CASE("a mono adpcm event plays the same samples in each load mode") {
+    TestHost host;
+    const std::string bytes = rakit::test::golden_bytes("input_adpcm_tone_mono.wav");
+    host.files.add("events.toml", "[events.compressed]\nsounds = ['tone.wav']\n"
+                                  "[events.decoded]\nsounds = ['tone.wav']\nload = 'decoded'\n"
+                                  "[events.stream]\nsounds = ['tone.wav']\nload = 'stream'\n");
+    host.files.add("tone.wav", bytes);
+    host.streams.add("tone.wav", bytes);
+    const Context context(host.context_desc());
+    REQUIRE(context.ok());
+    const std::string_view path = "events.toml";
+    REQUIRE(rkau_event_file_load(context.get(), path.data(), path.size()) == RKAU_OK);
+    std::vector<std::vector<float>> played;
+    for (const std::string_view event : {"decoded", "compressed", "stream"}) {
+        REQUIRE(rkau_event_play(context.get(), find(context.get(), event), nullptr) == RKAU_OK);
+        rkau_context_update(context.get(), 0.0F);
+        played.push_back(render(context.get(), 8000).samples);
+    }
+    // Mono plays the same samples in front left and front right.
+    CHECK(peak(played[0]) > 0.4F);
+    for (const std::vector<float>& samples : played) {
+        CHECK(max_difference(samples, played[0]) <= tolerance);
+        std::vector<float> left;
+        std::vector<float> right;
+        for (std::size_t index = 0; index < samples.size(); index += 2) {
+            left.push_back(samples[index]);
+            right.push_back(samples[index + 1]);
+        }
+        CHECK(left == right);
+    }
+}
+
+TEST_CASE("a compressed adpcm sound with no frames plays nothing and ends") {
+    TestHost host;
+    std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
+    const std::size_t data = bytes.find("data");
+    bytes.resize(data + 8);
+    bytes[data + 4] = 0;
+    bytes[data + 5] = 0;
+    host.files.add("events.toml", "[events.line]\nsounds = ['line.wav']\n");
+    host.files.add("line.wav", bytes);
+    const Context context(host.context_desc());
+    REQUIRE(context.ok());
+    const std::string_view path = "events.toml";
+    REQUIRE(rkau_event_file_load(context.get(), path.data(), path.size()) == RKAU_OK);
+    CHECK(host.diagnostics.text().empty());
+    // As in the decoded mode, the host gets the file back at once.
+    CHECK(host.files.live_files() == 0);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), find(context.get(), "line"), &instance) == RKAU_OK);
+    rkau_context_update(context.get(), 0.0F);
+    CHECK(peak(render(context.get(), 256).samples) == 0.0F);
+    rkau_context_update(context.get(), 0.0F);
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}

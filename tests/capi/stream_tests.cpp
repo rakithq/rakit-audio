@@ -843,3 +843,102 @@ TEST_CASE("an adpcm stream with a block larger than two stream blocks ends") {
     CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
     CHECK(underruns(streamed.context) == 0);
 }
+
+namespace {
+
+// The ADPCM fixture with no "fact" chunk, and its data chunk cut to 11
+// blocks and 100 bytes, with a cue chunk after it.
+std::string cut_adpcm_with_cue() {
+    std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
+    bytes.replace(bytes.find("fact"), 4, "junk");
+    const std::size_t data = bytes.find("data");
+    const std::uint32_t data_size = (11 * 512) + 100;
+    bytes.resize(data + 8 + data_size);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[data + 4 + index] = static_cast<char>((data_size >> (8U * index)) & 0xFFU);
+    }
+    bytes += "cue ";
+    rakit::test::append_u32(bytes, 4);
+    rakit::test::append_u32(bytes, 0);
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+    return bytes;
+}
+
+} // namespace
+
+TEST_CASE("an adpcm stream that ends in a part of a block plays it, also when looped") {
+    for (const std::string_view settings : {"", "loop = true"}) {
+        StreamHost streamed("line.wav", cut_adpcm_with_cue(), settings);
+        streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+        streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+        REQUIRE(streamed.start());
+        StreamHost memory("line.wav", cut_adpcm_with_cue(), settings);
+        REQUIRE(memory.start());
+        CHECK(memory.host.diagnostics.text().empty());
+        const std::vector<float> from_stream = play_and_render(streamed, "stream", 18000);
+        const std::vector<float> from_memory = play_and_render(memory, "memory", 18000);
+        // 11 blocks of 505 frames, and 1 + 11 groups of 8 frames.
+        const std::size_t frames = (11 * 505) + 1 + (11 * 8);
+        CHECK(peak(std::vector<float>(
+                  from_memory.begin() + static_cast<std::ptrdiff_t>((frames - 100) * 2),
+                  from_memory.begin() + static_cast<std::ptrdiff_t>(frames * 2))) > 0.1F);
+        CHECK(max_difference(from_stream, from_memory) <= tolerance);
+    }
+}
+
+namespace {
+
+// The blocks of the ADPCM fixture three times, with no "fact" chunk: 36
+// blocks of 512 bytes from file offset 60, so that blocks go across the
+// ends of stream blocks of 4096 bytes.
+std::string long_adpcm() {
+    std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
+    bytes.replace(bytes.find("fact"), 4, "junk");
+    const std::size_t data = bytes.find("data");
+    const std::string samples = bytes.substr(data + 8);
+    bytes.resize(data + 4);
+    rakit::test::append_u32(bytes, static_cast<std::uint32_t>(samples.size() * 3));
+    bytes += samples + samples + samples;
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+    return bytes;
+}
+
+} // namespace
+
+TEST_CASE("an adpcm stream waits for a late block in the middle of an adpcm block") {
+    StreamHost streamed("line.wav", long_adpcm(), "");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    std::vector<float> played;
+    for (int step = 0; step < 60; ++step) {
+        streamed.update();
+        // The disk completes the first reads, then no read until step 30:
+        // the stream waits in the middle of an ADPCM block.
+        if (step < 2 || step >= 30) {
+            streamed.host.streams.complete_reads();
+        }
+        const std::vector<float> block = render(streamed.context, 1024);
+        if (peak(block) > 0.0F) {
+            played.insert(played.end(), block.begin(), block.end());
+        }
+        if (step == 29) {
+            rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+            CHECK(rkau_instance_get_state(streamed.context, instance, &state) == RKAU_OK);
+            CHECK(state == RKAU_INSTANCE_STATE_PLAYING);
+        }
+    }
+    CHECK(underruns(streamed.context) == 1);
+    // A late block delays the sound, it does not drop it.
+    REQUIRE(played.size() >= std::size_t{18180} * 2);
+    CHECK(peak(std::vector<float>(played.begin() + (std::ptrdiff_t{16000} * 2),
+                                  played.begin() + (std::ptrdiff_t{18000} * 2))) > 0.4F);
+}

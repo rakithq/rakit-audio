@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -129,36 +130,54 @@ TEST_CASE("adpcm decode with no fact chunk gives the frames of a part of a block
     CHECK(cut->frame_count() == std::size_t{5} * 505);
 }
 
-TEST_CASE("adpcm decode of a hand-made block follows the IMA ADPCM steps and limits") {
-    // One mono block of 8 bytes: a header (first sample 32000, step index
-    // 88) and 8 nibbles, low nibble first: 7, 15, 15, 0, 0, 0, 0, 0. The
-    // values come by hand from the step table of the IMA ADPCM standard.
+namespace {
+
+// A mono IMA ADPCM file of one block of 8 bytes: a header and 8 nibbles.
+std::string one_block_file(std::string_view block) {
     std::string format;
     for (const std::uint32_t value : {0x11U, 1U}) {
         format += static_cast<char>(value);
         format += '\0';
     }
     format += std::string("\x40\x1F\x00\x00\x00\x10\x00\x00\x08\x00\x04\x00\x02\x00\x09\x00", 16);
-    const std::string data("\x00\x7D\x58\x00\xF7\x0F\x00\x00", 8);
     std::string bytes = "RIFF";
     bytes += std::string(4, '\0');
     bytes += "WAVEfmt ";
     bytes += std::string("\x14\x00\x00\x00", 4) + format;
     bytes += "data";
-    bytes += std::string("\x08\x00\x00\x00", 4) + data;
+    bytes += std::string("\x08\x00\x00\x00", 4) + std::string(block);
     set_u32(bytes, 4, static_cast<std::uint32_t>(bytes.size() - 8));
+    return bytes;
+}
 
+std::vector<float> decode_values(std::string_view block) {
     CountingAllocator allocator;
     const rkau_allocator callbacks = allocator.interface();
     const std::expected<DecodedSound, WavFailure> sound =
-        decode_wav(bytes, HostAllocator(callbacks), sound_tag);
-    REQUIRE(sound.has_value());
-    CHECK(sound->sample_rate() == 8000);
-    std::vector<float> wanted;
-    for (const int value : {32000, 32767, -28669, -32768, -28673, -24949, -21564, -18487, -15689}) {
-        wanted.push_back(static_cast<float>(value) / 32768.0F);
+        decode_wav(one_block_file(block), HostAllocator(callbacks), sound_tag);
+    return sound ? samples_of(*sound) : std::vector<float>();
+}
+
+std::vector<float> scaled(std::initializer_list<int> values) {
+    std::vector<float> out;
+    for (const int value : values) {
+        out.push_back(static_cast<float>(value) / 32768.0F);
     }
-    CHECK(samples_of(*sound) == wanted);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("adpcm decode of hand-made blocks follows the IMA ADPCM steps and limits") {
+    // The values come by hand from the step table of the IMA ADPCM standard.
+    // First sample 32000, step index 88, nibbles (low nibble first) 7, 15,
+    // 15, 0, 0, 0, 0, 0: the samples reach both limits.
+    CHECK(decode_values(std::string_view("\x00\x7D\x58\x00\xF7\x0F\x00\x00", 8)) ==
+          scaled({32000, 32767, -28669, -32768, -28673, -24949, -21564, -18487, -15689}));
+    // First sample 0, step index 88, nibbles 1, 0, 0, 0, 0, 0, 0, 0: the
+    // step index goes down by one for each nibble.
+    CHECK(decode_values(std::string_view("\x00\x00\x58\x00\x01\x00\x00\x00", 8)) ==
+          scaled({0, 12286, 16010, 19395, 22472, 25270, 27813, 30125, 32227}));
 }
 
 namespace {
