@@ -384,7 +384,10 @@ enum {
     /**
      * @brief The play position of an instance reached a marker of its sound
      * file (a cue point of a WAV file), or the start of a region. The marker
-     * fields tell which one.
+     * fields tell which one. The position counts frames of the file, so a
+     * pitch change does not move it, and each pass of a loop gives the
+     * markers again. A marker at the frame count of the file fires at the
+     * end of the sound.
      */
     RKAU_NOTIFICATION_MARKER = 1,
     /**
@@ -397,7 +400,7 @@ enum {
 
 /**
  * @brief A message from the library to the game, for example "this instance
- * ended".
+ * ended" or "this instance reached a marker".
  *
  * The library makes this struct and sets struct_size. A host reads only the
  * fields that struct_size covers. The struct is valid only during the call to
@@ -408,7 +411,11 @@ typedef struct rkau_notification {
     uint32_t struct_size;
     /** @brief What the notification tells, for example RKAU_NOTIFICATION_ENDED. */
     rkau_notification_type type;
-    /** @brief The handle of the instance. It is stale at the time of the call. */
+    /**
+     * @brief The handle of the instance. For RKAU_NOTIFICATION_ENDED it is
+     * stale at the time of the call; for a marker it can be stale too, when
+     * the instance ended after the marker.
+     */
     rkau_instance instance;
     /** @brief The event of the instance. */
     rkau_event_id event;
@@ -684,9 +691,14 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * frame of the game, on the game thread.
  *
  * It sends the plays and stops since the last update to the audio thread,
- * ends the event instances whose sound stopped, and gives an
+ * ends the event instances whose sound stopped, and gives the
+ * notifications. First it gives an RKAU_NOTIFICATION_MARKER or
+ * RKAU_NOTIFICATION_MARKER_END notification for each marker that the voices
+ * reached since the last update, in the order that the audio thread reached
+ * them (see rkau_context_desc.max_markers). Then it gives an
  * RKAU_NOTIFICATION_ENDED notification for each instance that ended since
- * the last update. These notifications come from the states of the
+ * the last update; so all markers of an instance come before its "ended"
+ * notification. The "ended" notifications come from the states of the
  * instances, not from a queue, so none is ever lost. It opens the decoders
  * and the streams of new plays, starts the reads of the streams, and
  * closes the streams that ended. It allocates no memory.

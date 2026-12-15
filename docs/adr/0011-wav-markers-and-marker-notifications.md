@@ -1,0 +1,59 @@
+# 11. WAV markers and their notifications
+
+Status: accepted (2026-12-15)
+
+## Context
+
+A game shows subtitles and syncs gameplay with points in a sound, for
+example the words of a dialog line (spec, user story 56). The points come
+from the sound file: the cue points of a WAV file. The audio thread knows
+when the play reaches them, but the game must get them on the game thread,
+with no code of the game on the audio thread
+(docs/adr/0005-two-thread-roles-and-lock-free-shared-state.md).
+
+The choice is hard to change: the fields of `rkau_notification`, the time
+when a marker fires and the order of the notifications are part of the C
+API that hosts build on.
+
+## Decision
+
+1. A marker is a cue point of the "cue " chunk of a WAV file. Its position
+   is the sample offset of the cue point: the frame in the data chunk. Its
+   name comes from the "labl" sub-chunk of the LIST "adtl" chunk with the
+   same cue id, and a region length from the "ltxt" sub-chunk. The library
+   uses the first "cue " chunk and the first LIST "adtl" chunk of a file.
+   "note" and "smpl" chunks are not used.
+2. A marker after the last frame is not used. A region that goes past the
+   last frame ends at the last frame. A name that is not UTF-8 becomes
+   empty. Each of these gives a load warning. Markers at one frame keep
+   the order of the file.
+3. A marker fires when the play position reaches its frame, counted in
+   frames of the sound file, so a pitch change does not move it. A marker
+   at frame 0 fires at the start, and one at the last frame plus one (the
+   frame count) at the end. Each pass of a loop fires all markers again.
+   A region fires once at its start (`RKAU_NOTIFICATION_MARKER`) and once
+   at its end (`RKAU_NOTIFICATION_MARKER_END`); at one frame, the ends of
+   regions come before the starts. A voice fires markers while it plays,
+   also during a stop fade, and not while it waits on a paused bus.
+4. The audio thread puts each marker that a voice reaches into a
+   fixed-size queue from the audio thread to the game thread, after the
+   render block of the voice and before the voice finishes. The queue
+   room is `max_markers` of `rkau_context_desc`. When the queue is full,
+   the audio thread drops the new marker and counts it; it never waits.
+   A context with no notification callback makes no queue.
+5. `rkau_context_update` gives the markers in queue order, after it reads
+   which voices finished and before the "ended" notifications. So all
+   markers of an instance come before its "ended" notification.
+6. A notification gives the instance handle, the event, the cue id, the
+   position (the end frame for a region end), the region length and the
+   name of the marker. The name stays in the memory of the sound, so the
+   notification needs no copy.
+
+## Consequences
+
+- The time of a marker has the precision of a render block, and the game
+  gets it at the next update. A game that needs more can use the position.
+- A host must make the queue large enough for the markers of all voices
+  between two updates; the drop count shows when it is not.
+- Markers of other formats (Ogg Vorbis) need their own reader, with the
+  same notifications.

@@ -51,11 +51,11 @@ Points that map a game parameter value to a volume, pitch or filter value.
 _Avoid_: Envelope, graph
 
 **Marker**:
-A cue point inside a sound file that gives a notification when playback reaches it.
+A cue point inside a sound file that gives a notification when playback reaches it. A marker with a length is a region: it gives one notification at its start and one at its end.
 _Avoid_: Cue point, label
 
 **Notification**:
-A message from the library to the game, delivered on the game thread inside the update: "ended" or "marker reached".
+A message from the library to the game, delivered on the game thread inside the update: "ended", "marker reached" or "marker end".
 _Avoid_: Callback, event
 
 ### Mix
