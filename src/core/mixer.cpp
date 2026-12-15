@@ -148,10 +148,6 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept {
         finish(slot);
         return;
     }
-    // The markers at the play position: at the start, the ones at frame 0.
-    if ((voice.position >> position_fraction_bits) >= voice.next_marker_frame) {
-        reach_markers(voice, voice.position >> position_fraction_bits);
-    }
     // Locals, so that the writes to the buffer cannot change them.
     float* const buffer = target.buffer;
     const std::uint32_t frame_count = target.frames;
@@ -216,6 +212,7 @@ template <bool PauseRamp> void Mixer::mix_source(VoiceSlot& slot, VoiceTarget ta
     }
     voice.late = false;
     // The markers at the play position: at the start, the ones at frame 0.
+    // The mix below sends the others when the source moves on.
     if (voice.frame >= voice.next_marker_frame) {
         reach_markers(voice, voice.frame);
     }

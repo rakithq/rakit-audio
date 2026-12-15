@@ -500,3 +500,62 @@ TEST_CASE("a region gives a marker notification at its start and a marker end at
     const std::vector<Received> ended{last, marked.ended(instance)};
     CHECK(marked.update() == ended);
 }
+
+TEST_CASE("markers of a compressed adpcm sound fire at the start, at the end and at a loop point") {
+    // An octave down: two output frames for each frame of the file. The
+    // marker at frame 0 fires before the play position moves.
+    MarkerHost slow(adpcm_with_markers({
+                        {.id = 1, .position = 0, .name = "zero"},
+                        {.id = 2, .position = 6000, .name = "end"},
+                    }),
+                    "pitch_semitones = -12");
+    REQUIRE(slow.start());
+    const rkau_instance instance = slow.play();
+    slow.update();
+    slow.render(1);
+    const std::vector<Received> zero{slow.marker(instance, 1, 0, "zero")};
+    CHECK(slow.update() == zero);
+    slow.render(11999);
+    const std::vector<Received> end{slow.marker(instance, 2, 6000, "end"), slow.ended(instance)};
+    CHECK(slow.update() == end);
+
+    // An octave up and looped: the play position reaches frame 6000 at
+    // output frame 3000, and the next pass starts at once.
+    MarkerHost fast(adpcm_with_markers({
+                        {.id = 1, .position = 0, .name = "zero"},
+                        {.id = 2, .position = 6000, .name = "end"},
+                    }),
+                    "pitch_semitones = 12\nloop = true");
+    REQUIRE(fast.start());
+    const rkau_instance looped = fast.play();
+    fast.update();
+    fast.render(2999);
+    const std::vector<Received> first{fast.marker(looped, 1, 0, "zero")};
+    CHECK(fast.update() == first);
+    fast.render(1);
+    const std::vector<Received> pass{
+        fast.marker(looped, 2, 6000, "end"),
+        fast.marker(looped, 1, 0, "zero"),
+    };
+    CHECK(fast.update() == pass);
+}
+
+TEST_CASE("markers at one frame fire in the order of the file") {
+    MarkerHost marked(wav_with_markers(100,
+                                       {
+                                           {.id = 7, .position = 60, .name = "seven"},
+                                           {.id = 2, .position = 10, .name = "two"},
+                                           {.id = 9, .position = 60, .name = "nine"},
+                                       }),
+                      "");
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.render(61);
+    const std::vector<Received> all{
+        marked.marker(instance, 2, 10, "two"),
+        marked.marker(instance, 7, 60, "seven"),
+        marked.marker(instance, 9, 60, "nine"),
+    };
+    CHECK(marked.update() == all);
+}
