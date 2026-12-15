@@ -465,3 +465,38 @@ TEST_CASE("marker problems of a sound file are load warnings") {
           "warning events.toml:2:11 the sound file 'line.wav' has regions that go past its "
           "last frame; they end at the last frame\n");
 }
+
+TEST_CASE("a region gives a marker notification at its start and a marker end at its end") {
+    MarkerHost marked(
+        wav_with_markers(1000,
+                         {
+                             {.id = 1, .position = 100, .name = "line", .length = 300},
+                             {.id = 2, .position = 400, .name = "next", .length = 600},
+                         }),
+        "");
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.render(101);
+    Received start = marked.marker(instance, 1, 100, "line");
+    start.marker_length = 300;
+    const std::vector<Received> first{start};
+    CHECK(marked.update() == first);
+    // At frame 400 the first region ends and the second one starts.
+    marked.render(300);
+    Received end = start;
+    end.type = RKAU_NOTIFICATION_MARKER_END;
+    end.marker_position = 400;
+    Received next = marked.marker(instance, 2, 400, "next");
+    next.marker_length = 600;
+    const std::vector<Received> switched{end, next};
+    CHECK(marked.update() == switched);
+    // The second region ends at the end of the sound, before the ended
+    // notification.
+    marked.render(600);
+    Received last = next;
+    last.type = RKAU_NOTIFICATION_MARKER_END;
+    last.marker_position = 1000;
+    const std::vector<Received> ended{last, marked.ended(instance)};
+    CHECK(marked.update() == ended);
+}

@@ -34,7 +34,8 @@ struct WavMarkerProblems {
     std::uint32_t after_end = 0;
     // Names that are not UTF-8, which became empty.
     std::uint32_t bad_names = 0;
-    // Regions that went past the last frame, which end at the last frame.
+    // Regions that went past the last frame, which end at the last frame
+    // (or at the largest frame of 32 bits).
     std::uint32_t cut_regions = 0;
 };
 

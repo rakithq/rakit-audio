@@ -304,6 +304,7 @@ void Mixer::reach_markers(Voice& voice, std::uint64_t frame) noexcept {
                 .instance = voice.instance,
                 .marker = point.marker,
                 .event = voice.event,
+                .end = point.end,
             })) {
             dropped_markers_.fetch_add(1, std::memory_order_relaxed);
         }

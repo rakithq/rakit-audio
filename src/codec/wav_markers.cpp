@@ -230,10 +230,11 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
         const std::uint32_t cue_id = read_u32(point, 0);
         const std::string_view name = utf8_name(find_label(labels.span(), cue_id).name);
         const std::uint32_t position = read_u32(point, sample_offset_offset);
-        // The frames from the position to the end. A region length has 32
-        // bits, so a longer rest is never a cut.
-        const auto rest = static_cast<std::uint32_t>(std::min<std::uint64_t>(
-            frame_count - position, std::numeric_limits<std::uint32_t>::max()));
+        // The frames from the position to the end, at most to the largest
+        // frame of 32 bits, so that the end of a region has 32 bits too.
+        const auto rest = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(frame_count, std::numeric_limits<std::uint32_t>::max()) -
+            position);
         std::uint32_t length = find_label(regions.span(), cue_id).length;
         if (length > rest) {
             ++result.problems_.cut_regions;

@@ -467,11 +467,12 @@ void Context::notify_markers() noexcept {
         const codec::WavMarker& marker = *reached.marker;
         const rkau_notification notification{
             .struct_size = sizeof(rkau_notification),
-            .type = RKAU_NOTIFICATION_MARKER,
+            .type = static_cast<rkau_notification_type>(reached.end ? RKAU_NOTIFICATION_MARKER_END
+                                                                    : RKAU_NOTIFICATION_MARKER),
             .instance = reached.instance,
             .event = reached.event,
             .marker_id = marker.id,
-            .marker_position = marker.position,
+            .marker_position = reached.end ? marker.position + marker.length : marker.position,
             .marker_length = marker.length,
             .marker_name = marker.name.data(),
             .marker_name_length = marker.name.size(),

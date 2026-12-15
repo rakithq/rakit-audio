@@ -9,6 +9,7 @@
 #include "core/spsc_queue.hpp"
 #include "rakit_audio.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -18,10 +19,11 @@
 namespace rakit::audio {
 
 // A frame of a sound where a marker notification fires: the first frame of
-// a marker.
+// a marker, or the end of a region.
 struct MarkerPoint {
     std::uint64_t frame = 0;
     const codec::WavMarker* marker = nullptr;
+    bool end = false;
 };
 
 // A marker that a voice reached, from the audio thread to the game thread.
@@ -29,6 +31,8 @@ struct MarkerReached {
     std::uint64_t instance = 0;
     const codec::WavMarker* marker = nullptr;
     std::uint32_t event = 0;
+    // The end of a region.
+    bool end = false;
 };
 
 using MarkerQueue = SpscQueue<MarkerReached>;
@@ -54,7 +58,10 @@ class MarkerPoints {
     MarkerPoints& operator=(const MarkerPoints&) = delete;
     ~MarkerPoints() { release(); }
 
-    // The points of `markers`, with the tag RKAU_MEMORY_TAG_SOUND.
+    // The points of `markers`, with the tag RKAU_MEMORY_TAG_SOUND: a point
+    // for each marker, and one more for the end of each region. At one
+    // frame, the ends of regions come first, then the markers in their
+    // order.
     [[nodiscard]] static std::expected<MarkerPoints, Error>
     make(const codec::WavMarkers& markers, const HostAllocator& allocator) noexcept {
         MarkerPoints result;
@@ -63,17 +70,40 @@ class MarkerPoints {
         if (list.empty()) {
             return result;
         }
+        std::size_t count = list.size();
+        for (const codec::WavMarker& marker : list) {
+            count += marker.length > 0 ? 1 : 0;
+        }
         const std::expected<MarkerPoint*, Error> points =
-            allocator.allocate_array<MarkerPoint>(list.size(), RKAU_MEMORY_TAG_SOUND);
+            allocator.allocate_array<MarkerPoint>(count, RKAU_MEMORY_TAG_SOUND);
         if (!points) {
             return std::unexpected(points.error());
         }
         result.points_ = *points;
-        result.count_ = list.size();
-        for (std::size_t index = 0; index < list.size(); ++index) {
-            result.points_[index] =
-                MarkerPoint{.frame = list[index].position, .marker = &list[index]};
+        result.count_ = count;
+        const std::span<MarkerPoint> out(*points, count);
+        std::size_t next = 0;
+        for (const codec::WavMarker& marker : list) {
+            out[next++] = MarkerPoint{.frame = marker.position, .marker = &marker, .end = false};
+            if (marker.length > 0) {
+                out[next++] = MarkerPoint{
+                    .frame = std::uint64_t{marker.position} + marker.length,
+                    .marker = &marker,
+                    .end = true,
+                };
+            }
         }
+        // The markers are in play order, so the address of a marker gives
+        // its order.
+        std::ranges::sort(out, [](const MarkerPoint& left, const MarkerPoint& right) noexcept {
+            if (left.frame != right.frame) {
+                return left.frame < right.frame;
+            }
+            if (left.end != right.end) {
+                return left.end;
+            }
+            return left.marker < right.marker;
+        });
         return result;
     }
 

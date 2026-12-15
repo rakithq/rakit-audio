@@ -386,7 +386,13 @@ enum {
      * file (a cue point of a WAV file), or the start of a region. The marker
      * fields tell which one.
      */
-    RKAU_NOTIFICATION_MARKER = 1
+    RKAU_NOTIFICATION_MARKER = 1,
+    /**
+     * @brief The play position of an instance reached the end of a region
+     * of its sound file. The marker fields tell which region, with
+     * marker_position at the end of the region.
+     */
+    RKAU_NOTIFICATION_MARKER_END = 2
 };
 
 /**
