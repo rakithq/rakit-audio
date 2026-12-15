@@ -599,7 +599,7 @@ typedef struct rkau_context_desc {
      * RKAU_MAX_STREAM_BLOCK_SIZE. 0 gives RKAU_DEFAULT_STREAM_BLOCK_SIZE. A
      * packet of an Ogg Vorbis stream must be smaller than one block, and a
      * block of an IMA ADPCM stream (its block align) must be no larger than
-     * one block: a stream with larger ones plays no sound.
+     * one block: a stream with a larger block align plays no sound.
      */
     uint32_t stream_block_size;
     /**

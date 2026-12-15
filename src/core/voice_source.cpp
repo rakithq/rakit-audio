@@ -367,8 +367,10 @@ VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
             continue;
         }
         if (view.size < size) {
-            // A block larger than two stream blocks cannot play.
-            return view.includes_next ? Read::end : Read::late;
+            // The block goes on in the next stream block, which is late. A
+            // block is never larger than one stream block (the header read
+            // refuses such a file), so it fits in this block and the next.
+            return Read::late;
         }
         ima_.start(view.data, format.channel_count);
         ima_frames_left_ = static_cast<std::uint32_t>(frames);

@@ -119,6 +119,10 @@ std::expected<std::uint64_t, Prepare> read_wav_header(std::string_view bytes, St
         return std::unexpected(layout.error().need_more_data ? Prepare::wait : Prepare::failed);
     }
     const codec::WavFormat& format = layout->format;
+    if (format.code == codec::wav_format_ima_adpcm && format.block_align > slot.block_size) {
+        // A block must fit in the ring next to the block before it.
+        return std::unexpected(Prepare::failed);
+    }
     // The data chunk can claim more bytes than the file has.
     const std::uint64_t data_size =
         std::min(layout->data_size,

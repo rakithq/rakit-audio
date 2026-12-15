@@ -933,3 +933,24 @@ TEST_CASE("an adpcm stream waits for a late block in the middle of an adpcm bloc
     CHECK(peak(std::vector<float>(played.begin() + (std::ptrdiff_t{16000} * 2),
                                   played.begin() + (std::ptrdiff_t{18000} * 2))) > 0.4F);
 }
+
+TEST_CASE("an adpcm stream with a block larger than one stream block plays nothing") {
+    for (const std::uint32_t block_align : {4100U, 6000U}) {
+        StreamHost streamed("big.wav", adpcm_with_block_align(block_align), "");
+        streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+        streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+        REQUIRE(streamed.start());
+        const rkau_instance instance = streamed.play("stream");
+        for (int step = 0; step < 3; ++step) {
+            streamed.update();
+            CHECK(peak(render(streamed.context, 1024)) == 0.0F);
+        }
+        CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    }
+    // A block of one stream block plays.
+    StreamHost fits("fits.wav", adpcm_with_block_align(RKAU_MIN_STREAM_BLOCK_SIZE), "");
+    fits.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    fits.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    REQUIRE(fits.start());
+    CHECK(peak(play_and_render(fits, "stream", 4096)) > 0.5F);
+}
