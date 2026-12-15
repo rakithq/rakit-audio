@@ -1,6 +1,5 @@
 #include "core/source_pool.hpp"
 
-#include "codec/riff.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "codec/wav_markers.hpp"
@@ -387,10 +386,9 @@ std::expected<void, Prepare> SourcePool::read_markers(const SourceTicket& ticket
     // The marker chunks before the samples, and the ones after them when
     // the read gave all bytes. A failed read only loses the markers.
     codec::WavMarkerChunks chunks;
-    // The header up to the data chunk, without the data chunk header.
     codec::find_wav_file_marker_chunks(
         std::string_view(reinterpret_cast<const char*>(slot.ring.data()),
-                         static_cast<std::size_t>(reader.header_size - codec::chunk_header_size)),
+                         static_cast<std::size_t>(reader.header_size)),
         chunks);
     const std::uint64_t tail_state = tail.state.load(std::memory_order_acquire);
     if ((tail_state & block_state::phase_mask) == block_state::done &&

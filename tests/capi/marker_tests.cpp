@@ -1099,3 +1099,19 @@ TEST_CASE("a stream marker warning can stop and play events, but not update") {
     CHECK(std::ranges::count(all, marked.ended(diagnostics.stop)) == 1);
     CHECK(marked.host.streams.errors() == 0);
 }
+
+TEST_CASE("a stream file with more than one block after its samples is a warning") {
+    // A chunk that ends at the end of the one block that the stream reads,
+    // then the cue chunk.
+    std::string bytes =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    bytes += chunk("JUNK", std::string(32768 - 8, 'x'));
+    bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
+    rakit::test::set_riff_size(bytes);
+    MarkerHost streamed(bytes, "load = 'stream'");
+    REQUIRE(streamed.start());
+    CHECK(marker_ids(play_steps(streamed, 6)).empty());
+    CHECK(streamed.host.diagnostics.text() ==
+          "warning line.wav:0:0 the stream has chunks that go past the bytes that the library "
+          "reads; the markers in them and after them are not used\n");
+}

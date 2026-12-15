@@ -176,7 +176,9 @@ class VoiceSource {
     void window_frame(Frame& out) noexcept;
     void set_window(const codec::VorbisPacket& packet) noexcept;
 
+    // stream_bytes() also marks a failed read.
     [[nodiscard]] Bytes stream_bytes(ByteView& out) noexcept;
+    [[nodiscard]] Bytes view_stream_bytes(ByteView& out) noexcept;
     void consume(std::size_t count) noexcept;
     [[nodiscard]] bool at_pass_end() const noexcept;
     [[nodiscard]] std::uint32_t block_bytes() const noexcept;
