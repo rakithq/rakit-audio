@@ -5,6 +5,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/parameters.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
@@ -18,18 +19,25 @@
 #include <string>
 #include <string_view>
 
+using rakit::audio::CurvePoint;
+using rakit::audio::CurveTarget;
 using rakit::audio::Diagnostic;
 using rakit::audio::DiagnosticSink;
 using rakit::audio::Error;
 using rakit::audio::EventSettings;
 using rakit::audio::HostAllocator;
 using rakit::audio::LimitBehavior;
+using rakit::audio::ParamKind;
 using rakit::audio::PickMode;
 using rakit::audio::Severity;
+using rakit::audio::data::CurveDefinition;
 using rakit::audio::data::EventDefinition;
 using rakit::audio::data::EventFileDefinition;
+using rakit::audio::data::ParamDefinition;
 using rakit::audio::data::read_event_file;
+using rakit::audio::data::SoundSetDefinition;
 using rakit::audio::data::TomlDocument;
+using rakit::audio::data::ValueDefinition;
 using rakit::test::CountingAllocator;
 
 namespace {
@@ -49,6 +57,12 @@ struct ReadResult {
     std::string loads;
     // The bus name of each event as "NAME@LINE:COLUMN".
     std::string buses;
+    // The parameters of each event, one line each (params_text).
+    std::string params;
+    // The curves of each event, one line each (curves_text).
+    std::string curves;
+    // The sound sets of each event, one line each (sets_text).
+    std::string sets;
 };
 
 std::string_view mode_name(rakit::audio::data::LoadMode mode) {
@@ -120,6 +134,79 @@ std::string settings_text(const EventSettings& settings) {
            " limit=" + std::to_string(settings.max_instances) + "/" + limit_text(settings.at_limit);
 }
 
+// "EVENT PARAM@LINE:COLUMN number MIN..MAX default=D smoothing=S" or
+// "EVENT PARAM@LINE:COLUMN named VALUE@LINE:COLUMN... default=INDEX".
+std::string params_text(const EventFileDefinition& file, const EventDefinition& event) {
+    std::string text;
+    for (std::uint32_t index = 0; index < event.param_count; ++index) {
+        const ParamDefinition& param = file.params[event.first_param + index];
+        text += std::string(event.name) + " " + std::string(param.name) + "@" +
+                position_text(param.position);
+        if (param.kind == ParamKind::number) {
+            text += " number " + number_text(param.min) + ".." + number_text(param.max) +
+                    " default=" + number_text(param.default_value) +
+                    " smoothing=" + number_text(param.smoothing_seconds);
+        } else {
+            text += " named";
+            for (std::uint32_t value = 0; value < param.value_count; ++value) {
+                const ValueDefinition& named = file.values[param.first_value + value];
+                text += " " + std::string(named.name) + "@" + position_text(named.position);
+            }
+            text += " default=" + number_text(param.default_value);
+        }
+        text += '\n';
+    }
+    return text;
+}
+
+const char* target_text(CurveTarget target) {
+    switch (target) {
+    case CurveTarget::volume_db:
+        return "volume_db";
+    case CurveTarget::pitch_semitones:
+        return "pitch_semitones";
+    case CurveTarget::low_pass_hz:
+        return "low_pass_hz";
+    case CurveTarget::high_pass_hz:
+        return "high_pass_hz";
+    }
+    return "?";
+}
+
+// "EVENT PARAM TARGET@LINE:COLUMN X,Y X,Y...".
+std::string curves_text(const EventFileDefinition& file, const EventDefinition& event) {
+    std::string text;
+    for (std::uint32_t index = 0; index < event.curve_count; ++index) {
+        const CurveDefinition& curve = file.curves[event.first_curve + index];
+        text += std::string(event.name) + " " +
+                std::string(file.params[event.first_param + curve.param].name) + " " +
+                target_text(curve.target) + "@" + position_text(curve.position);
+        for (std::uint32_t point = 0; point < curve.point_count; ++point) {
+            const CurvePoint& value = file.points[curve.first_point + point];
+            text += " " + number_text(value.x) + "," + number_text(value.y);
+        }
+        text += '\n';
+    }
+    return text;
+}
+
+// "EVENT PARAM VALUE: PATH@LINE:COLUMN..." for each sound set.
+std::string sets_text(const EventFileDefinition& file, const EventDefinition& event) {
+    std::string text;
+    for (std::uint32_t index = 0; index < event.set_count; ++index) {
+        const SoundSetDefinition& set = file.sets[event.first_set + index];
+        const ParamDefinition& param = file.params[event.first_param + event.set_param];
+        text += std::string(event.name) + " " + std::string(param.name) + " " +
+                std::string(file.values[param.first_value + set.value].name) + ":";
+        for (std::uint32_t variant = 0; variant < set.variant_count; ++variant) {
+            const auto& path = file.variants[set.first_variant + variant];
+            text += " " + std::string(path.path) + "@" + position_text(path.position);
+        }
+        text += '\n';
+    }
+    return text;
+}
+
 ReadResult read(std::string_view text) {
     CountingAllocator allocator;
     const rkau_allocator callbacks = allocator.interface();
@@ -133,6 +220,9 @@ ReadResult read(std::string_view text) {
             .status = "toml error",
             .loads = {},
             .buses = {},
+            .params = {},
+            .curves = {},
+            .sets = {},
         };
     }
     ReadResult result;
@@ -151,6 +241,9 @@ ReadResult read(std::string_view text) {
         result.loads +=
             std::string(event.name) + " load=" + std::string(mode_name(event.load)) + "\n";
         result.buses += std::string(event.bus) + "@" + position_text(event.bus_position) + "\n";
+        result.params += params_text(file, event);
+        result.curves += curves_text(file, event);
+        result.sets += sets_text(file, event);
     }
     result.status = read_result ? "ok" : "invalid";
     return result;
@@ -477,4 +570,318 @@ TEST_CASE("event reader gives an error for an unknown load mode or a load that i
     CHECK(result.diagnostics ==
           "error 3:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n"
           "error 6:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n");
+}
+
+TEST_CASE("event reader reads a number parameter with its range, default and smoothing") {
+    const ReadResult result = read("[events.engine]\n"
+                                   "sounds = ['engine.wav']\n"
+                                   "[events.engine.params.speed]\n"
+                                   "range = [0, 1.5]\n"
+                                   "default = 0.25\n"
+                                   "smoothing = 0.2\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.params == "engine speed@3:23 number 0..1.5 default=0.25 smoothing=0.2\n");
+}
+
+TEST_CASE("event reader reads a named parameter with its names and default") {
+    const ReadResult result = read("[events.step]\n"
+                                   "sounds = ['step.wav']\n"
+                                   "params.surface = { values = ['stone', 'grass', 'snow'], "
+                                   "default = 'grass' }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.params == "step surface@3:8 named stone@3:30 grass@3:39 snow@3:48 default=1\n");
+}
+
+TEST_CASE("event reader gives the start of the range or the first name when there is no "
+          "default") {
+    const ReadResult result = read("[events.a]\n"
+                                   "sounds = ['a.wav']\n"
+                                   "params.speed = { range = [2, 5] }\n"
+                                   "params.surface = { values = ['stone', 'grass'] }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.params == "a speed@3:8 number 2..5 default=2 smoothing=0\n"
+                           "a surface@4:8 named stone@4:30 grass@4:39 default=0\n");
+}
+
+TEST_CASE("event reader gives the parameters of each event to that event") {
+    const ReadResult result = read("[events.a]\n"
+                                   "sounds = ['a.wav']\n"
+                                   "params.x = { range = [0, 1] }\n"
+                                   "[events.b]\n"
+                                   "sounds = ['b.wav']\n"
+                                   "[events.c]\n"
+                                   "sounds = ['c.wav']\n"
+                                   "params.y = { values = ['p'] }\n"
+                                   "params.z = { range = [-1, 1], default = 0 }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.params == "a x@3:8 number 0..1 default=0 smoothing=0\n"
+                           "c y@8:8 named p@8:24 default=0\n"
+                           "c z@9:8 number -1..1 default=0 smoothing=0\n");
+}
+
+TEST_CASE("event reader gives an error with a place for a bad number parameter") {
+    const auto errors = [](std::string_view param) {
+        const ReadResult result =
+            read("[events.a]\nsounds = ['a.wav']\nparams.p = " + std::string(param) + "\n");
+        return result.status + "\n" + result.diagnostics;
+    };
+    CHECK(errors("{ default = 1 }") ==
+          "invalid\nerror 3:8 the parameter 'p' needs 'range' or 'values'\n");
+    CHECK(errors("{ range = [0, 1], values = ['x'] }") ==
+          "invalid\nerror 3:8 the parameter 'p' must have 'range' or 'values', not both\n");
+    CHECK(errors("{ range = 1 }") == "invalid\nerror 3:22 'range' must be a list of two numbers\n");
+    CHECK(errors("{ range = [0, 'x'] }") ==
+          "invalid\nerror 3:22 'range' must be a list of two numbers\n");
+    CHECK(errors("{ range = [0, 1, 2] }") ==
+          "invalid\nerror 3:22 'range' must be a list of two numbers\n");
+    CHECK(errors("{ range = [1, 1] }") ==
+          "invalid\nerror 3:22 the first value of 'range' must be less than the second\n");
+    CHECK(errors("{ range = [0, inf] }") ==
+          "invalid\nerror 3:22 'range' must be a list of two numbers\n");
+    CHECK(errors("{ range = [nan, 1] }") ==
+          "invalid\nerror 3:22 'range' must be a list of two numbers\n");
+    CHECK(errors("{ range = [0, 1], default = 2 }") ==
+          "invalid\nerror 3:40 'default' must be a number in the range\n");
+    CHECK(errors("{ range = [0, 1], default = 'x' }") ==
+          "invalid\nerror 3:40 'default' must be a number in the range\n");
+    CHECK(errors("{ range = [-0.5, 1], smoothing = -1 }") ==
+          "invalid\nerror 3:45 'smoothing' must be a number of seconds, 0 or more\n");
+    CHECK(errors("3") == "invalid\nerror 3:12 the parameter 'p' must be a table\n");
+}
+
+TEST_CASE("event reader gives an error with a place for a bad named parameter") {
+    const auto errors = [](std::string_view param) {
+        const ReadResult result =
+            read("[events.a]\nsounds = ['a.wav']\nparams.p = " + std::string(param) + "\n");
+        return result.status + "\n" + result.diagnostics;
+    };
+    CHECK(errors("{ values = [] }") ==
+          "invalid\nerror 3:23 'values' must be a list of one or more names\n");
+    CHECK(errors("{ values = 'x' }") ==
+          "invalid\nerror 3:23 'values' must be a list of one or more names\n");
+    CHECK(errors("{ values = ['x', 1] }") == "invalid\nerror 3:29 a value name must be text\n");
+    CHECK(errors("{ values = ['x', ''] }") == "invalid\nerror 3:29 a value name cannot be empty\n");
+    CHECK(errors("{ values = ['x', 'y', 'x'] }") ==
+          "invalid\nerror 3:34 the value 'x' is in the list two times\n");
+    CHECK(errors("{ values = ['x'], default = 'y' }") ==
+          "invalid\nerror 3:40 'default' must be one of the values\n");
+    CHECK(errors("{ values = ['x'], default = 0 }") ==
+          "invalid\nerror 3:40 'default' must be one of the values\n");
+    CHECK(errors("{ values = ['x'], smoothing = 1 }") ==
+          "invalid\nerror 3:30 'smoothing' is only for a number parameter\n");
+}
+
+TEST_CASE("event reader warns about an unknown key of a parameter") {
+    const ReadResult result =
+        read("[events.a]\nsounds = ['a.wav']\nparams.p = { range = [0, 1], rnage = 2 }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics == "warning 3:30 unknown key 'rnage'\n");
+    CHECK(result.params == "a p@3:8 number 0..1 default=0 smoothing=0\n");
+}
+
+TEST_CASE("event reader gives an error for an empty parameter name or a params value that is "
+          "not a table") {
+    CHECK(read("[events.a]\nsounds = ['a.wav']\nparams.'' = { range = [0, 1] }\n").diagnostics ==
+          "error 3:8 a parameter name cannot be empty\n");
+    CHECK(read("[events.a]\nsounds = ['a.wav']\nparams = 1\n").diagnostics ==
+          "error 3:10 'params' must be a table\n");
+}
+
+TEST_CASE("event reader gives an error for more than 8 parameters or 32 names") {
+    std::string many = "[events.a]\nsounds = ['a.wav']\n";
+    for (int index = 0; index < 9; ++index) {
+        many += "params.p" + std::to_string(index) + " = { range = [0, 1] }\n";
+    }
+    const ReadResult result = read(many);
+    CHECK(result.status == "invalid");
+    CHECK(result.diagnostics == "error 11:8 an event can have at most 8 parameters\n");
+
+    std::string names = "[events.a]\nsounds = ['a.wav']\nparams.p = { values = [";
+    for (int index = 0; index < 33; ++index) {
+        names += "'n" + std::to_string(index) + "', ";
+    }
+    names += "] }\n";
+    const ReadResult named = read(names);
+    CHECK(named.status == "invalid");
+    CHECK(named.diagnostics == "error 3:23 a parameter can have at most 32 values\n");
+}
+
+TEST_CASE("event reader reads curves with their parameter, target and points") {
+    const ReadResult result = read("[events.engine]\n"
+                                   "sounds = ['engine.wav']\n"
+                                   "[[events.engine.curves]]\n"
+                                   "param = 'speed'\n"
+                                   "target = 'volume_db'\n"
+                                   "points = [[0, -6], [1, 0]]\n"
+                                   "[[events.engine.curves]]\n"
+                                   "param = 'speed'\n"
+                                   "target = 'pitch_semitones'\n"
+                                   "points = [[0.5, 12]]\n"
+                                   "[[events.engine.curves]]\n"
+                                   "param = 'load'\n"
+                                   "target = 'low_pass_hz'\n"
+                                   "points = [[0, 1000], [0.25, 4000], [1, 12000]]\n"
+                                   "[[events.engine.curves]]\n"
+                                   "param = 'speed'\n"
+                                   "target = 'high_pass_hz'\n"
+                                   "points = [[0, 10], [1, 20000]]\n"
+                                   "[events.engine.params]\n"
+                                   "speed = { range = [0, 1] }\n"
+                                   "load = { range = [0, 1] }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.curves == "engine speed volume_db@3:1 0,-6 1,0\n"
+                           "engine speed pitch_semitones@7:1 0.5,12\n"
+                           "engine load low_pass_hz@11:1 0,1000 0.25,4000 1,12000\n"
+                           "engine speed high_pass_hz@15:1 0,10 1,20000\n");
+}
+
+TEST_CASE("event reader gives an error with a place for a bad curve") {
+    const auto errors = [](std::string_view curve) {
+        const ReadResult result = read("[events.a]\nsounds = ['a.wav']\n"
+                                       "params.speed = { range = [0, 1] }\n"
+                                       "params.surface = { values = ['stone'] }\n"
+                                       "[[events.a.curves]]\n" +
+                                       std::string(curve));
+        return result.status + "\n" + result.diagnostics;
+    };
+    constexpr std::string_view volume = "target = 'volume_db'\npoints = [[0, 0]]\n";
+    CHECK(errors(volume) == "invalid\nerror 5:1 a curve needs 'param'\n");
+    CHECK(errors("param = 1\n" + std::string(volume)) ==
+          "invalid\nerror 6:9 'param' must be the name of a parameter of the event\n");
+    CHECK(errors("param = 'sped'\n" + std::string(volume)) ==
+          "invalid\nerror 6:9 'param' must be the name of a parameter of the event\n");
+    CHECK(errors("param = 'surface'\n" + std::string(volume)) ==
+          "invalid\nerror 6:9 a curve needs a number parameter; 'surface' has names\n");
+    CHECK(errors("param = 'speed'\npoints = [[0, 0]]\n") ==
+          "invalid\nerror 5:1 a curve needs 'target'\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume'\npoints = [[0, 0]]\n") ==
+          "invalid\nerror 7:10 'target' must be 'volume_db', 'pitch_semitones', 'low_pass_hz' "
+          "or 'high_pass_hz'\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\n") ==
+          "invalid\nerror 5:1 a curve needs 'points'\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = []\n") ==
+          "invalid\nerror 8:10 'points' must be a list of one or more [x, y] pairs\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = [[0, 0, 1]]\n") ==
+          "invalid\nerror 8:11 'points' must be a list of one or more [x, y] pairs\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = [0, 1]\n") ==
+          "invalid\nerror 8:11 'points' must be a list of one or more [x, y] pairs\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = [[0, nan]]\n") ==
+          "invalid\nerror 8:11 'points' must be a list of one or more [x, y] pairs\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = [[0.5, 0], [0.5, 1]]\n") ==
+          "invalid\nerror 8:21 the x values of 'points' must go up\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = [[0, 0], [1.5, 1]]\n") ==
+          "invalid\nerror 8:19 each x of 'points' must be in the range of 'speed'\n");
+    CHECK(errors("param = 'speed'\ntarget = 'volume_db'\npoints = [[0, 25]]\n") ==
+          "invalid\nerror 8:11 each y of 'points' must be from -96 to 24\n");
+    CHECK(errors("param = 'speed'\ntarget = 'pitch_semitones'\npoints = [[0, -25]]\n") ==
+          "invalid\nerror 8:11 each y of 'points' must be from -24 to 24\n");
+    CHECK(errors("param = 'speed'\ntarget = 'low_pass_hz'\npoints = [[0, 9]]\n") ==
+          "invalid\nerror 8:11 each y of 'points' must be from 10 to 20000\n");
+    CHECK(errors("param = 'speed'\ntarget = 'high_pass_hz'\npoints = [[0, 20001]]\n") ==
+          "invalid\nerror 8:11 each y of 'points' must be from 10 to 20000\n");
+}
+
+TEST_CASE("event reader warns about an unknown key of a curve") {
+    const ReadResult result = read("[events.a]\nsounds = ['a.wav']\n"
+                                   "params.speed = { range = [0, 1] }\n"
+                                   "curves = [{ param = 'speed', target = 'volume_db', "
+                                   "points = [[0, 0]], shape = 'linear' }]\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics == "warning 4:71 unknown key 'shape'\n");
+    CHECK(result.curves == "a speed volume_db@4:11 0,0\n");
+}
+
+TEST_CASE("event reader gives an error for curves that are not a list of tables, or more than "
+          "16 curves or 64 points") {
+    CHECK(read("[events.a]\nsounds = ['a.wav']\ncurves = 1\n").diagnostics ==
+          "error 3:10 'curves' must be a list of tables\n");
+    CHECK(read("[events.a]\nsounds = ['a.wav']\ncurves = [1]\n").diagnostics ==
+          "error 3:11 'curves' must be a list of tables\n");
+    std::string many = "[events.a]\nsounds = ['a.wav']\nparams.s = { range = [0, 1] }\n";
+    for (int index = 0; index < 17; ++index) {
+        many += "[[events.a.curves]]\nparam = 's'\ntarget = 'volume_db'\npoints = [[0, 0]]\n";
+    }
+    const ReadResult result = read(many);
+    CHECK(result.status == "invalid");
+    CHECK(result.diagnostics == "error 68:1 an event can have at most 16 curves\n");
+
+    std::string points = "[events.a]\nsounds = ['a.wav']\nparams.s = { range = [0, 100] }\n"
+                         "curves = [{ param = 's', target = 'volume_db', points = [";
+    for (int index = 0; index < 65; ++index) {
+        points += "[" + std::to_string(index) + ", 0], ";
+    }
+    points += "] }]\n";
+    const ReadResult long_curve = read(points);
+    CHECK(long_curve.status == "invalid");
+    CHECK(long_curve.diagnostics == "error 4:57 a curve can have at most 64 points\n");
+}
+
+TEST_CASE("event reader reads the sound sets of a named parameter") {
+    const ReadResult result = read("[events.step]\n"
+                                   "sounds = ['step.wav']\n"
+                                   "[events.step.sound_sets]\n"
+                                   "param = 'surface'\n"
+                                   "grass = ['grass_1.wav']\n"
+                                   "stone = ['stone_1.wav', 'stone_2.wav']\n"
+                                   "[events.step.params.surface]\n"
+                                   "values = ['stone', 'grass', 'snow']\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.events == "step@1:9 step.wav@2:11\n");
+    CHECK(result.sets == "step surface grass: grass_1.wav@5:10\n"
+                         "step surface stone: stone_1.wav@6:10 stone_2.wav@6:25\n");
+}
+
+TEST_CASE("event reader warns about a value with no sound set when the event has no sounds") {
+    const ReadResult result = read("[events.step]\n"
+                                   "params.surface = { values = ['stone', 'grass', 'snow'] }\n"
+                                   "sound_sets = { param = 'surface', stone = ['s.wav'] }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.events == "step@1:9\n");
+    CHECK(result.diagnostics ==
+          "warning 3:1 the value 'grass' of 'surface' has no sound set and the event has no "
+          "'sounds'; it plays no sound\n"
+          "warning 3:1 the value 'snow' of 'surface' has no sound set and the event has no "
+          "'sounds'; it plays no sound\n");
+    CHECK(result.sets == "step surface stone: s.wav@3:44\n");
+}
+
+TEST_CASE("event reader warns about a sound set with no path") {
+    const ReadResult result =
+        read("[events.step]\n"
+             "sounds = ['step.wav']\n"
+             "params.surface = { values = ['stone', 'grass'] }\n"
+             "sound_sets = { param = 'surface', stone = [], grass = [''] }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics == "warning 4:43 the sound set 'stone' has no path\n"
+                                "warning 4:56 the sound path is empty; the variant is left out\n");
+    CHECK(result.sets == "step surface stone:\nstep surface grass:\n");
+}
+
+TEST_CASE("event reader gives an error with a place for bad sound sets") {
+    const auto errors = [](std::string_view sets) {
+        const ReadResult result = read("[events.a]\nsounds = ['a.wav']\n"
+                                       "params.speed = { range = [0, 1] }\n"
+                                       "params.surface = { values = ['stone'] }\n"
+                                       "sound_sets = " +
+                                       std::string(sets) + "\n");
+        return result.status + "\n" + result.diagnostics;
+    };
+    CHECK(errors("1") == "invalid\nerror 5:14 'sound_sets' must be a table\n");
+    CHECK(errors("{ stone = ['s.wav'] }") == "invalid\nerror 5:14 'sound_sets' needs 'param'\n");
+    CHECK(errors("{ param = 'surfase', stone = ['s.wav'] }") ==
+          "invalid\nerror 5:24 'param' must be the name of a parameter of the event\n");
+    CHECK(errors("{ param = 'speed' }") ==
+          "invalid\nerror 5:24 sound sets need a named parameter; 'speed' is a number "
+          "parameter\n");
+    CHECK(errors("{ param = 'surface', snow = ['s.wav'] }") ==
+          "invalid\nerror 5:35 'snow' is not a value of 'surface'\n");
+    CHECK(errors("{ param = 'surface', stone = 's.wav' }") ==
+          "invalid\nerror 5:43 'stone' must be a list of paths\n");
+    CHECK(errors("{ param = 'surface', stone = [1] }") ==
+          "invalid\nerror 5:44 a sound path must be a string\n");
 }

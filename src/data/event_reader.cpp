@@ -4,6 +4,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/parameters.hpp"
 #include "data/reader_support.hpp"
 #include "data/toml.hpp"
 
@@ -12,36 +13,46 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 #include <utility>
 
 namespace rakit::audio::data {
 namespace {
 
-// Reads `sounds`, a list of paths, and adds each path to `variants` as a
-// variant of `event`. An empty path is only a warning, and so is a list with
-// no usable path: the event loads and plays no sound, as with a missing
-// sound file.
-std::expected<void, Error> read_sounds(const TomlValue& sounds, EventDefinition& event,
-                                       Array<VariantDefinition>& variants,
-                                       Reporter& reporter) noexcept {
-    if (sounds.type != TomlType::array) {
-        reporter.error(sounds.position,
-                       MessageBuilder().append("'sounds' must be a list of paths"));
+// Reads a list of paths and adds each path to `variants`: the variants from
+// `first` on, `count` of them. For `sounds`, an empty path is only a warning,
+// and so is a list with no usable path: the event loads and plays no sound,
+// as with a missing sound file. For a sound set (`set_name` not empty), the
+// value then plays the `sounds` of the event.
+std::expected<void, Error> read_paths(const TomlValue& list, std::string_view set_name,
+                                      std::uint32_t& first, std::uint32_t& count,
+                                      Array<VariantDefinition>& variants,
+                                      Reporter& reporter) noexcept {
+    if (list.type != TomlType::array) {
+        reporter.error(list.position, MessageBuilder().append("'").append(list.key).append(
+                                          "' must be a list of paths"));
         return {};
     }
-    if (sounds.first_child == nullptr) {
-        reporter.warning(sounds.position,
-                         MessageBuilder().append("'sounds' has no path; the event plays no sound"));
+    if (list.first_child == nullptr) {
+        if (set_name.empty()) {
+            reporter.warning(list.position, MessageBuilder().append(
+                                                "'sounds' has no path; the event plays no sound"));
+        } else {
+            reporter.warning(list.position, MessageBuilder()
+                                                .append("the sound set '")
+                                                .append(set_name)
+                                                .append("' has no path"));
+        }
         return {};
     }
-    event.first_variant = static_cast<std::uint32_t>(variants.size());
-    for (const TomlValue* item = sounds.first_child; item != nullptr; item = item->next) {
+    first = static_cast<std::uint32_t>(variants.size());
+    for (const TomlValue* item = list.first_child; item != nullptr; item = item->next) {
         if (item->type != TomlType::string) {
             reporter.error(item->position,
                            MessageBuilder().append("a sound path must be a string"));
         } else if (item->string.empty()) {
-            const bool only = item == sounds.first_child && item->next == nullptr;
+            const bool only = set_name.empty() && item == list.first_child && item->next == nullptr;
             reporter.warning(item->position,
                              MessageBuilder().append(only ? "the sound path is empty; the event "
                                                             "plays no sound"
@@ -53,7 +64,7 @@ std::expected<void, Error> read_sounds(const TomlValue& sounds, EventDefinition&
                 !added) {
                 return added;
             }
-            ++event.variant_count;
+            ++count;
         }
     }
     return {};
@@ -191,19 +202,487 @@ template <class T> struct NamedValue {
 // Sets `out` to the value of the string of `value` in `names`. For another
 // value, gives an error that lists the names in `names_text`.
 template <class T, std::size_t Count>
-void read_name(const TomlValue& value, const std::array<NamedValue<T>, Count>& names,
+bool read_name(const TomlValue& value, const std::array<NamedValue<T>, Count>& names,
                std::string_view names_text, T& out, Reporter& reporter) noexcept {
     if (value.type == TomlType::string) {
         for (const NamedValue<T>& named : names) {
             if (value.string == named.name) {
                 out = named.value;
-                return;
+                return true;
             }
         }
     }
     reporter.error(
         value.position,
         MessageBuilder().append("'").append(value.key).append("' must be ").append(names_text));
+    return false;
+}
+
+// Reads the `range` of a number parameter: a list of two finite numbers,
+// the first less than the second.
+void read_param_range(const TomlValue& range, ParamDefinition& param, Reporter& reporter) noexcept {
+    const TomlValue* first = range.first_child;
+    const TomlValue* second = first == nullptr ? nullptr : first->next;
+    double min = 0.0;
+    double max = 0.0;
+    if (range.type != TomlType::array || second == nullptr || second->next != nullptr ||
+        !number_value(*first, min) || !number_value(*second, max) || !std::isfinite(min) ||
+        !std::isfinite(max)) {
+        reporter.error(range.position,
+                       MessageBuilder().append("'range' must be a list of two numbers"));
+        return;
+    }
+    if (min >= max) {
+        reporter.error(range.position,
+                       MessageBuilder().append("the first value of 'range' must be less than the "
+                                               "second"));
+        return;
+    }
+    param.min = min;
+    param.max = max;
+}
+
+// Reads the `values` of a named parameter: a list of different names, not
+// empty, at most max_param_values.
+std::expected<void, Error> read_param_values(const TomlValue& list, ParamDefinition& param,
+                                             Array<ValueDefinition>& values,
+                                             Reporter& reporter) noexcept {
+    if (list.type != TomlType::array || list.first_child == nullptr) {
+        reporter.error(list.position,
+                       MessageBuilder().append("'values' must be a list of one or more names"));
+        return {};
+    }
+    param.first_value = static_cast<std::uint32_t>(values.size());
+    for (const TomlValue* item = list.first_child; item != nullptr; item = item->next) {
+        if (param.value_count == max_param_values) {
+            reporter.error(list.position,
+                           MessageBuilder().append("a parameter can have at most 32 values"));
+            return {};
+        }
+        if (item->type != TomlType::string) {
+            reporter.error(item->position, MessageBuilder().append("a value name must be text"));
+            continue;
+        }
+        if (item->string.empty()) {
+            reporter.error(item->position, MessageBuilder().append("a value name cannot be empty"));
+            continue;
+        }
+        bool repeated = false;
+        for (std::uint32_t index = 0; index < param.value_count; ++index) {
+            repeated = repeated || values[param.first_value + index].name == item->string;
+        }
+        if (repeated) {
+            reporter.error(item->position, MessageBuilder()
+                                               .append("the value '")
+                                               .append(item->string)
+                                               .append("' is in the list two times"));
+            continue;
+        }
+        if (const std::expected<void, Error> added =
+                values.push_back(ValueDefinition{.name = item->string, .position = item->position});
+            !added) {
+            return added;
+        }
+        ++param.value_count;
+    }
+    return {};
+}
+
+// Reads the `default` of a parameter, after its range or its values.
+void read_param_default(const TomlValue& value, ParamDefinition& param,
+                        std::span<const ValueDefinition> values, Reporter& reporter) noexcept {
+    if (param.kind == ParamKind::named) {
+        if (value.type == TomlType::string) {
+            for (std::uint32_t index = 0; index < param.value_count; ++index) {
+                if (values[param.first_value + index].name == value.string) {
+                    param.default_value = index;
+                    return;
+                }
+            }
+        }
+        reporter.error(value.position,
+                       MessageBuilder().append("'default' must be one of the values"));
+        return;
+    }
+    double number = 0.0;
+    if (!number_value(value, number) || std::isnan(number) || number < param.min ||
+        number > param.max) {
+        reporter.error(value.position,
+                       MessageBuilder().append("'default' must be a number in the range"));
+        return;
+    }
+    param.default_value = number;
+}
+
+// Reads one [events.EVENT.params.NAME] table into `param`.
+std::expected<void, Error> read_param(const TomlValue& table, ParamDefinition& param,
+                                      Array<ValueDefinition>& values, Reporter& reporter) noexcept {
+    if (table.type != TomlType::table) {
+        reporter.error(table.position, MessageBuilder()
+                                           .append("the parameter '")
+                                           .append(table.key)
+                                           .append("' must be a table"));
+        return {};
+    }
+    if (table.key.empty()) {
+        reporter.error(table.key_position,
+                       MessageBuilder().append("a parameter name cannot be empty"));
+    }
+    const TomlValue* range = table.find("range");
+    const TomlValue* list = table.find("values");
+    if (range != nullptr && list != nullptr) {
+        reporter.error(table.key_position, MessageBuilder()
+                                               .append("the parameter '")
+                                               .append(table.key)
+                                               .append("' must have 'range' or 'values', not "
+                                                       "both"));
+        return {};
+    }
+    if (range == nullptr && list == nullptr) {
+        reporter.error(table.key_position, MessageBuilder()
+                                               .append("the parameter '")
+                                               .append(table.key)
+                                               .append("' needs 'range' or 'values'"));
+        return {};
+    }
+    if (range != nullptr) {
+        read_param_range(*range, param, reporter);
+        param.default_value = param.min;
+    } else {
+        param.kind = ParamKind::named;
+        if (const std::expected<void, Error> read =
+                read_param_values(*list, param, values, reporter);
+            !read) {
+            return read;
+        }
+    }
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key->key == "default") {
+            read_param_default(*key, param, values.span(), reporter);
+        } else if (key->key == "smoothing") {
+            if (param.kind == ParamKind::named) {
+                reporter.error(
+                    key->key_position,
+                    MessageBuilder().append("'smoothing' is only for a number parameter"));
+            } else {
+                read_seconds(*key, param.smoothing_seconds, reporter);
+            }
+        } else if (key->key != "range" && key->key != "values") {
+            reporter.unknown_key(*key);
+        }
+    }
+    return {};
+}
+
+// Reads the [events.EVENT.params] table into `params`, at most
+// max_event_params parameters.
+std::expected<void, Error> read_params(const TomlValue& table, EventDefinition& event,
+                                       EventFileDefinition& file, Reporter& reporter) noexcept {
+    if (table.type != TomlType::table) {
+        reporter.error(table.position, MessageBuilder().append("'params' must be a table"));
+        return {};
+    }
+    event.first_param = static_cast<std::uint32_t>(file.params.size());
+    for (const TomlValue* item = table.first_child; item != nullptr; item = item->next) {
+        if (event.param_count == max_event_params) {
+            reporter.error(item->key_position,
+                           MessageBuilder().append("an event can have at most 8 parameters"));
+            return {};
+        }
+        ParamDefinition param{.name = item->key, .position = item->key_position};
+        if (const std::expected<void, Error> read = read_param(*item, param, file.values, reporter);
+            !read) {
+            return read;
+        }
+        if (const std::expected<void, Error> added = file.params.push_back(param); !added) {
+            return added;
+        }
+        ++event.param_count;
+    }
+    return {};
+}
+
+// The index in the parameters of `event` of the one that `key` names, or
+// max_event_params when `key` names none.
+std::uint32_t find_param(const TomlValue& key, const EventDefinition& event,
+                         const EventFileDefinition& file) noexcept {
+    for (std::uint32_t index = 0; key.type == TomlType::string && index < event.param_count;
+         ++index) {
+        if (file.params[event.first_param + index].name == key.string) {
+            return index;
+        }
+    }
+    return max_event_params;
+}
+
+// Reads the `points` of a curve on `param`: [x, y] pairs with x going up
+// inside the range of the parameter and y inside `lowest`..`highest`.
+std::expected<void, Error> read_points(const TomlValue& list, const ParamDefinition& param,
+                                       double lowest, double highest, std::string_view range_text,
+                                       CurveDefinition& curve, Array<CurvePoint>& points,
+                                       Reporter& reporter) noexcept {
+    const auto form_error = [&](const TomlValue& item) noexcept {
+        reporter.error(item.position, MessageBuilder().append(
+                                          "'points' must be a list of one or more [x, y] pairs"));
+    };
+    if (list.type != TomlType::array || list.first_child == nullptr) {
+        form_error(list);
+        return {};
+    }
+    curve.first_point = static_cast<std::uint32_t>(points.size());
+    for (const TomlValue* item = list.first_child; item != nullptr; item = item->next) {
+        if (curve.point_count == max_curve_points) {
+            reporter.error(list.position,
+                           MessageBuilder().append("a curve can have at most 64 points"));
+            return {};
+        }
+        const TomlValue* x_value = item->first_child;
+        const TomlValue* y_value = x_value == nullptr ? nullptr : x_value->next;
+        CurvePoint point;
+        if (item->type != TomlType::array || y_value == nullptr || y_value->next != nullptr ||
+            !number_value(*x_value, point.x) || !number_value(*y_value, point.y) ||
+            !std::isfinite(point.x) || !std::isfinite(point.y)) {
+            form_error(*item);
+            return {};
+        }
+        if (curve.point_count > 0 && point.x <= points[points.size() - 1].x) {
+            reporter.error(item->position,
+                           MessageBuilder().append("the x values of 'points' must go up"));
+            return {};
+        }
+        if (point.x < param.min || point.x > param.max) {
+            reporter.error(item->position, MessageBuilder()
+                                               .append("each x of 'points' must be in the range "
+                                                       "of '")
+                                               .append(param.name)
+                                               .append("'"));
+            return {};
+        }
+        if (point.y < lowest || point.y > highest) {
+            reporter.error(
+                item->position,
+                MessageBuilder().append("each y of 'points' must be from ").append(range_text));
+            return {};
+        }
+        if (const std::expected<void, Error> added = points.push_back(point); !added) {
+            return added;
+        }
+        ++curve.point_count;
+    }
+    return {};
+}
+
+// Reads one curve table of an event whose parameters are read.
+std::expected<void, Error> read_curve(const TomlValue& table, const EventDefinition& event,
+                                      EventFileDefinition& file, Reporter& reporter) noexcept {
+    const TomlValue* param_key = table.find("param");
+    const TomlValue* target_key = table.find("target");
+    const TomlValue* points_key = table.find("points");
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key != param_key && key != target_key && key != points_key) {
+            reporter.unknown_key(*key);
+        }
+    }
+    const auto missing = [&](std::string_view key) noexcept {
+        reporter.error(table.position,
+                       MessageBuilder().append("a curve needs '").append(key).append("'"));
+    };
+    if (param_key == nullptr) {
+        missing("param");
+        return {};
+    }
+    CurveDefinition curve{.param = find_param(*param_key, event, file), .position = table.position};
+    if (curve.param == max_event_params) {
+        reporter.error(
+            param_key->position,
+            MessageBuilder().append("'param' must be the name of a parameter of the event"));
+        return {};
+    }
+    const ParamDefinition* param = &file.params[event.first_param + curve.param];
+    if (param->kind == ParamKind::named) {
+        reporter.error(param_key->position, MessageBuilder()
+                                                .append("a curve needs a number parameter; '")
+                                                .append(param->name)
+                                                .append("' has names"));
+        return {};
+    }
+    if (target_key == nullptr) {
+        missing("target");
+        return {};
+    }
+    struct Target {
+        double lowest;
+        double highest;
+        std::string_view range_text;
+    };
+    Target limits{};
+    constexpr std::array<NamedValue<CurveTarget>, 4> names = {
+        NamedValue<CurveTarget>{.name = "volume_db", .value = CurveTarget::volume_db},
+        NamedValue<CurveTarget>{.name = "pitch_semitones", .value = CurveTarget::pitch_semitones},
+        NamedValue<CurveTarget>{.name = "low_pass_hz", .value = CurveTarget::low_pass_hz},
+        NamedValue<CurveTarget>{.name = "high_pass_hz", .value = CurveTarget::high_pass_hz},
+    };
+    if (!read_name(*target_key, names,
+                   "'volume_db', 'pitch_semitones', 'low_pass_hz' or 'high_pass_hz'", curve.target,
+                   reporter)) {
+        return {};
+    }
+    switch (curve.target) {
+    case CurveTarget::volume_db:
+        limits =
+            Target{.lowest = min_volume_db, .highest = max_volume_db, .range_text = "-96 to 24"};
+        break;
+    case CurveTarget::pitch_semitones:
+        limits = Target{
+            .lowest = min_pitch_semitones,
+            .highest = max_pitch_semitones,
+            .range_text = "-24 to 24",
+        };
+        break;
+    case CurveTarget::low_pass_hz:
+    case CurveTarget::high_pass_hz:
+        limits = Target{
+            .lowest = min_curve_cutoff_hz,
+            .highest = max_curve_cutoff_hz,
+            .range_text = "10 to 20000",
+        };
+        break;
+    }
+    if (points_key == nullptr) {
+        missing("points");
+        return {};
+    }
+    const std::size_t points_before = file.points.size();
+    const bool failed_before = reporter.failed();
+    if (const std::expected<void, Error> read =
+            read_points(*points_key, *param, limits.lowest, limits.highest, limits.range_text,
+                        curve, file.points, reporter);
+        !read) {
+        return read;
+    }
+    if (reporter.failed() && !failed_before) {
+        file.points.truncate(points_before);
+        return {};
+    }
+    return file.curves.push_back(curve);
+}
+
+// Reads the `curves` of an event, a list of tables, after its parameters.
+std::expected<void, Error> read_curves(const TomlValue& list, EventDefinition& event,
+                                       EventFileDefinition& file, Reporter& reporter) noexcept {
+    event.first_curve = static_cast<std::uint32_t>(file.curves.size());
+    if (list.type != TomlType::array) {
+        reporter.error(list.position, MessageBuilder().append("'curves' must be a list of tables"));
+        return {};
+    }
+    for (const TomlValue* item = list.first_child; item != nullptr; item = item->next) {
+        if (item->type != TomlType::table) {
+            reporter.error(item->position,
+                           MessageBuilder().append("'curves' must be a list of tables"));
+            continue;
+        }
+        if (event.curve_count == max_event_curves) {
+            reporter.error(item->position,
+                           MessageBuilder().append("an event can have at most 16 curves"));
+            return {};
+        }
+        const std::size_t curves_before = file.curves.size();
+        if (const std::expected<void, Error> read = read_curve(*item, event, file, reporter);
+            !read) {
+            return read;
+        }
+        event.curve_count += static_cast<std::uint32_t>(file.curves.size() - curves_before);
+    }
+    return {};
+}
+
+// Warns about each value of the sound set parameter of an event that plays
+// no sound: it has no sound set, and the event has no `sounds`.
+void warn_values_without_sets(const TomlValue& table, const EventDefinition& event,
+                              const EventFileDefinition& file, const Reporter& reporter) noexcept {
+    const ParamDefinition& param = file.params[event.first_param + event.set_param];
+    if (event.variant_count > 0) {
+        return;
+    }
+    for (std::uint32_t value = 0; value < param.value_count; ++value) {
+        bool has_set = false;
+        for (std::uint32_t index = 0; index < event.set_count; ++index) {
+            const SoundSetDefinition& set = file.sets[event.first_set + index];
+            has_set = has_set || (set.value == value && set.variant_count > 0);
+        }
+        if (!has_set) {
+            reporter.warning(table.key_position,
+                             MessageBuilder()
+                                 .append("the value '")
+                                 .append(file.values[param.first_value + value].name)
+                                 .append("' of '")
+                                 .append(param.name)
+                                 .append("' has no sound set and the event has no 'sounds'; it "
+                                         "plays no sound"));
+        }
+    }
+}
+
+// Reads the `sound_sets` table of an event, after its parameters and its
+// sounds.
+std::expected<void, Error> read_sound_sets(const TomlValue& table, EventDefinition& event,
+                                           EventFileDefinition& file, Reporter& reporter) noexcept {
+    if (table.type != TomlType::table) {
+        reporter.error(table.position, MessageBuilder().append("'sound_sets' must be a table"));
+        return {};
+    }
+    const TomlValue* param_key = table.find("param");
+    if (param_key == nullptr) {
+        reporter.error(table.position, MessageBuilder().append("'sound_sets' needs 'param'"));
+        return {};
+    }
+    event.set_param = find_param(*param_key, event, file);
+    if (event.set_param == max_event_params) {
+        reporter.error(
+            param_key->position,
+            MessageBuilder().append("'param' must be the name of a parameter of the event"));
+        return {};
+    }
+    const ParamDefinition* param = &file.params[event.first_param + event.set_param];
+    if (param->kind != ParamKind::named) {
+        reporter.error(param_key->position, MessageBuilder()
+                                                .append("sound sets need a named parameter; '")
+                                                .append(param->name)
+                                                .append("' is a number parameter"));
+        return {};
+    }
+    event.first_set = static_cast<std::uint32_t>(file.sets.size());
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key == param_key) {
+            continue;
+        }
+        std::uint32_t value = 0;
+        while (value < param->value_count &&
+               file.values[param->first_value + value].name != key->key) {
+            ++value;
+        }
+        if (value == param->value_count) {
+            reporter.error(key->key_position, MessageBuilder()
+                                                  .append("'")
+                                                  .append(key->key)
+                                                  .append("' is not a value of '")
+                                                  .append(param->name)
+                                                  .append("'"));
+            continue;
+        }
+        SoundSetDefinition set{.value = value};
+        if (const std::expected<void, Error> read = read_paths(
+                *key, key->key, set.first_variant, set.variant_count, file.variants, reporter);
+            !read) {
+            return read;
+        }
+        if (const std::expected<void, Error> added = file.sets.push_back(set); !added) {
+            return added;
+        }
+        ++event.set_count;
+    }
+    warn_values_without_sets(table, event, file, reporter);
+    return {};
 }
 
 // Reads one key of the settings of an event. Gives false for a key that is
@@ -258,8 +737,8 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
 
 // Reads one [events.NAME] table into `event`.
 std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& event,
-                                      Array<VariantDefinition>& variants,
-                                      Reporter& reporter) noexcept {
+                                      EventFileDefinition& file, Reporter& reporter) noexcept {
+    Array<VariantDefinition>& variants = file.variants;
     event.name = table.key;
     event.position = table.key_position;
     if (table.key.empty()) {
@@ -267,11 +746,13 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
                        MessageBuilder().append("an event name cannot be empty"));
     }
     const TomlValue* sounds = nullptr;
+    const TomlValue* curves = nullptr;
+    const TomlValue* sound_sets = nullptr;
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "sounds") {
             sounds = key;
-            if (const std::expected<void, Error> read =
-                    read_sounds(*key, event, variants, reporter);
+            if (const std::expected<void, Error> read = read_paths(
+                    *key, {}, event.first_variant, event.variant_count, variants, reporter);
                 !read) {
                 return read;
             }
@@ -279,11 +760,34 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
             read_bus(*key, event, reporter);
         } else if (key->key == "load") {
             read_load(*key, event, reporter);
+        } else if (key->key == "curves") {
+            curves = key;
+        } else if (key->key == "sound_sets") {
+            sound_sets = key;
+        } else if (key->key == "params") {
+            if (const std::expected<void, Error> read = read_params(*key, event, file, reporter);
+                !read) {
+                return read;
+            }
         } else if (!read_setting(*key, event.settings, reporter)) {
             reporter.unknown_key(*key);
         }
     }
-    if (sounds == nullptr) {
+    // The curves name parameters, which can come later in the table.
+    if (curves != nullptr) {
+        if (const std::expected<void, Error> read = read_curves(*curves, event, file, reporter);
+            !read) {
+            return read;
+        }
+    }
+    if (sound_sets != nullptr) {
+        if (const std::expected<void, Error> read =
+                read_sound_sets(*sound_sets, event, file, reporter);
+            !read) {
+            return read;
+        }
+    }
+    if (sounds == nullptr && sound_sets == nullptr) {
         reporter.warning(table.key_position, MessageBuilder()
                                                  .append("the event '")
                                                  .append(table.key)
@@ -315,8 +819,7 @@ std::expected<void, Error> read_event_file(const TomlValue& root, const Diagnost
                 continue;
             }
             EventDefinition event;
-            if (const std::expected<void, Error> read =
-                    read_event(*table, event, out.variants, reporter);
+            if (const std::expected<void, Error> read = read_event(*table, event, out, reporter);
                 !read) {
                 return read;
             }
