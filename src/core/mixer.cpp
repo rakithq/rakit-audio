@@ -256,8 +256,7 @@ template <bool PauseRamp> void Mixer::mix_source(VoiceSlot& slot, VoiceTarget ta
             // update sees the end.
             const SourceState moved = source.advance(whole_frames);
             if (moved == SourceState::ended) {
-                voice.frame = voice.sound_frames;
-                finish(slot);
+                end_source(slot);
                 return;
             }
             voice.frame += whole_frames;
@@ -308,6 +307,15 @@ void Mixer::reach_markers(Voice& voice, std::uint64_t frame) noexcept {
     }
     voice.next_marker_frame =
         voice.next_marker < points.size() ? points[voice.next_marker].frame : Voice::no_marker;
+}
+
+void Mixer::end_source(VoiceSlot& slot) noexcept {
+    // At the end of the sound, the markers up to the end fire; after a
+    // failed read, only the ones that played.
+    if (!slot.voice.source.failed()) {
+        slot.voice.frame = slot.voice.sound_frames;
+    }
+    finish(slot);
 }
 
 void Mixer::send_markers(Voice& voice) noexcept {

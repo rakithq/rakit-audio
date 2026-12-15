@@ -994,3 +994,34 @@ TEST_CASE("a stream with many more named markers than its limit uses the first o
           "warning line.wav:0:0 the stream has more markers than max_stream_markers; the later "
           "ones are not used\n");
 }
+
+TEST_CASE("a stream whose read fails in the middle gives no markers after the place it played") {
+    MarkerHost marked(
+        wav_with_markers(20000,
+                         {
+                             {.id = 1, .position = 100, .name = "early"},
+                             {.id = 2, .position = 17000, .name = "region", .length = 500},
+                             {.id = 3, .position = 18000, .name = "late"},
+                         }),
+        "load = 'stream'");
+    marked.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    marked.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    marked.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    std::vector<Received> all;
+    for (int step = 0; step < 60; ++step) {
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+        // The reads fail from step 4 on.
+        marked.host.streams.fail_reads(step >= 4);
+        marked.host.streams.complete_reads();
+        marked.render(512);
+    }
+    const std::vector<std::uint32_t> early{1};
+    CHECK(marker_ids(all) == early);
+    CHECK(all.back() == marked.ended(instance));
+    CHECK(std::ranges::none_of(all, [](const Received& received) {
+        return received.type == RKAU_NOTIFICATION_MARKER_END;
+    }));
+}

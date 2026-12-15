@@ -148,6 +148,10 @@ class VoiceSource {
     // The frames around the play position.
     [[nodiscard]] const FrameWindow& window() const noexcept { return window_frames_; }
 
+    // True when the source ended because a stream read failed, not at the
+    // end of the sound.
+    [[nodiscard]] bool failed() const noexcept { return failed_; }
+
   private:
     enum class Read : std::uint8_t { frame, end, late };
     enum class Bytes : std::uint8_t { ok, late, failed };
@@ -193,6 +197,8 @@ class VoiceSource {
     std::uint32_t ahead_ = 0;
     // The source gave its last frame.
     bool exhausted_ = false;
+    // A stream read failed.
+    bool failed_ = false;
     // Frames that an advance did not move yet, because a block was late.
     std::uint32_t pending_ = 0;
     // The frames of this pass through the file. A loop with no frames in a

@@ -134,6 +134,8 @@ class Mixer {
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.
     void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
+    // Ends a voice that decodes while it plays, at the end of its source.
+    void end_source(VoiceSlot& slot) noexcept;
     // Ends the voice, after its markers.
     void finish(VoiceSlot& slot) noexcept;
 

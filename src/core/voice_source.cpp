@@ -163,6 +163,7 @@ VoiceSource::Bytes VoiceSource::stream_bytes(ByteView& out) noexcept {
     const std::uint64_t state = block.state.load(std::memory_order_acquire);
     const std::uint64_t phase = state & block_state::phase_mask;
     if (phase == block_state::failed) {
+        failed_ = true;
         return Bytes::failed;
     }
     if (phase != block_state::done) {
@@ -171,6 +172,7 @@ VoiceSource::Bytes VoiceSource::stream_bytes(ByteView& out) noexcept {
     const std::uint64_t size = state & block_state::size_mask;
     if (size != block.requested) {
         // A short read in the middle of the file: the host could not read it.
+        failed_ = true;
         return Bytes::failed;
     }
     const std::size_t block_size = stream_->block_size;
@@ -190,6 +192,7 @@ VoiceSource::Bytes VoiceSource::stream_bytes(ByteView& out) noexcept {
     const std::uint64_t next_state = next.state.load(std::memory_order_acquire);
     const std::uint64_t next_phase = next_state & block_state::phase_mask;
     if (next_phase == block_state::failed) {
+        failed_ = true;
         return Bytes::failed;
     }
     if (next_phase != block_state::done) {
@@ -197,6 +200,7 @@ VoiceSource::Bytes VoiceSource::stream_bytes(ByteView& out) noexcept {
     }
     const std::uint64_t next_size = next_state & block_state::size_mask;
     if (next_size != next.requested) {
+        failed_ = true;
         return Bytes::failed;
     }
     if (next_index == 0 && !mirror_valid_) {
