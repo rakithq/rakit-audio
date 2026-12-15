@@ -894,17 +894,17 @@ TEST_CASE("a short read of the file end plays the stream with no markers from it
 }
 
 TEST_CASE("stream markers that do not fit in the marker memory are a warning") {
-    // One cue point and 1000 labels: the work memory for the labels is more
-    // than the marker memory of one block of 16 KiB and 256 bytes.
+    // One cue point with 1000 labels: the work memory for the labels is
+    // more than the marker memory of one block of 16 KiB and 256 bytes.
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
     // The cue chunk, without the empty LIST chunk of marker_chunks().
     const std::string cue = marker_chunks({{.id = 1, .position = 10, .name = ""}});
     bytes += cue.substr(0, cue.size() - 12);
     std::string labels = "adtl";
-    for (std::uint32_t id = 100; id < 1100; ++id) {
+    for (int copy = 0; copy < 1000; ++copy) {
         std::string body;
-        append_u32(body, id);
+        append_u32(body, 1);
         body += 'x';
         body += '\0';
         labels += chunk("labl", body);
@@ -976,4 +976,21 @@ TEST_CASE("a stream stopped while the read of the file end is pending closes aft
     marked.update();
     CHECK(marked.host.streams.open_streams() == 0);
     CHECK(marked.host.streams.errors() == 0);
+}
+
+TEST_CASE("a stream with many more named markers than its limit uses the first ones") {
+    std::vector<CuePoint> points;
+    // 600 points with names fit in one stream block after the samples.
+    for (std::uint32_t id = 1; id <= 600; ++id) {
+        points.push_back(CuePoint{.id = id, .position = id * 3, .name = "w", .length = 0});
+    }
+    MarkerHost marked(wav_with_markers(2000, points), "load = 'stream'");
+    REQUIRE(marked.start());
+    const std::vector<std::uint32_t> ids = marker_ids(play_steps(marked, 10));
+    REQUIRE(ids.size() == RKAU_DEFAULT_MAX_STREAM_MARKERS);
+    CHECK(ids.front() == 1);
+    CHECK(ids.back() == RKAU_DEFAULT_MAX_STREAM_MARKERS);
+    CHECK(marked.host.diagnostics.text() ==
+          "warning line.wav:0:0 the stream has more markers than max_stream_markers; the later "
+          "ones are not used\n");
 }

@@ -63,14 +63,18 @@ struct Order {
     std::uint32_t index = 0;
 };
 
-// Reads the sub-chunks with `kind` ("labl" or "ltxt") of `sub_chunks` into
-// `out`, sorted by cue id, so that find_label() can do a binary search. A
-// name ends at its first null character.
+// Reads the sub-chunks with `kind` ("labl" or "ltxt") of `sub_chunks` for
+// the cue ids in `ids` (sorted) into `out`, sorted by cue id, so that
+// find_label() can do a binary search. The memory grows with the markers
+// that are used, not with the sub-chunks of the file. A name ends at its
+// first null character.
 std::expected<void, Error> read_labels(std::string_view sub_chunks, std::string_view kind,
+                                       std::span<const std::uint32_t> ids,
                                        Array<Label>& out) noexcept {
-    std::expected<void, Error> result;
+    std::expected<void, Error> result = out.reserve(ids.size());
     for_each_chunk(sub_chunks, [&](std::string_view chunk_id, std::string_view body) noexcept {
-        if (!result || chunk_id != kind) {
+        if (!result || chunk_id != kind || body.size() < label_text_offset ||
+            !std::ranges::binary_search(ids, read_u32(body, 0))) {
             return;
         }
         if (kind == "labl" && body.size() >= label_text_offset) {
@@ -169,15 +173,6 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
     if (count == 0) {
         return result;
     }
-    Array<Label> labels(allocator, RKAU_MEMORY_TAG_TEMPORARY);
-    Array<Label> regions(allocator, RKAU_MEMORY_TAG_TEMPORARY);
-    if (const std::expected<void, Error> read = read_labels(chunks.labels, "labl", labels); !read) {
-        return std::unexpected(read.error());
-    }
-    if (const std::expected<void, Error> read = read_labels(chunks.labels, "ltxt", regions);
-        !read) {
-        return std::unexpected(read.error());
-    }
     // The play order: by position, and by file order at the same position.
     Array<Order> order(allocator, RKAU_MEMORY_TAG_TEMPORARY);
     if (const std::expected<void, Error> reserved = order.reserve(count); !reserved) {
@@ -202,6 +197,28 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
     result.problems_.over_limit = static_cast<std::uint32_t>(order.size() - kept);
     if (kept == 0) {
         return result;
+    }
+    // The names and the regions of the markers that are used.
+    Array<std::uint32_t> ids(allocator, RKAU_MEMORY_TAG_TEMPORARY);
+    if (const std::expected<void, Error> reserved = ids.reserve(kept); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (const Order& place : order.span().first(kept)) {
+        ids.push_back_within_capacity(
+            read_u32(points.substr(std::size_t{place.index} * cue_point_size, cue_point_size), 0));
+    }
+    std::ranges::sort(ids.span());
+    Array<Label> labels(allocator, RKAU_MEMORY_TAG_TEMPORARY);
+    Array<Label> regions(allocator, RKAU_MEMORY_TAG_TEMPORARY);
+    if (const std::expected<void, Error> read =
+            read_labels(chunks.labels, "labl", ids.span(), labels);
+        !read) {
+        return std::unexpected(read.error());
+    }
+    if (const std::expected<void, Error> read =
+            read_labels(chunks.labels, "ltxt", ids.span(), regions);
+        !read) {
+        return std::unexpected(read.error());
     }
     std::size_t names_size = 0;
     for (const Order& place : order.span().first(kept)) {
