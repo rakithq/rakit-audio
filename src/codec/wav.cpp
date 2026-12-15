@@ -1,15 +1,18 @@
 #include "codec/wav.hpp"
 
+#include "codec/ima_adpcm.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -18,6 +21,7 @@ namespace {
 
 constexpr std::uint16_t format_pcm = 1;
 constexpr std::uint16_t format_float = 3;
+constexpr std::uint16_t format_ima_adpcm = 0x11;
 constexpr std::uint16_t format_extensible = 0xFFFE;
 
 // The bytes of the KSDATAFORMAT_SUBTYPE GUIDs after their first two bytes,
@@ -33,10 +37,14 @@ constexpr std::size_t riff_header_size = 12;
 constexpr std::size_t format_size = 16;
 constexpr std::size_t extensible_format_size = 40;
 constexpr std::size_t subformat_offset = 24;
+// The fields of an IMA ADPCM "fmt " chunk up to the frames of one block.
+constexpr std::size_t ima_format_size = 20;
+constexpr std::size_t block_frames_offset = 18;
 
 constexpr std::uint32_t bits_16 = 16;
 constexpr std::uint32_t bits_24 = 24;
 constexpr std::uint32_t bits_32 = 32;
+constexpr std::uint32_t bits_4 = 4;
 constexpr unsigned bits_per_byte = 8;
 // The largest magnitude of a float sample: the sum of 65536 voices at this
 // level is still finite.
@@ -62,6 +70,48 @@ std::unexpected<WavFailure> invalid(std::string_view message) noexcept {
     return std::unexpected(WavFailure{.error = Error::invalid_file, .message = message});
 }
 
+// The checks of the channels and the sample rate, which all formats share.
+std::expected<WavFormat, WavFailure> check_channels_and_rate(const WavFormat& format) noexcept {
+    if (format.channel_count != 1 && format.channel_count != 2) {
+        return invalid("the sound must have 1 or 2 channels");
+    }
+    if (format.sample_rate < min_sound_sample_rate || format.sample_rate > max_sound_sample_rate) {
+        return invalid("the sample rate is not from 1000 to 384000");
+    }
+    return format;
+}
+
+std::expected<WavFormat, WavFailure> read_ima_format(std::string_view chunk,
+                                                     WavFormat format) noexcept {
+    if (chunk.size() < ima_format_size || format.bits != bits_4) {
+        return invalid("the IMA ADPCM format chunk is not complete");
+    }
+    const std::expected<WavFormat, WavFailure> checked = check_channels_and_rate(format);
+    if (!checked) {
+        return checked;
+    }
+    // A block has the headers of all channels and whole groups of 4 bytes
+    // for each channel.
+    const std::uint32_t header = ima_header_size * format.channel_count;
+    if (format.block_align <= header || format.block_align % header != 0) {
+        return invalid("the block align does not agree with the IMA ADPCM format");
+    }
+    format.block_frames = ima_block_frames(format.block_align, format.channel_count);
+    if (read_u16(chunk, block_frames_offset) != format.block_frames) {
+        return invalid("the frames of a block do not agree with the block align");
+    }
+    return format;
+}
+
+// Reads the frame count of a "fact" chunk.
+void read_fact(std::string_view chunk_id, std::string_view chunk, bool& has_fact,
+               std::uint64_t& fact_frames) noexcept {
+    if (chunk_id == "fact" && chunk.size() >= 4) {
+        has_fact = true;
+        fact_frames = read_u32(chunk, 0);
+    }
+}
+
 std::expected<WavFormat, WavFailure> read_format(std::string_view chunk) noexcept {
     if (chunk.size() < format_size) {
         return invalid("the format chunk is too short");
@@ -80,17 +130,18 @@ std::expected<WavFormat, WavFailure> read_format(std::string_view chunk) noexcep
         }
         format.code = read_u16(chunk, subformat_offset);
     }
+    if (format.code == format_ima_adpcm) {
+        return read_ima_format(chunk, format);
+    }
     const bool pcm =
         format.code == format_pcm && (format.bits == bits_16 || format.bits == bits_24);
     const bool floating = format.code == format_float && format.bits == bits_32;
     if (!pcm && !floating) {
-        return invalid("the sample format is not 16-bit or 24-bit PCM or 32-bit float");
+        return invalid("the sample format is not 16-bit or 24-bit PCM, 32-bit float or IMA ADPCM");
     }
-    if (format.channel_count != 1 && format.channel_count != 2) {
-        return invalid("the sound must have 1 or 2 channels");
-    }
-    if (format.sample_rate < min_sound_sample_rate || format.sample_rate > max_sound_sample_rate) {
-        return invalid("the sample rate is not from 1000 to 384000");
+    const std::expected<WavFormat, WavFailure> checked = check_channels_and_rate(format);
+    if (!checked) {
+        return checked;
     }
     if (format.block_align != format.channel_count * format.bits / bits_per_byte) {
         return invalid("the block align does not agree with the sample format");
@@ -182,6 +233,8 @@ std::expected<WavLayout, WavFailure> read_wav_layout(std::string_view bytes,
         return invalid("the file is not a WAV file");
     }
     std::expected<WavFormat, WavFailure> format = invalid("the file has no format chunk");
+    bool has_fact = false;
+    std::uint64_t fact_frames = 0;
     std::size_t offset = riff_header_size;
     while (bytes.size() - offset >= chunk_header_size) {
         const std::string_view chunk_id = bytes.substr(offset, 4);
@@ -191,7 +244,13 @@ std::expected<WavLayout, WavFailure> read_wav_layout(std::string_view bytes,
             if (!format) {
                 return std::unexpected(format.error());
             }
-            return WavLayout{.format = *format, .data_offset = offset, .data_size = size};
+            return WavLayout{
+                .format = *format,
+                .data_offset = offset,
+                .data_size = size,
+                .has_fact = has_fact,
+                .fact_frames = fact_frames,
+            };
         }
         // A chunk can claim more bytes than the file has.
         const std::string_view chunk = bytes.substr(offset, size);
@@ -204,6 +263,7 @@ std::expected<WavLayout, WavFailure> read_wav_layout(std::string_view bytes,
                 return std::unexpected(format.error());
             }
         }
+        read_fact(chunk_id, chunk, has_fact, fact_frames);
         // Chunks have an even size: an odd chunk has one byte of padding.
         if (size >= bytes.size() - offset) {
             offset = bytes.size();
@@ -217,6 +277,21 @@ std::expected<WavLayout, WavFailure> read_wav_layout(std::string_view bytes,
     return invalid("the file has no data chunk");
 }
 
+std::uint64_t wav_frame_count(const WavLayout& layout, std::uint64_t data_size) noexcept {
+    const WavFormat& format = layout.format;
+    if (format.code != format_ima_adpcm) {
+        return data_size / format.block_align;
+    }
+    const std::uint64_t whole_blocks = data_size / format.block_align;
+    const std::uint64_t frames =
+        (whole_blocks * format.block_frames) +
+        ima_partial_block_frames(static_cast<std::size_t>(data_size % format.block_align),
+                                 format.channel_count);
+    // The last block of IMA ADPCM is often not full: the "fact" chunk gives
+    // the frames that the file has.
+    return layout.has_fact ? std::min(frames, layout.fact_frames) : frames;
+}
+
 std::expected<DecodedSound, WavFailure>
 decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_tag tag) noexcept {
     const std::expected<WavLayout, WavFailure> layout = read_wav_layout(bytes, bytes.size());
@@ -225,7 +300,16 @@ decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_t
     }
     const WavFormat& format = layout->format;
     const std::string_view chunk = bytes.substr(layout->data_offset, layout->data_size);
-    const std::size_t frame_count = chunk.size() / format.block_align;
+    const auto frame_count = static_cast<std::size_t>(wav_frame_count(*layout, chunk.size()));
+    const bool adpcm = format.code == format_ima_adpcm;
+    if (adpcm) {
+        for (std::size_t block = 0; block * format.block_frames < frame_count; ++block) {
+            if (!ima_block_header_valid(chunk.data() + (block * format.block_align),
+                                        format.channel_count)) {
+                return invalid("a block of the IMA ADPCM samples has a step index above 88");
+            }
+        }
+    }
     const std::size_t sample_count = frame_count * format.channel_count;
     float* samples = nullptr;
     if (sample_count > 0) {
@@ -236,9 +320,26 @@ decode_wav(std::string_view bytes, const HostAllocator& allocator, rkau_memory_t
         }
         samples = *memory;
     }
-    const std::size_t sample_size = format.bits / bits_per_byte;
-    for (std::size_t index = 0; index < sample_count; ++index) {
-        samples[index] = wav_sample(chunk.data() + (index * sample_size), format);
+    if (adpcm) {
+        ImaBlockReader reader;
+        std::array<float, 2> frame{};
+        const std::span<const float> frame_samples(frame);
+        for (std::size_t index = 0; index < frame_count; ++index) {
+            const std::size_t in_block = index % format.block_frames;
+            if (in_block == 0) {
+                reader.start(chunk.data() + (index / format.block_frames * format.block_align),
+                             format.channel_count);
+            }
+            reader.next(frame);
+            for (std::uint32_t channel = 0; channel < format.channel_count; ++channel) {
+                samples[(index * format.channel_count) + channel] = frame_samples[channel];
+            }
+        }
+    } else {
+        const std::size_t sample_size = format.bits / bits_per_byte;
+        for (std::size_t index = 0; index < sample_count; ++index) {
+            samples[index] = wav_sample(chunk.data() + (index * sample_size), format);
+        }
     }
     return DecodedSound(allocator, tag, samples, frame_count, format.channel_count,
                         format.sample_rate);
