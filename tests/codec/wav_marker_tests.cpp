@@ -273,3 +273,35 @@ TEST_CASE("wav markers fail with out of memory at each allocation and leak nothi
         CHECK(allocator.live_allocations() == 0);
     }
 }
+
+TEST_CASE("wav markers use the first cue chunk and the first adtl list of a file") {
+    CountingAllocator allocator;
+    const std::string bytes =
+        wav_with(100, cue_chunk({{.id = 1, .position = 10}}) + adtl_list(label(1, "first")) +
+                          cue_chunk({{.id = 1, .position = 50}, {.id = 2, .position = 60}}) +
+                          adtl_list(label(1, "second")));
+    const auto markers = read(allocator, bytes, 100);
+    REQUIRE(markers.has_value());
+    const std::vector<Seen> wanted{{.id = 1, .position = 10, .length = 0, .name = "first"}};
+    CHECK(seen(*markers) == wanted);
+}
+
+TEST_CASE("wav markers of a file with no cue points allocate nothing") {
+    CountingAllocator allocator;
+    const std::string bytes =
+        wav_with(100, cue_chunk({}) + adtl_list(label(1, "no point") + region(1, 5)));
+    const auto markers = read(allocator, bytes, 100);
+    REQUIRE(markers.has_value());
+    CHECK(markers->markers().empty());
+    CHECK(allocator.total_allocations() == 0);
+}
+
+TEST_CASE("wav markers use only the cue points that the cue chunk counts") {
+    CountingAllocator allocator;
+    std::string cue = cue_chunk({{.id = 1, .position = 10}, {.id = 2, .position = 20}});
+    cue[8] = 1;
+    const auto markers = read(allocator, wav_with(100, cue), 100);
+    REQUIRE(markers.has_value());
+    const std::vector<Seen> wanted{{.id = 1, .position = 10, .length = 0, .name = ""}};
+    CHECK(seen(*markers) == wanted);
+}
