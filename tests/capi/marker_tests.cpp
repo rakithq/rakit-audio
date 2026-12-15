@@ -6,6 +6,7 @@
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -722,4 +723,63 @@ TEST_CASE("markers of a streamed sound fire as the markers of the compressed sou
             CHECK(notifications_of(wav, settings, "stream") == compressed);
         }
     }
+}
+
+namespace {
+
+// The update after which the stream of `marked` first plays sound.
+int first_sound_step(MarkerHost& marked) {
+    marked.play();
+    for (int step = 0; step < 20; ++step) {
+        marked.update();
+        std::vector<float> samples(std::size_t{256} * 2);
+        rkau_context_render(marked.context, samples.data(), 256);
+        if (std::ranges::any_of(samples, [](float sample) { return sample != 0.0F; })) {
+            return step;
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
+TEST_CASE("a read of the file end that the host completes at once does not delay the stream") {
+    MarkerHost plain(rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(4000, 0.25)),
+                     "load = 'stream'");
+    REQUIRE(plain.start());
+    MarkerHost marked(wav_with_markers(4000, {{.id = 1, .position = 10, .name = "a"}}),
+                      "load = 'stream'");
+    REQUIRE(marked.start());
+    const int plain_step = first_sound_step(plain);
+    CHECK(plain_step >= 0);
+    CHECK(first_sound_step(marked) == plain_step);
+}
+
+TEST_CASE("a read of the file end that the host refuses is asked again at a later update") {
+    MarkerHost marked(wav_with_markers(4000, {{.id = 1, .position = 10, .name = "a"}}),
+                      "load = 'stream'");
+    marked.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(marked.start());
+    marked.play();
+    // The ring reads are taken at the first update; then the host refuses
+    // the read of the file end.
+    marked.update();
+    marked.host.streams.complete_reads();
+    marked.host.streams.refuse_reads(true);
+    std::vector<Received> all;
+    for (int step = 0; step < 3; ++step) {
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+        marked.render(256);
+    }
+    CHECK(all.empty());
+    marked.host.streams.refuse_reads(false);
+    for (int step = 0; step < 4; ++step) {
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+        marked.host.streams.complete_reads();
+        marked.render(256);
+    }
+    const std::vector<std::uint32_t> one{1};
+    CHECK(marker_ids(all) == one);
 }

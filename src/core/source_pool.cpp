@@ -371,8 +371,12 @@ std::expected<void, Prepare> SourcePool::read_markers(const SourceTicket& ticket
                         request_of(tail)) != RKAU_OK) {
             // The host takes no read now: try again at the next update.
             tail.state.store(block_state::empty, std::memory_order_relaxed);
+            return std::unexpected(Prepare::wait);
         }
-        return std::unexpected(Prepare::wait);
+        // A host can complete the read inside the call.
+        if (phase_of(tail) == block_state::requested) {
+            return std::unexpected(Prepare::wait);
+        }
     }
     // The marker chunks before the samples, and the ones after them when
     // the read gave all bytes. A failed read only loses the markers.
