@@ -396,7 +396,7 @@ std::expected<void, Prepare> SourcePool::read_markers(const SourceTicket& ticket
         codec::find_wav_marker_chunks(
             std::string_view(reinterpret_cast<const char*>(slot.marker_memory.data()),
                              tail.requested),
-            chunks);
+            chunks, reader.file_size - reader.tail_offset - tail.requested);
     }
     // The markers go into the memory after the block of the read. Their
     // objects end here, and the arena keeps their memory.

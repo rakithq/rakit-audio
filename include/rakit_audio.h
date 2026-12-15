@@ -794,9 +794,10 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * step index above 88), or a Vorbis file that needs more than
  * decoder_memory_size, is a warning: the event loads without that variant.
  * Markers after the last frame, regions past it, marker names that are not
- * UTF-8 and a "cue " or LIST chunk that the end of the file cuts are
- * warnings too: the marker is not used, the region ends at the last frame,
- * the name is empty, the markers of the cut chunk are not used. For a stream, the load only checks
+ * UTF-8 and a "cue " chunk or LIST "adtl" chunk that the end of the file
+ * cuts are warnings too: the marker is not used, the region ends at the
+ * last frame, the name is empty, the markers, names and regions of the cut
+ * chunk are not used. For a stream, the load only checks
  * that the host can open the file: a broken stream plays no sound, and a
  * stream plays a step index above 88 as 88. The mode
  * "stream" with no stream interface is a warning, and the file loads with

@@ -31,23 +31,41 @@ constexpr std::size_t region_length_end = 8;
 // The list type of the LIST chunk with the names and the regions.
 constexpr std::string_view list_type = "adtl";
 
-// Calls `visit(id, body)` for each chunk of `chunks` that is complete. Gives
-// the id of the chunk that goes past the end of `chunks`, or empty text when
-// all chunks are complete.
-template <class Visit>
-std::string_view for_each_chunk(std::string_view chunks, Visit visit) noexcept {
+// Where a walk over chunks stopped before the end of its bytes.
+struct WalkEnd {
+    // The walk stopped: at a chunk that goes past the end of the bytes, or
+    // at a chunk header that the end of the bytes cuts.
+    bool stopped = false;
+    // The id and the bytes of the body of that chunk (empty for a cut
+    // header).
+    std::string_view chunk_id;
+    std::string_view body;
+    // The offset after the end of that chunk, as its size gives it.
+    std::uint64_t chunk_end = 0;
+};
+
+// Calls `visit(id, body)` for each chunk of `chunks` that is complete, and
+// gives where the walk stopped.
+template <class Visit> WalkEnd for_each_chunk(std::string_view chunks, Visit visit) noexcept {
     std::size_t offset = 0;
-    while (chunks.size() - offset >= chunk_header_size) {
+    while (offset < chunks.size()) {
+        if (chunks.size() - offset < chunk_header_size) {
+            return WalkEnd{.stopped = true, .chunk_id = {}, .body = {}, .chunk_end = offset};
+        }
         const std::string_view chunk_id = chunks.substr(offset, 4);
         const std::size_t size = read_u32(chunks, offset + 4);
         offset += chunk_header_size;
         if (size > chunks.size() - offset) {
-            return chunk_id;
+            return WalkEnd{
+                .stopped = true,
+                .chunk_id = chunk_id,
+                .body = chunks.substr(offset),
+                .chunk_end = std::uint64_t{offset} + size,
+            };
         }
         visit(chunk_id, chunks.substr(offset, size));
         // Chunks have an even size: an odd chunk has one byte of padding.
         offset += size + (size % 2);
-        offset = std::min(offset, chunks.size());
     }
     return {};
 }
@@ -181,8 +199,9 @@ void WavMarkers::release() noexcept {
     }
 }
 
-void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexcept {
-    const std::string_view cut =
+void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out,
+                            std::uint64_t bytes_after) noexcept {
+    const WalkEnd end =
         for_each_chunk(chunks, [&out](std::string_view chunk_id, std::string_view body) noexcept {
             if (chunk_id == "cue " && out.cue.empty()) {
                 out.cue = body;
@@ -190,9 +209,18 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexc
                 out.labels = body.substr(list_type.size());
             }
         });
-    // Only a cut marker chunk surely loses markers: other chunks after the
-    // samples, such as tags with a cover image, often go past the end.
-    out.cut = out.cut || cut == "cue " || cut == "LIST";
+    if (!end.stopped || end.chunk_id == "data" || (!out.cue.empty() && !out.labels.empty())) {
+        // All chunks were read, or the data chunk (which can claim more
+        // bytes than a file has), or the markers are complete.
+        return;
+    }
+    // A cue chunk or an adtl list that the end cuts loses its markers. Any
+    // other cut chunk hides the chunks after it, when the file has some:
+    // a tag (for example with a cover image) at the end of a file does not.
+    const bool marker_chunk =
+        end.chunk_id == "cue " || (end.chunk_id == "LIST" && (end.body.size() < list_type.size() ||
+                                                              end.body.starts_with(list_type)));
+    out.cut = out.cut || marker_chunk || end.chunk_end < chunks.size() + bytes_after;
 }
 
 void find_wav_file_marker_chunks(std::string_view file_start, WavMarkerChunks& out) noexcept {
@@ -236,7 +264,7 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
     if (const std::expected<void, Error> reserved = ids.reserve(kept); !reserved) {
         return std::unexpected(reserved.error());
     }
-    for (const Order& place : order.span().first(kept)) {
+    for (const Order& place : order.span()) {
         ids.push_back_within_capacity(
             read_u32(points.substr(std::size_t{place.index} * cue_point_size, cue_point_size), 0));
     }
@@ -254,7 +282,7 @@ std::expected<WavMarkers, Error> make_wav_markers(const WavMarkerChunks& chunks,
         return std::unexpected(read.error());
     }
     std::size_t names_size = 0;
-    for (const Order& place : order.span().first(kept)) {
+    for (const Order& place : order.span()) {
         const std::string_view point =
             points.substr(std::size_t{place.index} * cue_point_size, cue_point_size);
         const std::string_view name = find_label(labels.span(), read_u32(point, 0)).name;

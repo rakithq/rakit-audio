@@ -39,8 +39,8 @@ struct WavMarkerProblems {
     std::uint32_t cut_regions = 0;
     // Markers above the limit of make_wav_markers(), which are not used.
     std::uint32_t over_limit = 0;
-    // 1 when a "cue " or LIST chunk went past the end of the bytes that the
-    // library read: its markers and the ones after it are lost.
+    // 1 when markers can be lost at a chunk that went past the end of the
+    // bytes that the library read (find_wav_marker_chunks()).
     std::uint32_t cut_chunks = 0;
 };
 
@@ -62,8 +62,8 @@ void for_each_marker_problem(const WavMarkerProblems& problems, Report report) n
         report(std::string_view("regions that go past its last frame; they end at the last frame"));
     }
     if (problems.cut_chunks > 0) {
-        report(std::string_view("a marker chunk that goes past the bytes that the library "
-                                "reads; its markers and the ones after it are not used"));
+        report(std::string_view("a chunk that goes past the bytes that the library reads; the "
+                                "markers, names and regions in it and after it are not used"));
     }
 }
 
@@ -72,17 +72,20 @@ struct WavMarkerChunks {
     std::string_view cue;
     // The sub-chunks of the LIST "adtl" chunk, after the list type.
     std::string_view labels;
-    // A "cue " or LIST chunk went past the end of the bytes.
+    // Markers can be lost at a chunk that went past the end of the bytes.
     bool cut = false;
 };
 
 // Finds the marker chunks in `chunks`, which holds RIFF chunks one after the
-// other, such as the bytes of a WAV file after its 12-byte RIFF header. It
-// stops at a chunk that goes past the end of `chunks`, and marks the chunks
-// as cut when that chunk is a "cue " or LIST chunk. It keeps the chunks
-// that it found in `out`, so that a second call can add the chunks of
-// another part of the same file.
-void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexcept;
+// other, such as the bytes of a WAV file after its 12-byte RIFF header, and
+// that `bytes_after` more bytes of the file follow. It stops at a chunk that
+// goes past the end of `chunks`, and marks the chunks as cut when markers
+// can be lost there: a cut "cue " chunk or adtl list, or another cut chunk
+// that the file has more chunks after. It keeps the chunks that it found in
+// `out`, so that a second call can add the chunks of another part of the
+// same file.
+void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out,
+                            std::uint64_t bytes_after = 0) noexcept;
 
 // Finds the marker chunks in `file_start`, the bytes of a WAV file from its
 // start (find_wav_marker_chunks() after the RIFF header).
