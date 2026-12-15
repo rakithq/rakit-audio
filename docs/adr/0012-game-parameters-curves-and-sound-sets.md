@@ -18,7 +18,8 @@ are part of the data format and of the C API that hosts build on.
 ## Decision
 
 1. Each event declares its own parameters in `[events.NAME.params.PARAM]`,
-   at most 8. A number parameter has a `range`, a `default` (the start of
+   at most 8. A number parameter has a `range` (its ends fit in a float,
+   because the game sets values as floats), a `default` (the start of
    the range when it is not given) and a `smoothing` time. A named
    parameter has a list of 1 to 32 `values` and a `default` (the first
    value when it is not given).
@@ -59,8 +60,10 @@ are part of the data format and of the C API that hosts build on.
    Its form is the state-variable filter of the topology-preserving
    transform, not the biquad of the buses: a biquad whose coefficients
    jump rings far above its input (QA measured +27 dB), and this form does
-   not. A cutoff change moves in octaves over the same 5 ms, with new
-   coefficients for each 8 frames. A cutoff stays at most at 0.45 times
+   not. A cutoff change moves in octaves over the same 5 ms, but at most
+   one octave in each 5 ms (a jump of 11 octaves takes 55 ms), with new
+   coefficients for each 8 frames: a faster move leaves the state far from
+   the new cutoff, and a high-pass drop thumped above its input. A cutoff stays at most at 0.45 times
    the output rate. A voice of an event with no filter curve has no
    filter and costs no filter work.
 8. A named parameter of an event can pick a sound set (`sound_sets`): a

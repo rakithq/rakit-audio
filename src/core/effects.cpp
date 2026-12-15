@@ -130,7 +130,15 @@ void VoiceFilter::set(double low_pass_hz, double high_pass_hz) noexcept {
     if (high_.on) {
         high_.target = clamp_cutoff(high_pass_hz);
     }
-    ramp_left_ = ramp_frames_;
+    // At most one octave for each ramp length: a faster move leaves the
+    // state of the filter far from the new cutoff, and the output thumps.
+    double octaves = 1.0;
+    for (const Stage* stage : {&low_, &high_}) {
+        if (stage->on) {
+            octaves = std::max(octaves, std::abs(std::log2(stage->target / stage->cutoff)));
+        }
+    }
+    ramp_left_ = static_cast<std::uint32_t>(std::ceil(octaves)) * ramp_frames_;
 }
 
 void VoiceFilter::glide(std::uint32_t frames) noexcept {

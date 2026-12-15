@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -236,6 +237,15 @@ void read_param_range(const TomlValue& range, ParamDefinition& param, Reporter& 
         reporter.error(range.position,
                        MessageBuilder().append("the first value of 'range' must be less than the "
                                                "second"));
+        return;
+    }
+    // The game sets values as floats, and the width of the range must be a
+    // finite double.
+    constexpr auto largest = static_cast<double>(std::numeric_limits<float>::max());
+    if (min < -largest || max > largest) {
+        reporter.error(
+            range.position,
+            MessageBuilder().append("the values of 'range' must fit in a float (at most 3.4e38)"));
         return;
     }
     param.min = min;

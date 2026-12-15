@@ -93,6 +93,15 @@ double tone_amplitude(rkau_context* context, double frequency, std::uint32_t set
     return amplitude_of(left, frequency, 0, 48000.0);
 }
 
+// The largest absolute sample of `samples`.
+float peak_of(const std::vector<float>& samples) {
+    float largest = 0.0F;
+    for (const float sample : samples) {
+        largest = std::fmax(largest, std::fabs(sample));
+    }
+    return largest;
+}
+
 // The samples of one channel of stereo `samples`.
 std::vector<float> channel_of(const std::vector<float>& samples, std::size_t channel) {
     std::vector<float> values(samples.size() / 2);
@@ -858,29 +867,46 @@ TEST_CASE("param filter curve filters the two channels of a stereo sound on thei
     CHECK(amplitude_of(right, 4000.0, 0, 48000.0) < 1e-4);
 }
 
-TEST_CASE("param filter curve filters a sound that decodes while it plays") {
+namespace {
+
+// Plays the ADPCM tone fixture in the compressed mode (it decodes while it
+// plays), with a high-pass curve at `cutoff` Hz, or with no curve for 0, and
+// gives 2400 frames after the first 2400.
+std::vector<float> adpcm_tone(double cutoff) {
     TestHost host;
     const TestContext context(host);
-    REQUIRE(context.ok());
-    // The ADPCM tone fixture: compressed mode decodes while it plays.
     host.files.add("tone.wav", rakit::test::golden_bytes("input_adpcm_tone_mono.wav"));
-    host.files.add("events.toml", "[events.far]\nsounds = ['tone.wav']\nloop = true\n"
-                                  "params.depth = { range = [0, 1] }\n"
-                                  "curves = [{ param = 'depth', target = 'high_pass_hz', "
-                                  "points = [[0, 20000]] }]\n");
-    REQUIRE(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
-    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "far"), nullptr) == RKAU_OK);
-    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
-    // A high-pass at 20000 Hz leaves almost nothing of a low tone, on both
-    // channels.
-    render(context.get(), 2400);
-    const std::vector<float> samples = render(context.get(), 2400);
-    float peak = 0.0F;
-    for (const float sample : samples) {
-        peak = std::fmax(peak, std::fabs(sample));
+    std::string events = "[events.far]\nsounds = ['tone.wav']\nloop = true\n";
+    if (cutoff > 0.0) {
+        events += "params.depth = { range = [0, 1] }\n"
+                  "curves = [{ param = 'depth', target = 'high_pass_hz', points = [[0, " +
+                  std::to_string(cutoff) + "]] }]\n";
     }
-    CHECK(peak < 0.01F);
-    CHECK(samples[200] == samples[201]);
+    host.files.add("events.toml", events);
+    if (!context.ok() || rkau_event_file_load(context.get(), "events.toml", 11) != RKAU_OK ||
+        rkau_event_play(context.get(), find_event(context.get(), "far"), nullptr) != RKAU_OK ||
+        rkau_context_update(context.get(), 0.0F) != RKAU_OK) {
+        return {};
+    }
+    render(context.get(), 2400);
+    return render(context.get(), 2400);
+}
+
+} // namespace
+
+TEST_CASE("param filter curve filters a sound that decodes while it plays") {
+    const std::vector<float> plain = adpcm_tone(0.0);
+    const std::vector<float> open = adpcm_tone(10.0);
+    const std::vector<float> closed = adpcm_tone(20000.0);
+    REQUIRE(plain.size() == 4800);
+    REQUIRE(open.size() == 4800);
+    REQUIRE(closed.size() == 4800);
+    // A high-pass at 10 Hz lets the tone through almost as it is, on both
+    // channels; one at 20000 Hz leaves almost nothing.
+    CHECK(peak_of(plain) > 0.3F);
+    CHECK(std::fabs(peak_of(open) - peak_of(plain)) < 0.03F * peak_of(plain));
+    CHECK(open[200] == open[201]);
+    CHECK(peak_of(closed) < 0.01F);
 }
 
 TEST_CASE("param curve volume and random volume add, and the sum stays at most 24 dB") {
@@ -1130,19 +1156,11 @@ TEST_CASE("param value numbers after a load that ran out of memory start where t
 
 namespace {
 
-// The largest absolute sample of `samples`.
-float peak_of(const std::vector<float>& samples) {
-    float largest = 0.0F;
-    for (const float sample : samples) {
-        largest = std::fmax(largest, std::fabs(sample));
-    }
-    return largest;
-}
-
-// Plays a looped sine of 0.9 at `tone` Hz through a low-pass curve from
-// `low` Hz (x 0) to 20000 Hz (x 1) at `rate`, jumps x from 1 to 0 with no
+// Plays a looped sine of 0.9 at `tone` Hz through a curve of `target` from
+// `low` Hz (x 0) to `high` Hz (x 1) at `rate`, jumps x from 1 to 0 with no
 // smoothing, and gives the peak of the second after the jump.
-float peak_after_cutoff_jump(std::uint32_t rate, double low, double tone) {
+float peak_after_cutoff_jump(std::uint32_t rate, double low, double tone,
+                             std::string_view target = "low_pass_hz", double high = 20000.0) {
     TestHost host;
     rkau_context_desc desc = host.context_desc();
     desc.sample_rate = rate;
@@ -1155,11 +1173,12 @@ float peak_after_cutoff_jump(std::uint32_t rate, double low, double tone) {
     host.files.add("tone.wav",
                    rakit::test::make_wav(
                        WavSpec{.encoding = WavEncoding::float32, .sample_rate = rate}, sine));
-    host.files.add("events.toml",
-                   "[events.lp]\nsounds = ['tone.wav']\nloop = true\n"
-                   "params.x = { range = [0, 1], default = 1 }\n"
-                   "curves = [{ param = 'x', target = 'low_pass_hz', points = [[0, " +
-                       std::to_string(low) + "], [1, 20000]] }]\n");
+    host.files.add("events.toml", "[events.lp]\nsounds = ['tone.wav']\nloop = true\n"
+                                  "params.x = { range = [0, 1], default = 1 }\n"
+                                  "curves = [{ param = 'x', target = '" +
+                                      std::string(target) + "', points = [[0, " +
+                                      std::to_string(low) + "], [1, " + std::to_string(high) +
+                                      "]] }]\n");
     rkau_instance instance = 0;
     if (!context.ok() || rkau_event_file_load(context.get(), "events.toml", 11) != RKAU_OK ||
         rkau_event_play(context.get(), find_event(context.get(), "lp"), &instance) != RKAU_OK ||
@@ -1225,11 +1244,12 @@ TEST_CASE("param smoothing so short that its speed is infinite jumps, with no Na
     CHECK(std::fabs(levels[1] - 0.5F) < 1e-5F);
 }
 
-TEST_CASE("param smoothing over a range too large for a double jumps, with no NaN") {
+TEST_CASE("param smoothing of the widest range in a tiny time moves at the next update") {
     const std::vector<float> levels =
-        levels_after_set("{ range = [-1e308, 1e308], smoothing = 1 }", 1.0F);
+        levels_after_set("{ range = [-3.4e38, 3.4e38], smoothing = 1e-30 }", 1.0F);
     REQUIRE(levels.size() == 2);
-    CHECK(std::fabs(levels[0] - 0.5F) < 1e-5F);
+    // An update of no time moves no smoothed value.
+    CHECK(std::fabs(levels[0] - level_at_db(-6.0)) < 1e-5F);
     CHECK(std::fabs(levels[1] - 0.5F) < 1e-5F);
 }
 
@@ -1256,4 +1276,45 @@ TEST_CASE("param set takes the ends of a range that a float cannot hold exactly"
           RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_event_set_param(context.get(), event, param, std::nextafter(-0.3F, -1.0F)) ==
           RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("param drop of a high-pass cutoff over many octaves does not thump above the input") {
+    CHECK(peak_after_cutoff_jump(48000, 10.0, 400.0, "high_pass_hz") < 0.95F);
+    CHECK(peak_after_cutoff_jump(44100, 10.0, 400.0, "high_pass_hz") < 0.95F);
+    CHECK(peak_after_cutoff_jump(8000, 10.0, 400.0, "high_pass_hz") < 0.95F);
+    CHECK(peak_after_cutoff_jump(48000, 50.0, 300.0, "high_pass_hz", 1000.0) < 0.95F);
+    CHECK(peak_after_cutoff_jump(8000, 50.0, 300.0, "high_pass_hz", 1000.0) < 0.95F);
+}
+
+TEST_CASE("param set gives invalid argument for an infinite value at the float limit") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.e]\nsounds = ['a.wav']\n"
+                        "params.p = { range = [-3.4e38, 3.4e38] }\n") == RKAU_OK);
+    const rkau_event_id event = find_event(context.get(), "e");
+    const rkau_param_id param = find_param(context.get(), "p");
+    CHECK(rkau_event_set_param(context.get(), event, param, INFINITY) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_set_param(context.get(), event, param, -INFINITY) ==
+          RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_event_set_param(context.get(), event, param, 3.4e38F) == RKAU_OK);
+}
+
+TEST_CASE("param curve over the widest range gives finite values") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    REQUIRE(load_events(context.get(), host,
+                        "[events.e]\nsounds = ['a.wav']\nloop = true\n"
+                        "params.p = { range = [-3.4e38, 3.4e38], default = 1e38 }\n"
+                        "curves = [{ param = 'p', target = 'volume_db', "
+                        "points = [[-3.4e38, -6], [3.4e38, 0]] }]\n") == RKAU_OK);
+    REQUIRE(rkau_event_play(context.get(), find_event(context.get(), "e"), nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    const float level = left_at(context.get(), 64, 32);
+    CHECK(std::isfinite(level));
+    CHECK(level > level_at_db(-6.0));
+    CHECK(level < level_at_db(0.0));
 }

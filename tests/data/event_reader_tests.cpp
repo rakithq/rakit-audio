@@ -897,3 +897,16 @@ TEST_CASE("event reader warns about a value whose sound set has no path when the
           "warning 3:1 the value 'stone' of 'surface' has no sound set and the event has no "
           "'sounds'; it plays no sound\n");
 }
+
+TEST_CASE("event reader gives an error for a range end that does not fit in a float") {
+    const auto errors = [](std::string_view range) {
+        const ReadResult result = read(
+            "[events.a]\nsounds = ['a.wav']\nparams.p = { range = " + std::string(range) + " }\n");
+        return result.status + "\n" + result.diagnostics;
+    };
+    CHECK(errors("[-1.7e308, 1.7e308]") ==
+          "invalid\nerror 3:22 the values of 'range' must fit in a float (at most 3.4e38)\n");
+    CHECK(errors("[0, 1e39]") ==
+          "invalid\nerror 3:22 the values of 'range' must fit in a float (at most 3.4e38)\n");
+    CHECK(errors("[-3.4e38, 3.4e38]") == "ok\n");
+}

@@ -784,8 +784,8 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   on the master bus with no warning.
  * - `params`: the game parameters of the event, at most 8, each a table
  *   [events.NAME.params.PARAM]. A number parameter has `range` = [min, max]
- *   (min less than max), `default` (a number in the range; the default is
- *   min) and `smoothing` (the seconds that a change across the full range
+ *   (min less than max, both at most 3.4e38 in size, the float limit), `default` (a number in the
+ * range; the default is min) and `smoothing` (the seconds that a change across the full range
  *   takes, 0 or more; the default 0 applies a change at the next update).
  *   A named parameter has `values` = a list of 1 to 32 different names and
  *   `default` (one of them; the default is the first). The game finds a
@@ -804,7 +804,8 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   "low_pass_hz" or "high_pass_hz" curve has a 2-pole Butterworth filter
  *   (12 dB per octave), with the lowest low-pass cutoff and the highest
  *   high-pass cutoff of the curves, at most 0.45 times the sample rate of
- *   the context. A change of a voice value moves over 5 ms in the mixer.
+ *   the context. A change of a voice value moves over 5 ms in the mixer,
+ *   and a cutoff moves at most one octave in each 5 ms.
  * - `sound_sets`: a table with `param` (a named parameter of the event) and
  *   a list of paths for each value of the parameter that has its own
  *   variants, in the form of `sounds`. A play uses the sound set of the

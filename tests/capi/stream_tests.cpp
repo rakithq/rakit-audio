@@ -994,3 +994,38 @@ TEST_CASE("an adpcm stream with a block larger than one stream block plays nothi
     REQUIRE(fits.start());
     CHECK(peak(play_and_render(fits, "stream", 4096)) > 0.5F);
 }
+
+// A volume change that comes while a stream has no data moves its ramp in
+// the silence, as the fades do: the sound comes back at the new volume.
+TEST_CASE("a parameter change during a stream underrun ramps in the silence") {
+    // A float WAV of 2 seconds at 0.5, a stereo frame of 8 bytes.
+    const std::string wav = rakit::test::make_wav(
+        rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::float32, .channel_count = 2},
+        std::vector<double>(std::size_t{2} * 2 * 48000, 0.5));
+    StreamHost streamed("a.wav", wav,
+                        "loop = true\nparams.p = { range = [0, 1] }\n"
+                        "curves = [{ param = 'p', target = 'volume_db', "
+                        "points = [[0, -6], [1, 0]] }]");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    streamed.update();
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    const auto quiet = static_cast<float>(0.5 * std::pow(10.0, -6.0 / 20.0));
+    CHECK(std::fabs(render(streamed.context, 64)[0] - quiet) < 1e-6F);
+    // No more reads: the ring runs out, and the stream waits.
+    render(streamed.context, 4096);
+    REQUIRE(underruns(streamed.context) == 1);
+    rkau_param_id param = 0;
+    REQUIRE(rkau_param_find(streamed.context, "p", 1, &param) == RKAU_OK);
+    REQUIRE(rkau_instance_set_param(streamed.context, instance, param, 1.0F) == RKAU_OK);
+    streamed.update();
+    // 512 silent frames: more than the 240 frames of the ramp.
+    CHECK(peak(render(streamed.context, 512)) == 0.0F);
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    CHECK(std::fabs(render(streamed.context, 64)[0] - 0.5F) < 1e-6F);
+}
