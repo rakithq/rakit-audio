@@ -380,7 +380,13 @@ enum {
      * @brief An event instance ended: its sound finished, or it stopped, or
      * it never started. Each instance gives this notification once.
      */
-    RKAU_NOTIFICATION_ENDED = 0
+    RKAU_NOTIFICATION_ENDED = 0,
+    /**
+     * @brief The play position of an instance reached a marker of its sound
+     * file (a cue point of a WAV file), or the start of a region. The marker
+     * fields tell which one.
+     */
+    RKAU_NOTIFICATION_MARKER = 1
 };
 
 /**
@@ -400,6 +406,22 @@ typedef struct rkau_notification {
     rkau_instance instance;
     /** @brief The event of the instance. */
     rkau_event_id event;
+    /** @brief For a marker: the cue point id from the file. Else 0. */
+    uint32_t marker_id;
+    /**
+     * @brief For a marker: its first frame in the sound file, at the sample
+     * rate of the file. Else 0.
+     */
+    uint32_t marker_position;
+    /** @brief For a marker: the frames of its region, or 0 for a point. Else 0. */
+    uint32_t marker_length;
+    /**
+     * @brief For a marker: its name in UTF-8, with a null character after
+     * it. Empty when the file gives no name. Else empty. Not null.
+     */
+    const char* marker_name;
+    /** @brief The bytes of marker_name, without the null character. */
+    size_t marker_name_length;
 } rkau_notification;
 
 /**
@@ -466,6 +488,8 @@ typedef struct rkau_context rkau_context;
 #define RKAU_MAX_STREAM_BLOCKS_AHEAD 64u
 /** @brief The number of decoders when rkau_context_desc.max_decoders is 0. */
 #define RKAU_DEFAULT_MAX_DECODERS 32u
+/** @brief The queue room when rkau_context_desc.max_markers is 0. */
+#define RKAU_DEFAULT_MAX_MARKERS 256u
 /** @brief The memory when rkau_context_desc.decoder_memory_size is 0. */
 #define RKAU_DEFAULT_DECODER_MEMORY_SIZE 262144u
 /** @brief The smallest rkau_context_desc.decoder_memory_size. */
@@ -589,6 +613,16 @@ typedef struct rkau_context_desc {
      * the load cannot read.
      */
     uint32_t decoder_memory_size;
+    /**
+     * @brief The room of the queue of marker notifications from the audio
+     * thread to the game thread, from 1 to RKAU_MAX_POOL_SIZE. 0 gives
+     * RKAU_DEFAULT_MAX_MARKERS. The library rounds it up to a power of two.
+     * The queue must hold the markers that the voices reach between two
+     * calls of rkau_context_update: when it is full, the audio thread drops
+     * the new marker. With no notification callback, the context makes no
+     * queue and gives no marker notifications.
+     */
+    uint32_t max_markers;
 } rkau_context_desc;
 
 /**

@@ -7,11 +7,13 @@
 #include "codec/ima_adpcm.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
+#include "core/markers.hpp"
 #include "core/stream_ring.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace rakit::audio {
@@ -55,6 +57,8 @@ struct SoundData {
     std::string_view path;
     // For ima.
     ImaSound ima;
+    // The marker points of the sound.
+    std::span<const MarkerPoint> markers;
 };
 
 // What the game thread gives to the audio thread to start a voice.
@@ -81,6 +85,22 @@ struct SourceStart {
         return source.stream->sample_rate;
     case SourceKind::ima:
         return source.ima->format.sample_rate;
+    }
+    return 0;
+}
+
+// The frames of one pass of the sound of `source`, for the marker points
+// at its end: 0 for a Vorbis source, which has no markers.
+[[nodiscard]] inline std::uint64_t frame_count_of(const SourceStart& source) noexcept {
+    switch (source.kind) {
+    case SourceKind::decoded:
+        return source.decoded->frame_count();
+    case SourceKind::ima:
+        return source.ima->frame_count;
+    case SourceKind::stream:
+        return source.stream->format == StreamFormat::wav ? source.stream->frame_count : 0;
+    case SourceKind::vorbis:
+        return 0;
     }
     return 0;
 }

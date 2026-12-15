@@ -107,7 +107,7 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
     if (!is_supported_sample_rate(settings->sample_rate) ||
         !is_supported_channel_count(settings->channel_count) ||
         settings->max_voices > RKAU_MAX_POOL_SIZE || settings->max_instances > RKAU_MAX_POOL_SIZE ||
-        settings->max_commands > RKAU_MAX_POOL_SIZE) {
+        settings->max_commands > RKAU_MAX_POOL_SIZE || settings->max_markers > RKAU_MAX_POOL_SIZE) {
         return std::unexpected(Error::invalid_argument);
     }
     return Context::create(
@@ -131,6 +131,7 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .max_decoders = pool_size(settings->max_decoders, RKAU_DEFAULT_MAX_DECODERS),
             .decoder_memory_size =
                 pool_size(settings->decoder_memory_size, RKAU_DEFAULT_DECODER_MEMORY_SIZE),
+            .max_markers = pool_size(settings->max_markers, RKAU_DEFAULT_MAX_MARKERS),
         });
 }
 

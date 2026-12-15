@@ -95,6 +95,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/event_tests.cpp
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp
+        capi/marker_tests.cpp
         capi/mix_source_tests.cpp
         capi/mix_tests.cpp
         capi/render_tests.cpp

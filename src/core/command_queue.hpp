@@ -1,9 +1,11 @@
 #pragma once
 
+#include "core/markers.hpp"
 #include "core/spsc_queue.hpp"
 #include "core/voice_source.hpp"
 
 #include <cstdint>
+#include <span>
 
 namespace rakit::audio {
 
@@ -21,6 +23,11 @@ struct VoiceStart {
     bool loop = false;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
+    // The marker points that the voice gives notifications for, and the
+    // instance and the event of these notifications.
+    std::span<const MarkerPoint> markers;
+    std::uint64_t instance = 0;
+    std::uint32_t event = 0;
 };
 
 enum class CommandType : std::uint8_t {

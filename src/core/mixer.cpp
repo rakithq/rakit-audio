@@ -3,6 +3,7 @@
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/markers.hpp"
 #include "core/resampler.hpp"
 #include "core/voice_source.hpp"
 
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace rakit::audio {
 
@@ -74,7 +76,15 @@ void Mixer::apply(const Command& command) noexcept {
             .start_number = command.start_number,
             .bus = start.bus,
             .active = true,
+            .next_marker_frame =
+                start.markers.empty() ? Voice::no_marker : start.markers.front().frame,
             .late = false,
+            .markers = start.markers,
+            .next_marker = 0,
+            .sound_frames = frame_count_of(source),
+            .frame = 0,
+            .instance = start.instance,
+            .event = start.event,
             .source = VoiceSource(),
         };
         voice.source.start(source, start.loop);
@@ -125,7 +135,7 @@ void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
 }
 
 template <std::uint32_t Channels, bool PauseRamp>
-void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
+void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept {
     Voice& voice = slot.voice;
     const codec::DecodedSound& sound = *voice.sound;
     const SoundFrames frames{
@@ -137,6 +147,10 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
         // A sound with no frames.
         finish(slot);
         return;
+    }
+    // The markers at the play position: at the start, the ones at frame 0.
+    if ((voice.position >> position_fraction_bits) >= voice.next_marker_frame) {
+        reach_markers(voice, voice.position >> position_fraction_bits);
     }
     // Locals, so that the writes to the buffer cannot change them.
     float* const buffer = target.buffer;
@@ -167,9 +181,15 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept {
         if (voice.loop && index >= frames.frame_count) {
             // Back by whole lengths of the sound, also when one step is
             // longer than the sound.
+            if (!voice.markers.empty()) {
+                end_marker_pass(voice);
+            }
             index %= frames.frame_count;
             voice.position = (std::uint64_t{index} << position_fraction_bits) |
                              (voice.position & position_fraction_mask);
+        }
+        if (index >= voice.next_marker_frame) {
+            reach_markers(voice, index);
         }
         // The voice finishes right after its last frame, so that the next
         // update sees the end.
@@ -195,6 +215,10 @@ template <bool PauseRamp> void Mixer::mix_source(VoiceSlot& slot, VoiceTarget ta
         return;
     }
     voice.late = false;
+    // The markers at the play position: at the start, the ones at frame 0.
+    if (voice.frame >= voice.next_marker_frame) {
+        reach_markers(voice, voice.frame);
+    }
     constexpr float fraction_scale = 1.0F / 4294967296.0F;
     // Locals, so that the writes to the buffer cannot change them.
     float* const buffer = target.buffer;
@@ -238,8 +262,12 @@ template <bool PauseRamp> void Mixer::mix_source(VoiceSlot& slot, VoiceTarget ta
             // update sees the end.
             const SourceState moved = source.advance(whole_frames);
             if (moved == SourceState::ended) {
+                reach_markers(voice, voice.sound_frames);
                 finish(slot);
                 return;
+            }
+            if (!voice.markers.empty()) {
+                move_marker_frame(voice, whole_frames);
             }
             if (moved == SourceState::late) {
                 underrun(slot, frame_count - frame - 1);
@@ -266,6 +294,40 @@ void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
     if (voice.stopping && voice.ramp_left == 0) {
         finish(slot);
     }
+}
+
+void Mixer::reach_markers(Voice& voice, std::uint64_t frame) noexcept {
+    const std::span<const MarkerPoint> points = voice.markers;
+    while (voice.next_marker < points.size() && points[voice.next_marker].frame <= frame) {
+        const MarkerPoint& point = points[voice.next_marker];
+        if (!markers_->push(MarkerReached{
+                .instance = voice.instance,
+                .marker = point.marker,
+                .event = voice.event,
+            })) {
+            dropped_markers_.fetch_add(1, std::memory_order_relaxed);
+        }
+        ++voice.next_marker;
+    }
+    voice.next_marker_frame =
+        voice.next_marker < points.size() ? points[voice.next_marker].frame : Voice::no_marker;
+}
+
+void Mixer::move_marker_frame(Voice& voice, std::uint32_t frames) noexcept {
+    voice.frame += frames;
+    if (voice.loop && voice.frame >= voice.sound_frames) {
+        end_marker_pass(voice);
+        voice.frame %= voice.sound_frames;
+    }
+    if (voice.frame >= voice.next_marker_frame) {
+        reach_markers(voice, voice.frame);
+    }
+}
+
+void Mixer::end_marker_pass(Voice& voice) noexcept {
+    reach_markers(voice, voice.sound_frames);
+    voice.next_marker = 0;
+    voice.next_marker_frame = voice.markers.front().frame;
 }
 
 void Mixer::finish(VoiceSlot& slot) noexcept {

@@ -3,6 +3,7 @@
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/markers.hpp"
 #include "core/voice_source.hpp"
 
 #include <atomic>
@@ -38,11 +39,27 @@ struct Voice {
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     bool active = false;
+    // The frame of the next marker point, or no_marker. The mix compares
+    // the play position with it at each frame.
+    std::uint64_t next_marker_frame = no_marker;
     // A stream block was late in the last block of the mix.
     bool late = false;
+    // The marker points of the sound and the index of the next one.
+    std::span<const MarkerPoint> markers;
+    std::uint32_t next_marker = 0;
+    // The frames of one pass of the sound: the end, where a loop goes back.
+    std::uint64_t sound_frames = 0;
+    // The frame at the play position of a voice that decodes while it plays,
+    // in its pass.
+    std::uint64_t frame = 0;
+    // The instance and the event of the marker notifications.
+    std::uint64_t instance = 0;
+    std::uint32_t event = 0;
     // Last, so that the fields that the mix uses for each frame are near the
     // start of the slot.
     VoiceSource source;
+
+    static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
 };
 
 // One voice and its "finished" value, which the audio thread sets to the
@@ -65,9 +82,10 @@ static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps, 1 or more.
-    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, std::uint32_t channel_count,
-          std::uint32_t ramp_frames) noexcept
-        : voices_(voices), commands_(&commands), channel_count_(channel_count),
+    // `markers` is null when the voices give no marker notifications.
+    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
+          std::uint32_t channel_count, std::uint32_t ramp_frames) noexcept
+        : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -89,11 +107,26 @@ class Mixer {
         return underruns_.load(std::memory_order_relaxed);
     }
 
+    // The markers that the full marker queue dropped, since the context was
+    // made. Any thread can read it. There is no debug interface yet, so only
+    // tests read it.
+    [[nodiscard]] std::uint32_t dropped_markers() const noexcept {
+        return dropped_markers_.load(std::memory_order_relaxed);
+    }
+
   private:
     void apply(const Command& command) noexcept;
+    // Sends each marker point of `voice` up to `frame` to the marker queue.
+    void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
+    // Sends the marker points of `voice` up to the end of its pass, and goes
+    // back to its first point for the next pass of a loop.
+    void end_marker_pass(Voice& voice) noexcept;
+    // Moves the frame of a voice that decodes while it plays `frames`
+    // frames on, and sends the marker points that it reaches.
+    void move_marker_frame(Voice& voice, std::uint32_t frames) noexcept;
     void mix(VoiceSlot& slot, const VoiceTarget& target) noexcept;
     template <std::uint32_t Channels, bool PauseRamp>
-    void mix_channels(VoiceSlot& slot, VoiceTarget target) const noexcept;
+    void mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept;
     // Mixes a voice that decodes while it plays, from its voice source.
     template <bool PauseRamp> void mix_source(VoiceSlot& slot, VoiceTarget target) noexcept;
     // Counts an underrun once for each time that a stream voice has no data,
@@ -103,8 +136,10 @@ class Mixer {
 
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
+    MarkerQueue* markers_;
     std::uint32_t channel_count_;
     std::atomic<std::uint32_t> underruns_{0};
+    std::atomic<std::uint32_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.
     BusState default_master_;
     BusGraph default_graph_;

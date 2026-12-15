@@ -3,6 +3,7 @@
 #include "core/command_queue.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/markers.hpp"
 #include "core/mixer.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
@@ -29,6 +30,8 @@ struct PlayRules {
 struct VoicePlan {
     // Null for an event with no sound.
     const SoundData* sound = nullptr;
+    // The marker points that the voice gives notifications for.
+    std::span<const MarkerPoint> markers;
     double pitch_semitones = 0.0;
     float gain = 1.0F;
     std::uint32_t fade_in_frames = 0;

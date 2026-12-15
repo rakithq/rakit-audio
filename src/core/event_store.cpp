@@ -2,11 +2,13 @@
 
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/host_file.hpp"
+#include "core/markers.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -69,6 +71,7 @@ void link_data(Sound& sound) noexcept {
         data.kind = SourceKind::decoded;
         data.decoded = &sound.decoded;
     }
+    data.markers = sound.marker_points.points();
     sound.data = data;
 }
 
@@ -379,6 +382,14 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         return read;
     }
     if (mode == data::LoadMode::compressed && read_ima(file.bytes(), sound)) {
+        const std::expected<void, Error> markers =
+            read_markers(file.bytes(), sound.ima.frame_count, sound);
+        if (!markers) {
+            // The host file goes back with `file`, not with the sound.
+            sound.file = {};
+            clear_sound(sound);
+            return markers;
+        }
         // The compressed mode keeps the bytes of the host.
         file.keep();
         return {};
@@ -387,12 +398,36 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         codec::decode_wav(file.bytes(), allocator_, RKAU_MEMORY_TAG_SOUND);
     if (decoded) {
         sound.decoded = std::move(*decoded);
-    } else if (decoded.error().error == Error::invalid_file) {
+        const std::expected<void, Error> markers =
+            read_markers(file.bytes(), sound.decoded.frame_count(), sound);
+        if (!markers) {
+            clear_sound(sound);
+        }
+        return markers;
+    }
+    if (decoded.error().error == Error::invalid_file) {
         sound.problem = SoundProblem::undecodable;
         sound.reason = decoded.error().message;
     } else {
         return std::unexpected(decoded.error().error);
     }
+    return {};
+}
+
+std::expected<void, Error> EventStore::read_markers(std::string_view bytes,
+                                                    std::uint64_t frame_count,
+                                                    Sound& sound) const noexcept {
+    std::expected<codec::WavMarkers, Error> markers =
+        codec::read_wav_markers(bytes, frame_count, allocator_, RKAU_MEMORY_TAG_SOUND);
+    if (!markers) {
+        return std::unexpected(markers.error());
+    }
+    sound.markers = std::move(*markers);
+    std::expected<MarkerPoints, Error> points = MarkerPoints::make(sound.markers, allocator_);
+    if (!points) {
+        return std::unexpected(points.error());
+    }
+    sound.marker_points = std::move(*points);
     return {};
 }
 

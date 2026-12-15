@@ -7,6 +7,7 @@
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
 #include "core/random.hpp"
@@ -43,6 +44,7 @@ struct ContextSettings {
     std::uint32_t stream_ring_blocks = 0;
     std::uint32_t max_decoders = 0;
     std::uint32_t decoder_memory_size = 0;
+    std::uint32_t max_markers = 0;
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -58,6 +60,8 @@ struct ContextPools {
     std::span<StreamReader> readers;
     std::span<StreamBlock> blocks;
     std::span<std::byte> rings;
+    // Empty when the context has no notification callback.
+    std::span<MarkerReached> markers;
 };
 
 // All state of one context. The C API handle rkau_context points to it.
@@ -86,6 +90,10 @@ class Context {
     // The times that a stream had no data in time (Mixer::stream_underruns).
     [[nodiscard]] std::uint32_t stream_underruns() const noexcept {
         return mixer_.stream_underruns();
+    }
+    // The markers that the full marker queue dropped (Mixer::dropped_markers).
+    [[nodiscard]] std::uint32_t dropped_markers() const noexcept {
+        return mixer_.dropped_markers();
     }
     // True during update(), so also in its notification callback.
     [[nodiscard]] bool is_updating() const noexcept { return updating_; }
@@ -131,6 +139,8 @@ class Context {
 
   private:
     static void report(void* user_data, const Diagnostic& diagnostic) noexcept;
+    // Gives a marker notification for each marker in the marker queue.
+    void notify_markers() noexcept;
     // Sets the bus of each event from `first_event` on from its bus name.
     // With a mix, an event whose bus is not in it plays on the master bus,
     // with a warning.
@@ -143,6 +153,7 @@ class Context {
     ContextSettings settings_;
     ContextPools pools_;
     CommandQueue commands_;
+    MarkerQueue markers_;
     Mix mix_;
     Mixer mixer_;
     StreamCalls streams_;

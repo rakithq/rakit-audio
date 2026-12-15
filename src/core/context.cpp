@@ -1,6 +1,7 @@
 #include "core/context.hpp"
 
 #include "codec/vorbis.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/decibels.hpp"
@@ -10,6 +11,7 @@
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
 #include "core/play_values.hpp"
@@ -74,6 +76,16 @@ class PoolMaker {
             return std::unexpected(commands.error());
         }
         pools_.commands = std::span(*commands, command_count);
+        if (settings.notifications.notify != nullptr) {
+            // The queue needs a power of two (MarkerQueue).
+            const std::uint32_t marker_count = std::bit_ceil(settings.max_markers);
+            const std::expected<MarkerReached*, Error> markers =
+                allocator_.allocate_array<MarkerReached>(marker_count, RKAU_MEMORY_TAG_POOL);
+            if (!markers) {
+                return std::unexpected(markers.error());
+            }
+            pools_.markers = std::span(*markers, marker_count);
+        }
         return make_sources(settings);
     }
 
@@ -169,6 +181,10 @@ class PoolMaker {
             allocator.deallocate_array(pools.commands.data(), pools.commands.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
+        if (pools.markers.data() != nullptr) {
+            allocator.deallocate_array(pools.markers.data(), pools.markers.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
         release_sources(allocator, pools);
     }
 
@@ -243,8 +259,9 @@ void Context::destroy(Context* context) noexcept {
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
     : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      mix_(allocator, settings.sample_rate, settings.channel_count),
-      mixer_(pools.voices, commands_, settings.channel_count, mix_.ramp_frames()),
+      markers_(pools.markers), mix_(allocator, settings.sample_rate, settings.channel_count),
+      mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
+             settings.channel_count, mix_.ramp_frames()),
       streams_(settings.streams), sources_(
                                       SourceMemory{
                                           .decoders = std::as_writable_bytes(pools.decoders),
@@ -394,6 +411,8 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         source = *reserved;
         start.voice = VoicePlan{
             .sound = &sound,
+            // With no marker queue, the voice reaches no markers.
+            .markers = pools_.markers.empty() ? std::span<const MarkerPoint>() : sound.markers,
             .pitch_semitones = values.pitch_semitones,
             .gain = gain_of_db(values.volume_db),
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
@@ -415,6 +434,10 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
     instances_.update(game_time_, buses_sent);
+    // The update read the "finished" values of the voices, which the audio
+    // thread writes after the markers of the voice: each marker of an
+    // instance comes before its "ended" notification.
+    notify_markers();
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
         if (callback.notify == nullptr) {
@@ -425,11 +448,36 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
             .type = RKAU_NOTIFICATION_ENDED,
             .instance = instance,
             .event = event,
+            .marker_id = 0,
+            .marker_position = 0,
+            .marker_length = 0,
+            .marker_name = "",
+            .marker_name_length = 0,
         };
         callback.notify(callback.user_data, &notification);
     });
     updating_ = false;
     return {};
+}
+
+void Context::notify_markers() noexcept {
+    const rkau_notification_callback& callback = settings_.notifications;
+    MarkerReached reached;
+    while (callback.notify != nullptr && markers_.pop(reached)) {
+        const codec::WavMarker& marker = *reached.marker;
+        const rkau_notification notification{
+            .struct_size = sizeof(rkau_notification),
+            .type = RKAU_NOTIFICATION_MARKER,
+            .instance = reached.instance,
+            .event = reached.event,
+            .marker_id = marker.id,
+            .marker_position = marker.position,
+            .marker_length = marker.length,
+            .marker_name = marker.name.data(),
+            .marker_name_length = marker.name.size(),
+        };
+        callback.notify(callback.user_data, &notification);
+    }
 }
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
