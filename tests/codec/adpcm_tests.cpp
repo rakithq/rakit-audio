@@ -120,6 +120,45 @@ TEST_CASE("adpcm decode with no fact chunk gives the frames of a part of a block
                                    wanted.samples.begin() +
                                        static_cast<std::ptrdiff_t>(sound->frame_count()));
     CHECK(max_difference(samples_of(*sound), first) == 0.0F);
+
+    // A part of a block that ends inside its header has no frames.
+    const std::string header_only = cut_fixture("adpcm_tone_mono", (5 * 256) + 2, false);
+    const std::expected<DecodedSound, WavFailure> cut =
+        decode_wav(header_only, HostAllocator(callbacks), sound_tag);
+    REQUIRE(cut.has_value());
+    CHECK(cut->frame_count() == std::size_t{5} * 505);
+}
+
+TEST_CASE("adpcm decode of a hand-made block follows the IMA ADPCM steps and limits") {
+    // One mono block of 8 bytes: a header (first sample 32000, step index
+    // 88) and 8 nibbles, low nibble first: 7, 15, 15, 0, 0, 0, 0, 0. The
+    // values come by hand from the step table of the IMA ADPCM standard.
+    std::string format;
+    for (const std::uint32_t value : {0x11U, 1U}) {
+        format += static_cast<char>(value);
+        format += '\0';
+    }
+    format += std::string("\x40\x1F\x00\x00\x00\x10\x00\x00\x08\x00\x04\x00\x02\x00\x09\x00", 16);
+    const std::string data("\x00\x7D\x58\x00\xF7\x0F\x00\x00", 8);
+    std::string bytes = "RIFF";
+    bytes += std::string(4, '\0');
+    bytes += "WAVEfmt ";
+    bytes += std::string("\x14\x00\x00\x00", 4) + format;
+    bytes += "data";
+    bytes += std::string("\x08\x00\x00\x00", 4) + data;
+    set_u32(bytes, 4, static_cast<std::uint32_t>(bytes.size() - 8));
+
+    CountingAllocator allocator;
+    const rkau_allocator callbacks = allocator.interface();
+    const std::expected<DecodedSound, WavFailure> sound =
+        decode_wav(bytes, HostAllocator(callbacks), sound_tag);
+    REQUIRE(sound.has_value());
+    CHECK(sound->sample_rate() == 8000);
+    std::vector<float> wanted;
+    for (const int value : {32000, 32767, -28669, -32768, -28673, -24949, -21564, -18487, -15689}) {
+        wanted.push_back(static_cast<float>(value) / 32768.0F);
+    }
+    CHECK(samples_of(*sound) == wanted);
 }
 
 namespace {
