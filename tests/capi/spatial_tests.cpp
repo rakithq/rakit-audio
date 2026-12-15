@@ -64,7 +64,7 @@ constexpr std::string_view loop_events = "[events.bee]\nsounds = ['level.wav']\n
 
 } // namespace
 
-TEST_CASE("spatial event on the right plays only on the right, at the inverse distance volume") {
+TEST_CASE("3D event on the right plays only on the right, at the inverse distance volume") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -125,7 +125,7 @@ rkau_context_desc desc_with_channels(TestHost& host, std::uint32_t channels) {
 
 } // namespace
 
-TEST_CASE("spatial place does not change a 2D event") {
+TEST_CASE("3D place set does not change a 2D event") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -137,7 +137,7 @@ TEST_CASE("spatial place does not change a 2D event") {
     CHECK(near(samples[1], 0.5));
 }
 
-TEST_CASE("spatial event with no place plays at 0,0,0 with equal power") {
+TEST_CASE("3D event with no place plays at 0,0,0 with equal power") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -148,7 +148,7 @@ TEST_CASE("spatial event with no place plays at 0,0,0 with equal power") {
     CHECK(near(samples[1], 0.5 * std::sqrt(0.5)));
 }
 
-TEST_CASE("spatial listener applies at the next update and turns the pan") {
+TEST_CASE("3D listener applies at the next update and turns the pan") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -169,7 +169,7 @@ TEST_CASE("spatial listener applies at the next update and turns the pan") {
     CHECK(near(samples[1], 0.5 / 4.0 * std::sqrt(0.5)));
 }
 
-TEST_CASE("spatial listener place sets the distance and the direction") {
+TEST_CASE("3D listener place sets the distance and the direction") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -184,7 +184,7 @@ TEST_CASE("spatial listener place sets the distance and the direction") {
     CHECK(near(samples[1], 0.5));
 }
 
-TEST_CASE("spatial place after the start applies at the next update with a 5 ms ramp") {
+TEST_CASE("3D place after the start applies at the next update with a 5 ms ramp") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -223,7 +223,7 @@ std::vector<float> bee_behind_left(TestHost& host, std::uint32_t channels) {
 
 } // namespace
 
-TEST_CASE("spatial pan in 5.1 uses the nearest speaker and not center or LFE") {
+TEST_CASE("3D pan in 5.1 uses the nearest speaker and not center or LFE") {
     TestHost host;
     const std::vector<float> samples = bee_behind_left(host, 6);
     REQUIRE(samples.size() == std::size_t{64} * 6);
@@ -234,7 +234,7 @@ TEST_CASE("spatial pan in 5.1 uses the nearest speaker and not center or LFE") {
     }
 }
 
-TEST_CASE("spatial pan in 7.1 uses the two nearest speakers and not center or LFE") {
+TEST_CASE("3D pan in 7.1 uses the two nearest speakers and not center or LFE") {
     TestHost host;
     const std::vector<float> samples = bee_behind_left(host, 8);
     REQUIRE(samples.size() == std::size_t{64} * 8);
@@ -247,7 +247,7 @@ TEST_CASE("spatial pan in 7.1 uses the two nearest speakers and not center or LF
     }
 }
 
-TEST_CASE("spatial attenuation of the event file sets the distance volume") {
+TEST_CASE("3D attenuation of the event file sets the distance volume") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(
@@ -269,7 +269,7 @@ TEST_CASE("spatial attenuation of the event file sets the distance volume") {
     CHECK(near(samples[0], 0.5 * std::pow(10.0, -6.0 / 20.0) * std::sqrt(0.5)));
 }
 
-TEST_CASE("spatial cone lowers the volume behind the source") {
+TEST_CASE("3D cone lowers the volume behind the source") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
@@ -316,7 +316,7 @@ double play_speed(rkau_context* context, double scale) {
 
 } // namespace
 
-TEST_CASE("spatial Doppler changes the play speed of a moving source") {
+TEST_CASE("3D Doppler changes the play speed of a moving source") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_ramp_events(context.get(), host,
@@ -339,7 +339,7 @@ TEST_CASE("spatial Doppler changes the play speed of a moving source") {
     CHECK(std::fabs(play_speed(context.get(), std::sqrt(0.5)) - (1.0 / 0.95)) < 1e-3);
 }
 
-TEST_CASE("spatial Doppler uses the speed of sound of the context and the listener velocity") {
+TEST_CASE("3D Doppler uses the speed of sound of the context and the listener velocity") {
     TestHost host;
     rkau_context_desc desc = host.context_desc();
     desc.speed_of_sound = 100.0F;
@@ -356,7 +356,7 @@ TEST_CASE("spatial Doppler uses the speed of sound of the context and the listen
     CHECK(std::fabs(play_speed(context.get(), std::sqrt(0.5)) - 1.25) < 1e-3);
 }
 
-TEST_CASE("spatial Doppler pitch and the event pitch stay at most 24 semitones together") {
+TEST_CASE("3D Doppler pitch and the event pitch stay at most 24 semitones together") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_ramp_events(context.get(), host,
@@ -373,7 +373,7 @@ TEST_CASE("spatial Doppler pitch and the event pitch stay at most 24 semitones t
                     4.0) < 1e-3);
 }
 
-TEST_CASE("spatial stereo sound plays its mono mix") {
+TEST_CASE("3D event of a stereo sound plays its mono mix") {
     TestHost host;
     const TestContext context(host);
     std::vector<double> frames;
@@ -394,7 +394,7 @@ TEST_CASE("spatial stereo sound plays its mono mix") {
     CHECK(near(samples[1], 0.0));
 }
 
-TEST_CASE("spatial filter curve filters the sound before the pan") {
+TEST_CASE("3D filter curve filters the sound before the pan") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
@@ -412,7 +412,7 @@ TEST_CASE("spatial filter curve filters the sound before the pan") {
     CHECK(std::fabs(static_cast<double>(samples[1]) - (0.5 / 3.0)) < 1e-4);
 }
 
-TEST_CASE("spatial filter curve takes out what it filters before the pan") {
+TEST_CASE("3D filter curve takes out what it filters before the pan") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
@@ -428,7 +428,7 @@ TEST_CASE("spatial filter curve takes out what it filters before the pan") {
     CHECK(std::fabs(samples[1]) < 1e-4F);
 }
 
-TEST_CASE("spatial distance and cone volume count for stop_quietest") {
+TEST_CASE("3D distance volume counts for stop_quietest") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
@@ -449,7 +449,7 @@ TEST_CASE("spatial distance and cone volume count for stop_quietest") {
     CHECK(state_of(context.get(), newer) == RKAU_INSTANCE_STATE_STOPPING);
 }
 
-TEST_CASE("spatial place before the start counts for stop_quietest at once") {
+TEST_CASE("3D place before the start counts for stop_quietest at once") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
@@ -465,7 +465,7 @@ TEST_CASE("spatial place before the start counts for stop_quietest at once") {
     CHECK(state_of(context.get(), newer) == RKAU_INSTANCE_STATE_STOPPING);
 }
 
-TEST_CASE("spatial attenuation points of an event after curve points are its own") {
+TEST_CASE("3D attenuation points of an event after curve points are its own") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host,
@@ -481,7 +481,7 @@ TEST_CASE("spatial attenuation points of an event after curve points are its own
     CHECK(near(samples[0], 0.5 * std::pow(10.0, -6.0 / 20.0) * std::sqrt(0.5)));
 }
 
-TEST_CASE("spatial listener set gives errors for bad arguments and changes nothing") {
+TEST_CASE("3D listener set gives errors for bad arguments and changes nothing") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -514,7 +514,7 @@ TEST_CASE("spatial listener set gives errors for bad arguments and changes nothi
     CHECK(near(samples[1], 0.25));
 }
 
-TEST_CASE("spatial place set gives errors for bad arguments and changes nothing") {
+TEST_CASE("3D place set gives errors for bad arguments and changes nothing") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -543,7 +543,7 @@ TEST_CASE("spatial place set gives errors for bad arguments and changes nothing"
     CHECK(near(samples[1], 0.25));
 }
 
-TEST_CASE("spatial place of an instance that ended gives stale handle") {
+TEST_CASE("3D place of an instance that ended gives stale handle") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -552,9 +552,12 @@ TEST_CASE("spatial place of an instance that ended gives stale handle") {
     REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
     REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
     CHECK(set_place(context.get(), bee, 1.0F, 0.0F, 0.0F) == RKAU_ERROR_STALE_HANDLE);
+    // As for rkau_instance_set_param, the handle comes first: a bad value on
+    // an instance that ended gives stale handle too.
+    CHECK(set_place(context.get(), bee, std::nanf(""), 0.0F, 0.0F) == RKAU_ERROR_STALE_HANDLE);
 }
 
-TEST_CASE("spatial speed of sound of the description must be 0 or more than 0 and finite") {
+TEST_CASE("3D speed of sound of the description must be 0 or more than 0 and finite") {
     TestHost host;
     for (const float speed : {-1.0F, std::nanf(""), HUGE_VALF}) {
         rkau_context_desc desc = host.context_desc();
@@ -565,7 +568,7 @@ TEST_CASE("spatial speed of sound of the description must be 0 or more than 0 an
     }
 }
 
-TEST_CASE("spatial moves, listener sets and updates allocate no memory") {
+TEST_CASE("3D moves, listener sets and updates allocate no memory") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
@@ -614,11 +617,58 @@ rakit::test::WavAudio circle(TestHost& host, std::uint32_t channels) {
 
 } // namespace
 
-TEST_CASE("spatial tone that circles the listener matches the stereo and 5.1 goldens") {
+TEST_CASE("3D tone that circles the listener matches the stereo and 5.1 goldens") {
     TestHost stereo_host;
     CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "spatial_circle_stereo",
                              circle(stereo_host, 2)));
     TestHost surround_host;
     CHECK(
         matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "spatial_circle_5_1", circle(surround_host, 6)));
+}
+
+TEST_CASE("3D new instance in a used slot starts at 0,0,0, not at the old place") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
+    const rkau_instance first = play(context.get(), "bee");
+    set_place(context.get(), first, 4.0F, 0.0F, 0.0F);
+    rkau_context_update(context.get(), 0.01F);
+    render(context.get(), 64, 2);
+    rkau_instance_stop(context.get(), first, 0.0F);
+    for (int update = 0; update < 3; ++update) {
+        rkau_context_update(context.get(), 0.01F);
+        render(context.get(), 64, 2);
+    }
+    REQUIRE(state_of(context.get(), first) == RKAU_INSTANCE_STATE_ENDED);
+    // The new instance takes the slot of the first one. A listener change
+    // computes the place values of all 3D instances again.
+    REQUIRE(play(context.get(), "bee") != 0);
+    const rkau_listener listener = listener_at(zero, minus_z, plus_y);
+    REQUIRE(rkau_listener_set(context.get(), &listener) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    const std::vector<float> samples = render(context.get(), 64, 2);
+    CHECK(near(samples[0], 0.5 * std::sqrt(0.5)));
+    CHECK(near(samples[1], 0.5 * std::sqrt(0.5)));
+}
+
+TEST_CASE("3D cone volume counts for stop_quietest") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(load_events(context.get(), host,
+                        "[events.horn]\nsounds = ['level.wav']\nloop = true\n"
+                        "spatial = { cone_inner_degrees = 60, cone_outer_degrees = 120, "
+                        "cone_outer_volume_db = -20 }\n"
+                        "max_instances = 2\nat_limit = 'stop_quietest'\n") == RKAU_OK);
+    const rkau_instance older = play(context.get(), "horn");
+    const rkau_instance newer = play(context.get(), "horn");
+    // Both at distance 1; the newer one points away from the listener.
+    rkau_instance_position toward = place_at(0.0F, 0.0F, -1.0F);
+    toward.forward = rkau_vector3{.x = 0.0F, .y = 0.0F, .z = 1.0F};
+    rkau_instance_position away = toward;
+    away.forward = minus_z;
+    REQUIRE(rkau_instance_set_position(context.get(), older, &toward) == RKAU_OK);
+    REQUIRE(rkau_instance_set_position(context.get(), newer, &away) == RKAU_OK);
+    REQUIRE(play(context.get(), "horn") != 0);
+    CHECK(state_of(context.get(), older) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(state_of(context.get(), newer) == RKAU_INSTANCE_STATE_STOPPING);
 }

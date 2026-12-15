@@ -14,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -850,7 +849,7 @@ struct SpatialKeys {
 void check_spatial(const SpatialDefinition& spatial, const SpatialKeys& keys,
                    Reporter& reporter) noexcept {
     if (spatial.attenuation == AttenuationKind::points) {
-        for (const TomlValue* key : {keys.min, keys.max}) {
+        for (const TomlValue* key : std::array{keys.min, keys.max}) {
             if (key != nullptr) {
                 reporter.error(key->key_position,
                                MessageBuilder().append("'").append(key->key).append(

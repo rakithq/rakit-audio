@@ -313,6 +313,77 @@ TEST_CASE("a 3D stream that waits for a late block moves its channel shares in t
     CHECK(right == 0.0F);
 }
 
+namespace {
+
+// A 3D stream event of a constant level 0.5 on the right (1,0,0), with the
+// smallest ring and reads that complete only in complete_reads(). After 4
+// updates with complete reads, no read completes: the stream plays the
+// blocks in its ring, then waits.
+class WaitingStream {
+  public:
+    WaitingStream()
+        : streamed("level.wav",
+                   rakit::test::make_wav(
+                       rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::float32},
+                       std::vector<double>(48000, 0.5)),
+                   "loop = true\nspatial = {}") {
+        streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+        streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+        streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+        if (!streamed.start()) {
+            return;
+        }
+        instance = streamed.play("stream");
+        place(1.0F);
+        for (int step = 0; step < 4; ++step) {
+            streamed.update();
+            streamed.host.streams.complete_reads();
+            render(streamed.context, 1024);
+        }
+    }
+
+    void place(float x_value) const {
+        rkau_instance_position position{};
+        position.struct_size = sizeof(position);
+        position.position = rkau_vector3{.x = x_value, .y = 0.0F, .z = 0.0F};
+        rkau_instance_set_position(streamed.context, instance, &position);
+    }
+
+    StreamHost streamed;
+    rkau_instance instance = 0;
+};
+
+} // namespace
+
+TEST_CASE(
+    "a 3D stream that waits in the middle of a block ramps its shares in the frames it plays") {
+    // The frames that the ring still holds after the start.
+    std::size_t held = 0;
+    {
+        const WaitingStream first;
+        const std::vector<float> samples = render(first.streamed.context, 8192);
+        while (held < 8192 && samples[(held * 2) + 1] != 0.0F) {
+            ++held;
+        }
+    }
+    REQUIRE(held > 200);
+    REQUIRE(held < 8192);
+    const WaitingStream second;
+    render(second.streamed.context, static_cast<std::uint32_t>(held - 100));
+    // The sound goes to the left 100 frames before the stream waits.
+    second.place(-1.0F);
+    second.streamed.update();
+    const std::vector<float> samples = render(second.streamed.context, 512);
+    // Frame N has N + 1 steps of the ramp of 240 frames, then silence.
+    for (const std::size_t frame : {0U, 49U, 99U}) {
+        const double part = static_cast<double>(frame + 1) / 240.0;
+        CHECK(std::fabs(static_cast<double>(samples[frame * 2]) - (0.5 * part)) < 1e-5);
+        CHECK(std::fabs(static_cast<double>(samples[(frame * 2) + 1]) - (0.5 * (1.0 - part))) <
+              1e-5);
+    }
+    CHECK(samples[200] == 0.0F);
+}
+
 TEST_CASE("context destroy refuses while a stream read is pending, and closes the streams") {
     TestHost host;
     host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");

@@ -507,6 +507,9 @@ std::expected<void, Error> Context::set_instance_place(std::uint64_t instance,
     if (const std::expected<std::uint32_t, Error> event = instances_.event_of(instance); !event) {
         return std::unexpected(event.error());
     }
+    if (!is_finite(place.position) || !is_finite(place.velocity) || !is_finite(place.forward)) {
+        return std::unexpected(Error::invalid_argument);
+    }
     instances_.set_place(instance, place, spatial_source());
     return {};
 }

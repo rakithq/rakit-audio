@@ -3,11 +3,12 @@
 // (docs/adr/0013-3d-panning-attenuation-doppler-and-cones.md).
 #pragma once
 
+#include "core/error.hpp"
 #include "core/parameters.hpp"
 
 #include <array>
 #include <cstdint>
-#include <optional>
+#include <expected>
 #include <span>
 
 namespace rakit::audio {
@@ -20,6 +21,9 @@ struct Vector3 {
     double z = 0.0;
 };
 
+// True when all three values of `vector` are finite.
+[[nodiscard]] bool is_finite(const Vector3& vector) noexcept;
+
 // The two directions of the listener: forward and up, each of length 1 and
 // at 90 degrees to each other.
 struct Orientation {
@@ -29,10 +33,11 @@ struct Orientation {
 
 // Makes an orientation from a forward and an up direction of any length:
 // forward gets length 1, and up turns to 90 degrees from forward. Both zero
-// give the default orientation. Gives nothing when only one of them is zero,
-// when they are parallel, or when a value is not finite.
-[[nodiscard]] std::optional<Orientation> make_orientation(const Vector3& forward,
-                                                          const Vector3& upward) noexcept;
+// give the default orientation. Gives Error::invalid_argument when only one
+// of them is zero, when they are parallel or nearly parallel, or when a value
+// is not finite.
+[[nodiscard]] std::expected<Orientation, Error> make_orientation(const Vector3& forward,
+                                                                 const Vector3& upward) noexcept;
 
 // Where the listener is, where it looks, and how it moves.
 struct Listener {

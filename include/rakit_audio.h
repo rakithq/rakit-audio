@@ -1127,7 +1127,8 @@ typedef struct rkau_listener {
  * @param listener The new listener.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a value that is
  * not finite, for a zero `forward` or `up` when the other is not zero, for
- * parallel `forward` and `up`, and for a call from a stream callback) or
+ * parallel or nearly parallel `forward` and `up`, and for a call from a
+ * stream callback) or
  * RKAU_ERROR_INVALID_STRUCT_SIZE. On failure, nothing changes.
  */
 RKAU_API rkau_result rkau_listener_set(rkau_context* context, const rkau_listener* listener);

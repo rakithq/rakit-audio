@@ -1,6 +1,7 @@
 #include "core/panner.hpp"
 
 #include "core/curves.hpp"
+#include "core/error.hpp"
 #include "core/parameters.hpp"
 
 #include <algorithm>
@@ -8,8 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
-#include <optional>
+#include <expected>
 #include <span>
 
 namespace rakit::audio {
@@ -101,12 +101,14 @@ void pan_on_circle(std::span<const Speaker> speakers, double degrees,
 
 } // namespace
 
-std::optional<Orientation> make_orientation(const Vector3& forward,
-                                            const Vector3& upward) noexcept {
-    for (const double value : {forward.x, forward.y, forward.z, upward.x, upward.y, upward.z}) {
-        if (!std::isfinite(value)) {
-            return std::nullopt;
-        }
+bool is_finite(const Vector3& vector) noexcept {
+    return std::isfinite(vector.x) && std::isfinite(vector.y) && std::isfinite(vector.z);
+}
+
+std::expected<Orientation, Error> make_orientation(const Vector3& forward,
+                                                   const Vector3& upward) noexcept {
+    if (!is_finite(forward) || !is_finite(upward)) {
+        return std::unexpected(Error::invalid_argument);
     }
     const double forward_length = length_of(forward);
     const double up_length = length_of(upward);
@@ -114,7 +116,7 @@ std::optional<Orientation> make_orientation(const Vector3& forward,
         return Orientation();
     }
     if (forward_length == 0.0 || up_length == 0.0) {
-        return std::nullopt;
+        return std::unexpected(Error::invalid_argument);
     }
     const Vector3 unit_forward = scaled(forward, 1.0 / forward_length);
     // Up without its part along forward.
@@ -124,7 +126,7 @@ std::optional<Orientation> make_orientation(const Vector3& forward,
     // the numbers decides the up direction.
     constexpr double min_part = 1e-6;
     if (!(square_length > min_part * up_length)) {
-        return std::nullopt;
+        return std::unexpected(Error::invalid_argument);
     }
     return Orientation{.forward = unit_forward, .up = scaled(square_up, 1.0 / square_length)};
 }

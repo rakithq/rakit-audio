@@ -31,7 +31,9 @@ hears, and hosts build on them.
    `rkau_context_update`. The library makes forward unit length and turns
    up to 90 degrees from it. Forward and up both zero give the default
    directions, so a struct set to zero works; one of them zero, parallel
-   directions and values that are not finite give
+   directions, directions so near to parallel that the part of up at 90
+   degrees to forward is less than a millionth of up (the rounding would
+   decide the up direction), and values that are not finite give
    `RKAU_ERROR_INVALID_ARGUMENT`. `rkau_instance_set_position` sets the
    place, velocity and forward direction of an instance. Like
    `rkau_instance_set_param`, it applies at once before the start and at
@@ -68,7 +70,10 @@ hears, and hosts build on them.
    listener. c is `speed_of_sound` of the context description (343 when
    it is 0). The ratio stays from 0.5 to 2, and the sum of the random
    pitch, the curves and the Doppler pitch stays from -24 to +24
-   semitones, so the read speed of a stream stays in its old limits.
+   semitones, so the read speed of a stream stays in its old limits. The
+   formula has no meaning at or past the speed of sound: a source that
+   comes nearer that fast gives 2, a listener that goes away that fast
+   gives 0.5, and both at once give 1.
    Velocities come only from the host.
 8. The cone: inside half of `cone_inner_degrees` around the forward
    direction of the source the volume does not change; outside half of
