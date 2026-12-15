@@ -69,8 +69,8 @@ struct Order {
 
 // Reads the sub-chunks with `kind` ("labl" or "ltxt") of `sub_chunks` for
 // the cue ids in `ids` (sorted) into `out`, sorted by cue id, so that
-// find_label() can do a binary search. The memory grows with the markers
-// that are used, not with the sub-chunks of the file. A name ends at its
+// find_label() can do a binary search. The memory grows with the labels
+// of the markers that are used, not with all sub-chunks of the file. A name ends at its
 // first null character.
 std::expected<void, Error> read_labels(std::string_view sub_chunks, std::string_view kind,
                                        std::span<const std::uint32_t> ids,
@@ -81,7 +81,7 @@ std::expected<void, Error> read_labels(std::string_view sub_chunks, std::string_
             !std::ranges::binary_search(ids, read_u32(body, 0))) {
             return;
         }
-        if (kind == "labl" && body.size() >= label_text_offset) {
+        if (kind == "labl") {
             const std::string_view text = body.substr(label_text_offset);
             result = out.push_back(
                 Label{.id = read_u32(body, 0), .name = text.substr(0, text.find('\0'))});
@@ -154,8 +154,9 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexc
                 out.labels = body.substr(list_type.size());
             }
         });
-    // A data chunk can claim more bytes than a file has.
-    out.cut = out.cut || (!cut.empty() && cut != "data");
+    // Only a cut marker chunk surely loses markers: other chunks after the
+    // samples, such as tags with a cover image, often go past the end.
+    out.cut = out.cut || cut == "cue " || cut == "LIST";
 }
 
 void find_wav_file_marker_chunks(std::string_view file_start, WavMarkerChunks& out) noexcept {

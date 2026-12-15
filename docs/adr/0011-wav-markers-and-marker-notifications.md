@@ -25,8 +25,10 @@ API that hosts build on.
    "note" and "smpl" chunks are not used.
 2. A marker after the last frame is not used. A region that goes past the
    last frame ends at the last frame. A name that is not UTF-8 becomes
-   empty. Each of these gives a load warning. Markers at one frame keep
-   the order of the file.
+   empty. A "cue " or LIST chunk that the end of the bytes cuts loses its
+   markers. Each of these gives a load warning; other chunks that go past
+   the end (for example a tag with a cover image) give none. Markers at one
+   frame keep the order of the file.
 3. A marker fires when the play position reaches its frame, counted in
    frames of the sound file, so a pitch change does not move it. A marker
    at frame 0 fires at the start, and one at the last frame plus one (the

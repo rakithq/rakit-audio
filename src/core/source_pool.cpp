@@ -397,8 +397,6 @@ std::expected<void, Prepare> SourcePool::read_markers(const SourceTicket& ticket
             std::string_view(reinterpret_cast<const char*>(slot.marker_memory.data()),
                              tail.requested),
             chunks);
-        // The file has more bytes than one block after its samples.
-        chunks.cut = chunks.cut || tail.requested < reader.file_size - reader.tail_offset;
     }
     // The markers go into the memory after the block of the read. Their
     // objects end here, and the arena keeps their memory.

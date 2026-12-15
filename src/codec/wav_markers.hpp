@@ -39,8 +39,8 @@ struct WavMarkerProblems {
     std::uint32_t cut_regions = 0;
     // Markers above the limit of make_wav_markers(), which are not used.
     std::uint32_t over_limit = 0;
-    // 1 when a chunk other than the data chunk went past the end of the
-    // bytes that the library read: markers in it and after it are lost.
+    // 1 when a "cue " or LIST chunk went past the end of the bytes that the
+    // library read: its markers and the ones after it are lost.
     std::uint32_t cut_chunks = 0;
 };
 
@@ -62,8 +62,8 @@ void for_each_marker_problem(const WavMarkerProblems& problems, Report report) n
         report(std::string_view("regions that go past its last frame; they end at the last frame"));
     }
     if (problems.cut_chunks > 0) {
-        report(std::string_view("chunks that go past the bytes that the library reads; the "
-                                "markers in them and after them are not used"));
+        report(std::string_view("a marker chunk that goes past the bytes that the library "
+                                "reads; its markers and the ones after it are not used"));
     }
 }
 
@@ -72,14 +72,14 @@ struct WavMarkerChunks {
     std::string_view cue;
     // The sub-chunks of the LIST "adtl" chunk, after the list type.
     std::string_view labels;
-    // A chunk other than the data chunk went past the end of the bytes.
+    // A "cue " or LIST chunk went past the end of the bytes.
     bool cut = false;
 };
 
 // Finds the marker chunks in `chunks`, which holds RIFF chunks one after the
 // other, such as the bytes of a WAV file after its 12-byte RIFF header. It
-// stops at a chunk that goes past the end of `chunks`, and marks it as cut
-// when it is not the data chunk. It keeps the chunks
+// stops at a chunk that goes past the end of `chunks`, and marks the chunks
+// as cut when that chunk is a "cue " or LIST chunk. It keeps the chunks
 // that it found in `out`, so that a second call can add the chunks of
 // another part of the same file.
 void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out) noexcept;

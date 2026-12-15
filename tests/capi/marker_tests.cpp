@@ -1031,25 +1031,30 @@ TEST_CASE("a stream whose read fails in the middle gives no markers after the pl
     }));
 }
 
-TEST_CASE("chunks after the samples of a stream that do not fit in one block are a warning") {
-    // A large chunk before the cue chunk: the read of one block ends in it.
-    std::string bytes =
+TEST_CASE("a large tag after the samples gives no marker warning") {
+    // An ID3 tag with a cover image, larger than one stream block, after
+    // the marker chunks, and in a file with no markers.
+    std::string with_markers =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-    bytes += chunk("iXML", std::string(40000, 'x'));
-    bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
-    rakit::test::set_riff_size(bytes);
-    MarkerHost streamed(bytes, "load = 'stream'");
-    REQUIRE(streamed.start());
-    CHECK(marker_ids(play_steps(streamed, 6)).empty());
-    CHECK(streamed.host.diagnostics.text() ==
-          "warning line.wav:0:0 the stream has chunks that go past the bytes that the library "
-          "reads; the markers in them and after them are not used\n");
-    // The memory modes read the whole file.
-    MarkerHost compressed(bytes, "");
-    REQUIRE(compressed.start());
-    const std::vector<std::uint32_t> one{1};
-    CHECK(marker_ids(play_steps(compressed, 6)) == one);
-    CHECK(compressed.host.diagnostics.text().empty());
+    with_markers += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
+    with_markers += chunk("id3 ", std::string(100000, 'x'));
+    rakit::test::set_riff_size(with_markers);
+    std::string no_markers =
+        rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
+    no_markers += chunk("id3 ", std::string(100000, 'x'));
+    rakit::test::set_riff_size(no_markers);
+    for (const std::string_view mode : {"stream", "compressed"}) {
+        const std::string settings = "load = '" + std::string(mode) + "'";
+        MarkerHost marked(with_markers, settings);
+        REQUIRE(marked.start());
+        const std::vector<std::uint32_t> one{1};
+        CHECK(marker_ids(play_steps(marked, 6)) == one);
+        CHECK(marked.host.diagnostics.text().empty());
+        MarkerHost plain(no_markers, settings);
+        REQUIRE(plain.start());
+        play_steps(plain, 6);
+        CHECK(plain.host.diagnostics.text().empty());
+    }
 }
 
 namespace {
@@ -1100,18 +1105,31 @@ TEST_CASE("a stream marker warning can stop and play events, but not update") {
     CHECK(marked.host.streams.errors() == 0);
 }
 
-TEST_CASE("a stream file with more than one block after its samples is a warning") {
-    // A chunk that ends at the end of the one block that the stream reads,
-    // then the cue chunk.
-    std::string bytes =
+TEST_CASE("a cue chunk that goes past the bytes that the library reads is a warning") {
+    // In a stream, a chunk ends 100 bytes before the end of the one block
+    // that the stream reads after its samples, so the cue chunk goes past it.
+    std::string streamed_bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-    bytes += chunk("JUNK", std::string(32768 - 8, 'x'));
-    bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
-    rakit::test::set_riff_size(bytes);
-    MarkerHost streamed(bytes, "load = 'stream'");
+    streamed_bytes += chunk("JUNK", std::string(32768 - 8 - 100, 'x'));
+    std::vector<CuePoint> points;
+    for (std::uint32_t id = 1; id <= 20; ++id) {
+        points.push_back(CuePoint{.id = id, .position = id * 10, .name = "", .length = 0});
+    }
+    streamed_bytes += marker_chunks(points);
+    rakit::test::set_riff_size(streamed_bytes);
+    MarkerHost streamed(streamed_bytes, "load = 'stream'");
     REQUIRE(streamed.start());
     CHECK(marker_ids(play_steps(streamed, 6)).empty());
     CHECK(streamed.host.diagnostics.text() ==
-          "warning line.wav:0:0 the stream has chunks that go past the bytes that the library "
-          "reads; the markers in them and after them are not used\n");
+          "warning line.wav:0:0 the stream has a marker chunk that goes past the bytes that the "
+          "library reads; its markers and the ones after it are not used\n");
+    // In the memory modes, a file that ends in its cue chunk.
+    std::string cut = wav_with_markers(2000, {{.id = 1, .position = 10, .name = "a"}});
+    cut.resize(cut.find("LIST") - 4);
+    rakit::test::set_riff_size(cut);
+    MarkerHost memory(cut, "");
+    REQUIRE(memory.start());
+    CHECK(memory.host.diagnostics.text() ==
+          "warning events.toml:2:11 the sound file 'line.wav' has a marker chunk that goes past "
+          "the bytes that the library reads; its markers and the ones after it are not used\n");
 }
