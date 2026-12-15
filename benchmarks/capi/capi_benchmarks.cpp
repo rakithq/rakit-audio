@@ -12,11 +12,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -135,10 +137,11 @@ constexpr std::string_view bus_mix = "[bus.sfx]\nhigh_pass_hz = 80\n"
 // 100 samples of 20 render blocks of 512 stereo frames at 48 kHz, with 64
 // voices of a 16-bit mono WAV file at `file_rate` that play the whole time,
 // with the event settings `settings`. With a mix file, the voices play on
-// its buses b0 to b3 in turns. Before each sample, untimed, the voices stop
-// and 64 new ones start.
+// its buses b0 to b3 in turns. With `placed`, the voices are on a circle
+// around the listener, at distances from 1 to 8. Before each sample,
+// untimed, the voices stop and 64 new ones start.
 Result render_voices(std::string_view name, std::uint32_t file_rate, std::string_view settings,
-                     std::string_view mix = {}) {
+                     std::string_view mix = {}, bool placed = false) {
     constexpr int samples = 100;
     constexpr int blocks = 20;
     constexpr std::uint32_t block_frames = 512;
@@ -203,6 +206,18 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
             if (rkau_event_play(context, event, &instances.at(index)) != RKAU_OK) {
                 result.failed = true;
             }
+            if (placed) {
+                const double angle = static_cast<double>(index) * 2.0 * std::numbers::pi / voices;
+                const double distance = 1.0 + static_cast<double>(index % 8);
+                rkau_instance_position place;
+                std::memset(&place, 0, sizeof(place));
+                place.struct_size = sizeof(place);
+                place.position = {static_cast<float>(distance * std::sin(angle)), 0.0F,
+                                  static_cast<float>(-distance * std::cos(angle))};
+                if (rkau_instance_set_position(context, instances.at(index), &place) != RKAU_OK) {
+                    result.failed = true;
+                }
+            }
         }
         rkau_context_update(context, 0.0F);
         const std::size_t before = allocator.allocations;
@@ -246,6 +261,13 @@ Result render_64_voices_filtered() {
                          "points = [[0, 500], [1, 8000]] }]\n");
 }
 
+// The voices of render_64_voices_pitched as 3D events on a circle around
+// the listener: each voice mixes to mono and pans to the output.
+Result render_64_voices_3d() {
+    return render_voices("render_64_voices_3d", 44100, "pitch_semitones = [-3, 3]\nspatial = {}\n",
+                         {}, true);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -256,12 +278,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 5> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 6> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
         {"render_64_voices_buses", render_64_voices_buses},
         {"render_64_voices_filtered", render_64_voices_filtered},
+        {"render_64_voices_3d", render_64_voices_3d},
     }};
     int status = 0;
     for (const auto& [name, run] : benchmarks) {
