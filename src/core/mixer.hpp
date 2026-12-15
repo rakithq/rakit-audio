@@ -35,29 +35,31 @@ struct Voice {
     // frame for the resume, also while the bus ramps out.
     bool waits = false;
     bool loop = false;
+    bool active = false;
+    // A stream block was late in the last block of the mix.
+    bool late = false;
     std::uint32_t start_number = 0;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
-    bool active = false;
-    // The frame of the next marker point, or no_marker. The mix compares
-    // the play position with it at each frame.
-    std::uint64_t next_marker_frame = no_marker;
-    // A stream block was late in the last block of the mix.
-    bool late = false;
-    // The marker points of the sound and the index of the next one.
+    // Next, so that the fields that the mix uses for each frame are near the
+    // start of the slot.
+    VoiceSource source;
+    // The marker points of the sound, the index of the next one and its
+    // frame (no_marker when there is none).
     std::span<const MarkerPoint> markers;
     std::uint32_t next_marker = 0;
+    std::uint64_t next_marker_frame = no_marker;
     // The frames of one pass of the sound: the end, where a loop goes back.
+    // no_marker for a voice with no markers.
     std::uint64_t sound_frames = 0;
+    // The passes of a loop that ended since the markers were last sent.
+    std::uint32_t marker_passes = 0;
     // The frame at the play position of a voice that decodes while it plays,
     // in its pass.
     std::uint64_t frame = 0;
     // The instance and the event of the marker notifications.
     std::uint64_t instance = 0;
     std::uint32_t event = 0;
-    // Last, so that the fields that the mix uses for each frame are near the
-    // start of the slot.
-    VoiceSource source;
 
     static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
 };
@@ -118,12 +120,9 @@ class Mixer {
     void apply(const Command& command) noexcept;
     // Sends each marker point of `voice` up to `frame` to the marker queue.
     void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
-    // Sends the marker points of `voice` up to the end of its pass, and goes
-    // back to its first point for the next pass of a loop.
-    void end_marker_pass(Voice& voice) noexcept;
-    // Moves the frame of a voice that decodes while it plays `frames`
-    // frames on, and sends the marker points that it reaches.
-    void move_marker_frame(Voice& voice, std::uint32_t frames) noexcept;
+    // Sends the marker points that `voice` reached: the rest of each pass
+    // that ended, then the points up to the play position.
+    void send_markers(Voice& voice) noexcept;
     void mix(VoiceSlot& slot, const VoiceTarget& target) noexcept;
     template <std::uint32_t Channels, bool PauseRamp>
     void mix_channels(VoiceSlot& slot, VoiceTarget target) noexcept;
@@ -132,7 +131,8 @@ class Mixer {
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.
     void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
-    static void finish(VoiceSlot& slot) noexcept;
+    // Ends the voice, after its markers.
+    void finish(VoiceSlot& slot) noexcept;
 
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
