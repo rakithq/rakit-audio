@@ -43,7 +43,12 @@ API that hosts build on.
    A context with no notification callback makes no queue.
 5. `rkau_context_update` gives the markers in queue order, after it reads
    which voices finished and before the "ended" notifications. So all
-   markers of an instance come before its "ended" notification.
+   markers of an instance come before its "ended" notification. A voice can
+   play for a short time after its instance ended (a steal while the
+   command queue is full); its markers then come after the "ended"
+   notification, and the update does not give them. A voice that never
+   mixed a frame (stopped while it waited on a paused bus, or before its
+   first render) reached no marker.
 6. A notification gives the instance handle, the event, the cue id, the
    position (the end frame for a region end), the region length and the
    name of the marker. The name stays in the memory of the sound, so the

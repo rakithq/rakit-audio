@@ -597,7 +597,9 @@ typedef struct rkau_context_desc {
     /**
      * @brief The bytes of one stream read, from RKAU_MIN_STREAM_BLOCK_SIZE to
      * RKAU_MAX_STREAM_BLOCK_SIZE. 0 gives RKAU_DEFAULT_STREAM_BLOCK_SIZE. A
-     * packet of an Ogg Vorbis stream must be smaller than one block.
+     * packet of an Ogg Vorbis stream must be smaller than one block, and a
+     * block of an IMA ADPCM stream (its block align) must be no larger than
+     * one block: a stream with larger ones plays no sound.
      */
     uint32_t stream_block_size;
     /**
@@ -767,23 +769,31 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * - `load`: the load mode of all sounds of the event: "compressed" (the
  *   default: the file stays in memory and decodes while it plays),
  *   "decoded" (the file decodes at load) or "stream" (the file comes in
- *   blocks through the stream interface while it plays). A WAV file with
- *   the mode "compressed" decodes at load. One file with two load modes
- *   loads twice.
+ *   blocks through the stream interface while it plays). A PCM or float
+ *   WAV file with the mode "compressed" decodes at load; an IMA ADPCM WAV
+ *   file stays in memory and decodes while it plays, with no decoder of
+ *   max_decoders. One file with two load modes loads twice.
  * - `bus`: the name of a bus of the mix file (rkau_mix_load). The default
  *   is "master". An event whose bus is not in the mix plays on the master
  *   bus, with a warning: at rkau_mix_load for an event that loaded before
  *   the mix, and at this load after it. Before a mix loads, the event plays
  *   on the master bus with no warning.
  *
- * A sound file is a WAV file with 16-bit or 24-bit PCM or 32-bit float
- * samples, or an Ogg Vorbis file, with 1 or 2 channels and 1000 to 384000
- * frames per second. The comment header of a Vorbis file must fit in one
- * Ogg page (about 64 KB, so no large cover image). The diagnostics
- * callback gets each warning and error. A missing or broken sound file, or
- * a Vorbis file that needs more than decoder_memory_size, is a warning: the
- * event loads without that variant. For a stream, the load only checks that
- * the host can open the file: a broken stream plays no sound. The mode
+ * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
+ * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
+ * 1000 to 384000 frames per second. The comment header of a Vorbis file
+ * must fit in one Ogg page (about 64 KB, so no large cover image). The
+ * markers of a WAV file are the cue points of its "cue " chunk, with the
+ * names ("labl") and region lengths ("ltxt") of its LIST "adtl" chunk
+ * (RKAU_NOTIFICATION_MARKER). The diagnostics callback gets each warning
+ * and error. A missing or broken sound file (also an IMA ADPCM block with a
+ * step index above 88), or a Vorbis file that needs more than
+ * decoder_memory_size, is a warning: the event loads without that variant.
+ * Markers after the last frame, regions past it and marker names that are
+ * not UTF-8 are warnings too: the marker is not used, the region ends at
+ * the last frame, the name is empty. For a stream, the load only checks
+ * that the host can open the file: a broken stream plays no sound, and a
+ * stream plays a step index above 88 as 88. The mode
  * "stream" with no stream interface is a warning, and the file loads with
  * the mode "compressed". An event with no usable variant loads and plays no
  * sound. A known key with a wrong type or value is an error. On failure,

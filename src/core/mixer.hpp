@@ -54,6 +54,9 @@ struct Voice {
     std::uint64_t sound_frames = 0;
     // The passes of a loop that ended since the markers were last sent.
     std::uint32_t marker_passes = 0;
+    // The voice mixed a block: before that, it reached no marker, also not
+    // the ones at frame 0.
+    bool played = false;
     // The frame at the play position of a voice that decodes while it plays,
     // in its pass.
     std::uint64_t frame = 0;

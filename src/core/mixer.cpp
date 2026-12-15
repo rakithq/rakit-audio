@@ -85,6 +85,7 @@ void Mixer::apply(const Command& command) noexcept {
             // No marker passes for a voice with no markers.
             .sound_frames = start.markers.empty() ? Voice::no_marker : frame_count_of(source),
             .marker_passes = 0,
+            .played = false,
             .frame = 0,
             .instance = start.instance,
             .event = start.event,
@@ -115,6 +116,7 @@ void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     // the compiler knows the layout of the frames, and the loop of a bus
     // that plays does no ramp work.
     const bool ramp = target.pause_step != 0.0F;
+    slot.voice.played = true;
     if (slot.voice.sound == nullptr) {
         if (ramp) {
             mix_source<true>(slot, target);
@@ -325,7 +327,7 @@ void Mixer::send_markers(Voice& voice) noexcept {
 void Mixer::finish(VoiceSlot& slot) noexcept {
     // The markers come before the "finished" value, so that the game thread
     // gives them before the "ended" notification.
-    if (!slot.voice.markers.empty()) {
+    if (slot.voice.played && !slot.voice.markers.empty()) {
         send_markers(slot.voice);
     }
     slot.voice.active = false;

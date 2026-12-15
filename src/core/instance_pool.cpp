@@ -320,6 +320,12 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
     return PendingStep::done;
 }
 
+bool InstancePool::ended_notified(std::uint64_t handle) const noexcept {
+    const std::expected<std::uint32_t, Error> index = issued_slot(handle);
+    return index &&
+           instances_[*index].generation != static_cast<std::uint32_t>(handle >> generation_shift);
+}
+
 std::expected<Instance*, Error> InstancePool::find(std::uint64_t handle) noexcept {
     const std::expected<std::uint32_t, Error> index = issued_slot(handle);
     if (!index) {

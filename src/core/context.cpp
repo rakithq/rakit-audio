@@ -492,6 +492,12 @@ void Context::notify_markers() noexcept {
     const rkau_notification_callback& callback = settings_.notifications;
     MarkerReached reached;
     while (callback.notify != nullptr && markers_.pop(reached)) {
+        // A voice can play for a short time after its instance ended, for
+        // example after a steal while the command queue was full: its
+        // markers come after the "ended" notification and are not given.
+        if (instances_.ended_notified(reached.instance)) {
+            continue;
+        }
         const codec::WavMarker& marker = *reached.marker;
         const rkau_notification notification{
             .struct_size = sizeof(rkau_notification),

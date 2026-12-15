@@ -130,6 +130,14 @@ class MarkerHost {
         return instance;
     }
 
+    rkau_instance play(std::string_view name) const {
+        rkau_event_id event_id = 0;
+        rkau_event_find(context, name.data(), name.size(), &event_id);
+        rkau_instance instance = 0;
+        rkau_event_play(context, event_id, &instance);
+        return instance;
+    }
+
     // The notifications of one update.
     std::vector<Received> update() {
         received.clear();
@@ -782,4 +790,65 @@ TEST_CASE("a read of the file end that the host refuses is asked again at a late
     }
     const std::vector<std::uint32_t> one{1};
     CHECK(marker_ids(all) == one);
+}
+
+TEST_CASE("a stop of a voice that never played a frame gives no markers") {
+    const std::string wav = wav_with_markers(4000, {{.id = 1, .position = 0, .name = "start"}});
+    // The voice waits on a paused bus, then stops.
+    MarkerHost paused(wav, "");
+    REQUIRE(paused.start());
+    REQUIRE(rkau_bus_set_paused(paused.context, 1, 1) == RKAU_OK);
+    const rkau_instance waiting = paused.play();
+    paused.update();
+    paused.render(512);
+    REQUIRE(rkau_instance_stop(paused.context, waiting, 0.0F) == RKAU_OK);
+    std::vector<Received> got = paused.update();
+    paused.render(512);
+    const std::vector<Received> later = paused.update();
+    got.insert(got.end(), later.begin(), later.end());
+    const std::vector<Received> only_ended{paused.ended(waiting)};
+    CHECK(got == only_ended);
+
+    // The stop comes in the same render as the start.
+    MarkerHost at_once(wav, "");
+    REQUIRE(at_once.start());
+    const rkau_instance instance = at_once.play();
+    at_once.update();
+    REQUIRE(rkau_instance_stop(at_once.context, instance, 0.0F) == RKAU_OK);
+    at_once.update();
+    at_once.render(512);
+    const std::vector<Received> ended{at_once.ended(instance)};
+    CHECK(at_once.update() == ended);
+}
+
+TEST_CASE("no marker of an instance comes after its ended notification") {
+    // A steal while the command queue is full: the instance ends at once,
+    // but its start is still in the queue and plays for a short time.
+    MarkerHost marked(wav_with_markers(4000,
+                                       {
+                                           {.id = 1, .position = 0, .name = "start"},
+                                           {.id = 2, .position = 600, .name = "six"},
+                                       }),
+                      "priority = 10\n[events.high]\nsounds = ['line.wav']\npriority = 200");
+    marked.desc.max_voices = 1;
+    marked.desc.max_commands = 1;
+    REQUIRE(marked.start());
+    const rkau_instance low = marked.play();
+    marked.update();
+    const rkau_instance high = marked.play("high");
+    REQUIRE(high != 0);
+    std::vector<Received> all = marked.update();
+    for (int step = 0; step < 4; ++step) {
+        marked.render(512);
+        const std::vector<Received> some = marked.update();
+        all.insert(all.end(), some.begin(), some.end());
+    }
+    bool low_ended = false;
+    for (const Received& received : all) {
+        if (received.instance == low) {
+            CHECK(!low_ended);
+            low_ended = low_ended || received.type == RKAU_NOTIFICATION_ENDED;
+        }
+    }
+    CHECK(low_ended);
 }

@@ -165,6 +165,10 @@ class InstancePool {
     // for a handle that was never given.
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
 
+    // True when `handle` names an instance whose "ended" notification was
+    // given: its slot was freed after that.
+    [[nodiscard]] bool ended_notified(std::uint64_t handle) const noexcept;
+
     // Moves the game time to `time` seconds. Ends the instances whose voices
     // finished, then, when `send` is true, sends the waiting starts and stops
     // in call order. When the queue is full, the rest waits for the next
