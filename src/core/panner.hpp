@@ -34,7 +34,7 @@ struct Orientation {
 // Makes an orientation from a forward and an up direction of any length:
 // forward gets length 1, and up turns to 90 degrees from forward. Both zero
 // give the default orientation. Gives Error::invalid_argument when only one
-// of them is zero, when they are parallel or nearly parallel, or when a value
+// of them is zero, when they are parallel or almost parallel, or when a value
 // is not finite.
 [[nodiscard]] std::expected<Orientation, Error> make_orientation(const Vector3& forward,
                                                                  const Vector3& upward) noexcept;
