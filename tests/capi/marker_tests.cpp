@@ -1,4 +1,6 @@
 // Tests of WAV markers and their notifications through the C API.
+#include "capi/capi.hpp"
+#include "golden_audio.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
@@ -217,4 +219,249 @@ TEST_CASE("markers of a decoded sound come in the update after the play reaches 
     marked.render(600);
     const std::vector<Received> ended{marked.ended(instance)};
     CHECK(marked.update() == ended);
+}
+
+TEST_CASE("markers fire again in each loop pass, at their frames of the file") {
+    // The file has 24,000 frames per second and the output 48,000: each
+    // frame of the file plays for two output frames.
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        MarkerHost marked(wav_with_markers(1000,
+                                           {
+                                               {.id = 1, .position = 0, .name = "a"},
+                                               {.id = 2, .position = 400, .name = "b"},
+                                               {.id = 3, .position = 1000, .name = "end"},
+                                           },
+                                           24000),
+                          "loop = true\nload = '" + std::string(mode) + "'");
+        REQUIRE(marked.start());
+        const rkau_instance instance = marked.play();
+        marked.update();
+        marked.render(799);
+        const std::vector<Received> start{marked.marker(instance, 1, 0, "a")};
+        CHECK(marked.update() == start);
+        marked.render(1);
+        const std::vector<Received> middle{marked.marker(instance, 2, 400, "b")};
+        CHECK(marked.update() == middle);
+        marked.render(1199);
+        CHECK(marked.update().empty());
+        // The end of the first pass, and the start of the second one.
+        marked.render(1);
+        const std::vector<Received> pass{
+            marked.marker(instance, 3, 1000, "end"),
+            marked.marker(instance, 1, 0, "a"),
+        };
+        CHECK(marked.update() == pass);
+        marked.render(2000);
+        const std::vector<Received> second{
+            marked.marker(instance, 2, 400, "b"),
+            marked.marker(instance, 3, 1000, "end"),
+            marked.marker(instance, 1, 0, "a"),
+        };
+        CHECK(marked.update() == second);
+    }
+}
+
+namespace {
+
+// The ADPCM fixture (6000 frames at 48,000 Hz) with the markers `points`
+// after its samples.
+std::string adpcm_with_markers(const std::vector<CuePoint>& points) {
+    std::string bytes = rakit::test::golden_bytes("input_adpcm_loop_stereo.wav");
+    bytes += marker_chunks(points);
+    const auto size = static_cast<std::uint32_t>(bytes.size() - 8);
+    for (std::size_t index = 0; index < 4; ++index) {
+        bytes[4 + index] = static_cast<char>((size >> (8U * index)) & 0xFFU);
+    }
+    return bytes;
+}
+
+} // namespace
+
+TEST_CASE("markers of an adpcm sound fire in each load mode, also an octave up and looped") {
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        // An octave up: each output frame moves two frames of the file.
+        MarkerHost marked(adpcm_with_markers({
+                              {.id = 1, .position = 2525, .name = "block"},
+                              {.id = 2, .position = 3001, .name = "odd"},
+                              {.id = 3, .position = 6000, .name = "end"},
+                          }),
+                          "loop = true\npitch_semitones = 12\nload = '" + std::string(mode) + "'");
+        REQUIRE(marked.start());
+        const rkau_instance instance = marked.play();
+        marked.update();
+        marked.render(1262);
+        CHECK(marked.update().empty());
+        marked.render(1);
+        const std::vector<Received> block{marked.marker(instance, 1, 2525, "block")};
+        CHECK(marked.update() == block);
+        // The play position goes from frame 3000 to 3002.
+        marked.render(237);
+        CHECK(marked.update().empty());
+        marked.render(1);
+        const std::vector<Received> odd{marked.marker(instance, 2, 3001, "odd")};
+        CHECK(marked.update() == odd);
+        marked.render(1500);
+        const std::vector<Received> end{marked.marker(instance, 3, 6000, "end")};
+        CHECK(marked.update() == end);
+        marked.render(1263);
+        CHECK(marked.update() == block);
+    }
+}
+
+TEST_CASE("a marker at the end of a sound comes before the ended notification") {
+    MarkerHost marked(wav_with_markers(300, {{.id = 4, .position = 300, .name = "end"}}), "");
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.render(299);
+    CHECK(marked.update().empty());
+    marked.render(1);
+    const std::vector<Received> end{marked.marker(instance, 4, 300, "end"), marked.ended(instance)};
+    CHECK(marked.update() == end);
+}
+
+TEST_CASE("a full marker queue drops the new markers and counts them, and ended still comes") {
+    MarkerHost marked(wav_with_markers(100,
+                                       {
+                                           {.id = 1, .position = 10, .name = "a"},
+                                           {.id = 2, .position = 20, .name = "b"},
+                                           {.id = 3, .position = 30, .name = "c"},
+                                           {.id = 4, .position = 40, .name = "d"},
+                                           {.id = 5, .position = 50, .name = "e"},
+                                       }),
+                      "");
+    // Room for 3 rounds up to 4.
+    marked.desc.max_markers = 3;
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.render(200);
+    const std::vector<Received> kept{
+        marked.marker(instance, 1, 10, "a"),
+        marked.marker(instance, 2, 20, "b"),
+        marked.marker(instance, 3, 30, "c"),
+        marked.marker(instance, 4, 40, "d"),
+        marked.ended(instance),
+    };
+    CHECK(marked.update() == kept);
+    CHECK(rakit::audio::capi::from_handle(marked.context)->dropped_markers() == 1);
+}
+
+TEST_CASE("a context with no notification callback makes no marker queue") {
+    const std::string wav = wav_with_markers(100, {{.id = 1, .position = 10, .name = "a"}});
+    std::size_t with_queue = 0;
+    std::size_t without_queue = 0;
+    for (const bool notify : {true, false}) {
+        MarkerHost marked(wav, "");
+        if (!notify) {
+            marked.desc.notifications = rkau_notification_callback{};
+        }
+        REQUIRE(marked.start());
+        marked.play();
+        marked.update();
+        marked.render(200);
+        marked.update();
+        (notify ? with_queue : without_queue) =
+            marked.host.allocator.live_bytes(RKAU_MEMORY_TAG_POOL);
+        CHECK(rakit::audio::capi::from_handle(marked.context)->dropped_markers() == 0);
+    }
+    CHECK(with_queue > without_queue);
+}
+
+TEST_CASE("max markers above the pool limit is an invalid argument") {
+    TestHost host;
+    rkau_context_desc desc = host.context_desc();
+    desc.max_markers = RKAU_MAX_POOL_SIZE + 1;
+    rkau_context* context = nullptr;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(context == nullptr);
+    desc.max_markers = RKAU_MAX_POOL_SIZE;
+    CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    rkau_context_destroy(context);
+}
+
+TEST_CASE("markers do not fire while the voice waits on a paused bus") {
+    MarkerHost marked(wav_with_markers(1000, {{.id = 1, .position = 0, .name = "start"}}), "");
+    REQUIRE(marked.start());
+    REQUIRE(rkau_bus_set_paused(marked.context, 1, 1) == RKAU_OK);
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.render(2000);
+    CHECK(marked.update().empty());
+    REQUIRE(rkau_bus_set_paused(marked.context, 1, 0) == RKAU_OK);
+    marked.update();
+    marked.render(1);
+    const std::vector<Received> start{marked.marker(instance, 1, 0, "start")};
+    CHECK(marked.update() == start);
+}
+
+TEST_CASE("markers fire during a stop fade, and not after the voice ends") {
+    MarkerHost marked(wav_with_markers(48000,
+                                       {
+                                           {.id = 1, .position = 1000, .name = "fade"},
+                                           {.id = 2, .position = 30000, .name = "never"},
+                                       }),
+                      "");
+    REQUIRE(marked.start());
+    const rkau_instance instance = marked.play();
+    marked.update();
+    marked.render(500);
+    // A fade of 0.1 seconds: 4800 frames.
+    REQUIRE(rkau_instance_stop(marked.context, instance, 0.1F) == RKAU_OK);
+    marked.update();
+    marked.render(1000);
+    const std::vector<Received> fade{marked.marker(instance, 1, 1000, "fade")};
+    CHECK(marked.update() == fade);
+    marked.render(40000);
+    const std::vector<Received> ended{marked.ended(instance)};
+    CHECK(marked.update() == ended);
+}
+
+TEST_CASE("a voice that goes to another instance gives no more markers of the first one") {
+    MarkerHost marked(wav_with_markers(1000,
+                                       {
+                                           {.id = 1, .position = 0, .name = "start"},
+                                           {.id = 2, .position = 500, .name = "middle"},
+                                       }),
+                      "max_instances = 1\nat_limit = 'stop_oldest'");
+    marked.desc.max_voices = 1;
+    REQUIRE(marked.start());
+    const rkau_instance first = marked.play();
+    marked.update();
+    marked.render(100);
+    const std::vector<Received> start{marked.marker(first, 1, 0, "start")};
+    CHECK(marked.update() == start);
+    // The second play stops the first one and takes its voice. The marker
+    // at 500 of the first one never comes.
+    const rkau_instance second = marked.play();
+    REQUIRE(second != 0);
+    std::vector<Received> got = marked.update();
+    marked.render(600);
+    const std::vector<Received> later = marked.update();
+    got.insert(got.end(), later.begin(), later.end());
+    const std::vector<Received> wanted{
+        marked.ended(first),
+        marked.marker(second, 1, 0, "start"),
+        marked.marker(second, 2, 500, "middle"),
+    };
+    CHECK(got == wanted);
+}
+
+TEST_CASE("marker problems of a sound file are load warnings") {
+    MarkerHost marked(wav_with_markers(100,
+                                       {
+                                           {.id = 1, .position = 101, .name = "after"},
+                                           {.id = 2, .position = 200, .name = "after"},
+                                           {.id = 3, .position = 50, .name = "bad\xFF"},
+                                           {.id = 4, .position = 60, .name = "", .length = 50},
+                                       }),
+                      "");
+    REQUIRE(marked.start());
+    CHECK(marked.host.diagnostics.text() ==
+          "warning events.toml:2:11 the sound file 'line.wav' has markers after its last "
+          "frame; they are not used\n"
+          "warning events.toml:2:11 the sound file 'line.wav' has marker names that are not "
+          "UTF-8; the names are empty\n"
+          "warning events.toml:2:11 the sound file 'line.wav' has regions that go past its "
+          "last frame; they end at the last frame\n");
 }

@@ -334,6 +334,7 @@ EventStore::find_or_load_sound(std::string_view event_file, data::LoadMode mode,
     }
     release_joined();
     if (sound->problem == SoundProblem::none) {
+        report_marker_problems(*sound, variant, sink);
         return sound;
     }
     MessageBuilder message;
@@ -412,6 +413,21 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         return std::unexpected(decoded.error().error);
     }
     return {};
+}
+
+void EventStore::report_marker_problems(const Sound& sound, const data::VariantDefinition& variant,
+                                        const DiagnosticSink& sink) noexcept {
+    const codec::WavMarkerProblems& problems = sound.markers.problems();
+    const auto report = [&](std::uint32_t count, std::string_view text) noexcept {
+        if (count > 0) {
+            MessageBuilder message;
+            message.append("the sound file '").append(sound.path()).append("' has ").append(text);
+            sink.report(Severity::warning, variant.position, message.view());
+        }
+    };
+    report(problems.after_end, "markers after its last frame; they are not used");
+    report(problems.bad_names, "marker names that are not UTF-8; the names are empty");
+    report(problems.cut_regions, "regions that go past its last frame; they end at the last frame");
 }
 
 std::expected<void, Error> EventStore::read_markers(std::string_view bytes,

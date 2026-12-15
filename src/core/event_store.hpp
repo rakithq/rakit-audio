@@ -169,6 +169,10 @@ class EventStore {
     // `sound`. False when the file is not an IMA ADPCM file that can play:
     // the decoded mode then reads it.
     [[nodiscard]] static bool read_ima(std::string_view bytes, Sound& sound) noexcept;
+    // Gives a warning for each kind of problem that the markers of `sound`
+    // had, at the variant that names the sound.
+    static void report_marker_problems(const Sound& sound, const data::VariantDefinition& variant,
+                                       const DiagnosticSink& sink) noexcept;
     // Reads the markers of the WAV file `bytes` of `frame_count` frames
     // into `sound`. Only Error::out_of_memory fails.
     [[nodiscard]] std::expected<void, Error>
