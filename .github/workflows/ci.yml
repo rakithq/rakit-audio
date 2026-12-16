@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # A feature branch gets its checks from its pull request (a draft is enough),
+  # so that each commit runs once.
   push:
-    branches: ["**"]
+    branches: [develop, main]
   pull_request:
   workflow_dispatch:
 
