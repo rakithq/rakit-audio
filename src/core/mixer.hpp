@@ -59,7 +59,7 @@ struct Voice {
     std::uint32_t next_marker = 0;
     std::uint64_t next_marker_frame = no_marker;
     // The frames of one pass of the sound: the end, where a loop goes back.
-    // no_marker for a voice with no markers.
+    // unknown_length for a Vorbis stream.
     std::uint64_t sound_frames = 0;
     // The passes of a loop that ended since the markers were last sent.
     std::uint32_t marker_passes = 0;
@@ -84,7 +84,12 @@ struct Voice {
     ChannelGains pans_end{};
     std::uint32_t pans_left = 0;
 
+    // The frames that a voice that decodes while it plays must still move
+    // on: a late stream block, or a large step, held them back.
+    std::uint32_t behind = 0;
+
     static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
+    static constexpr std::uint64_t unknown_length = ~std::uint64_t{0};
 };
 
 // One voice and its "finished" value, which the audio thread sets to the
@@ -173,8 +178,25 @@ class Mixer {
     template <std::uint32_t Channels, bool Ramp>
     void mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
     // Mixes a voice that decodes while it plays, from its voice source.
-    template <bool Ramp>
-    void mix_source(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
+    template <std::uint32_t Channels, bool Ramp>
+    void mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
+    // A part of a block that a voice mixes from the source buffer: the
+    // frames of the block from `first` to `end`, where the first one plays
+    // at `position`, counted from the frame after the first one in the
+    // buffer.
+    struct SourcePart {
+        std::uint32_t first = 0;
+        std::uint32_t end = 0;
+        std::uint64_t position = 0;
+    };
+    // Mixes `part`. Gives the count of the frames that it mixed: fewer than
+    // the part has when the voice reached the end of its stop.
+    template <std::uint32_t Channels, bool Ramp>
+    std::uint32_t mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
+                                  const SourcePart& part) noexcept;
+    // Moves the play position in the sound `frames` frames on, over the end
+    // of each pass of a loop.
+    static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
     // The gain of `voice` times the pause volume of `target` at `frame` of a
     // block in which one of them ramps. It moves the gain ramp on.
     float ramp_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
@@ -195,6 +217,8 @@ class Mixer {
     std::uint32_t ramp_frames_;
     // The work buffer of a voice with a filter: one block of 2 channels.
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
+    // The frames of the voice that decodes now.
+    SourceBuffer source_buffer_;
     std::atomic<std::uint32_t> underruns_{0};
     std::atomic<std::uint32_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.

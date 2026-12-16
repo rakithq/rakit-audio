@@ -1,6 +1,7 @@
 #include "core/context.hpp"
 
 #include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
@@ -35,6 +36,20 @@
 
 namespace rakit::audio {
 namespace {
+
+// The bytes of the decoder slot of a stream: decoder_memory_size, rounded up
+// to whole memory units.
+std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
+    return codec::vorbis_memory_units(settings.decoder_memory_size) *
+           sizeof(codec::VorbisMemoryUnit);
+}
+
+// The bytes of the reader slot of a Vorbis file in memory, in whole memory
+// units.
+std::size_t reader_slot_size(const ContextSettings& settings) noexcept {
+    return codec::vorbis_memory_units(codec::vorbis_reader_slot_size(decoder_slot_size(settings))) *
+           sizeof(codec::VorbisMemoryUnit);
+}
 
 // The pools of a context, made one by one. On failure, the destructor
 // releases the ones that it has.
@@ -93,17 +108,16 @@ class PoolMaker {
 
     // The decoder and stream memory.
     std::expected<void, Error> make_sources(const ContextSettings& settings) noexcept {
-        const std::size_t units = codec::vorbis_memory_units(settings.decoder_memory_size);
-        if (units > std::numeric_limits<std::size_t>::max() / settings.max_decoders) {
-            return std::unexpected(Error::out_of_memory);
+        if (const std::expected<void, Error> decoders =
+                make_decoders(reader_slot_size(settings), settings.max_decoders, pools_.decoders);
+            !decoders) {
+            return decoders;
         }
-        const std::expected<codec::VorbisMemoryUnit*, Error> decoders =
-            allocator_.allocate_array<codec::VorbisMemoryUnit>(units * settings.max_decoders,
-                                                               RKAU_MEMORY_TAG_POOL);
-        if (!decoders) {
-            return std::unexpected(decoders.error());
+        if (const std::expected<void, Error> decoders = make_decoders(
+                decoder_slot_size(settings), settings.max_streams, pools_.stream_decoders);
+            !decoders) {
+            return decoders;
         }
-        pools_.decoders = std::span(*decoders, units * settings.max_decoders);
         const std::expected<std::uint32_t*, Error> free_decoders =
             allocator_.allocate_array<std::uint32_t>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
         if (!free_decoders) {
@@ -181,6 +195,23 @@ class PoolMaker {
         return {};
     }
 
+    // Work memory for `count` decoders of `size` bytes, a multiple of the
+    // memory unit.
+    std::expected<void, Error> make_decoders(std::size_t size, std::uint32_t count,
+                                             std::span<codec::VorbisMemoryUnit>& out) noexcept {
+        const std::size_t units = size / sizeof(codec::VorbisMemoryUnit);
+        if (units > std::numeric_limits<std::size_t>::max() / count) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const std::expected<codec::VorbisMemoryUnit*, Error> memory =
+            allocator_.allocate_array<codec::VorbisMemoryUnit>(units * count, RKAU_MEMORY_TAG_POOL);
+        if (!memory) {
+            return std::unexpected(memory.error());
+        }
+        out = std::span(*memory, units * count);
+        return {};
+    }
+
     // Gives the pools to the caller, who releases them.
     ContextPools keep() noexcept {
         kept_ = true;
@@ -215,6 +246,10 @@ class PoolMaker {
                                 const ContextPools& pools) noexcept {
         if (pools.decoders.data() != nullptr) {
             allocator.deallocate_array(pools.decoders.data(), pools.decoders.size(),
+                                       RKAU_MEMORY_TAG_POOL);
+        }
+        if (pools.stream_decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.stream_decoders.data(), pools.stream_decoders.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
         if (pools.free_decoders.data() != nullptr) {
@@ -252,13 +287,6 @@ class PoolMaker {
     ContextPools pools_;
     bool kept_ = false;
 };
-
-// The bytes of one decoder slot: decoder_memory_size, rounded up to whole
-// memory units.
-std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
-    return codec::vorbis_memory_units(settings.decoder_memory_size) *
-           sizeof(codec::VorbisMemoryUnit);
-}
 
 // How far the value of `param` moves in one second: the full range over the
 // smoothing time, or 0 (the value jumps) for no smoothing and for a speed
@@ -300,16 +328,19 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       markers_(pools.markers), mix_(allocator, settings.sample_rate, settings.channel_count),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames()),
-      streams_(settings.streams), sources_(
-                                      SourceMemory{
-                                          .decoders = std::as_writable_bytes(pools.decoders),
-                                          .decoder_stride = decoder_slot_size(settings),
-                                          .free_decoders = pools.free_decoders,
-                                          .retired_decoders = pools.retired_decoders,
-                                          .streams = pools.streams,
-                                          .readers = pools.readers,
-                                      },
-                                      streams_, pools.voices, settings.max_stream_markers),
+      streams_(settings.streams),
+      sources_(
+          SourceMemory{
+              .decoders = std::as_writable_bytes(pools.decoders),
+              .decoder_stride = reader_slot_size(settings),
+              .stream_decoders = std::as_writable_bytes(pools.stream_decoders),
+              .stream_decoder_stride = decoder_slot_size(settings),
+              .free_decoders = pools.free_decoders,
+              .retired_decoders = pools.retired_decoders,
+              .streams = pools.streams,
+              .readers = pools.readers,
+          },
+          streams_, pools.voices, settings.max_stream_markers),
       instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
                  mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
@@ -427,7 +458,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     bool needs_decoder = false;
     bool needs_stream = false;
     for (const Sound* variant : variants) {
-        needs_decoder = needs_decoder || rakit::audio::needs_decoder(variant->data.kind);
+        needs_decoder = needs_decoder || variant->data.kind == SourceKind::vorbis;
         needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
     }
     if (!sources_.can_reserve(needs_decoder, needs_stream)) {

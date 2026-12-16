@@ -55,6 +55,10 @@ class DecodedSound {
 // broken file cannot make the mix infinite.
 [[nodiscard]] float safe_sample(float value) noexcept;
 
+// Copies `count` samples from `from` to `out`, each one as safe_sample()
+// gives it.
+void copy_safe_samples(const float* from, std::size_t count, float* out) noexcept;
+
 // Why a decode failed: Error::out_of_memory, or Error::invalid_file with a
 // message for the author of the file.
 struct WavFailure {

@@ -34,6 +34,7 @@ endif()
 add_library(rakit_audio_core OBJECT
     src/codec/ima_adpcm.cpp
     src/codec/vorbis.cpp
+    src/codec/vorbis_file.cpp
     src/codec/vorbis_stb.c
     src/codec/wav.cpp
     src/codec/wav_markers.cpp

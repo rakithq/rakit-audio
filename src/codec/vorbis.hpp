@@ -39,6 +39,10 @@ struct VorbisPacket {
     const float* const* channels = nullptr;
 };
 
+// The message of the failure for a file that needs more memory.
+constexpr std::string_view vorbis_memory_message =
+    "the sound needs more decoder memory than decoder_memory_size gives";
+
 // The alignment of decoder work memory.
 constexpr std::size_t vorbis_memory_alignment = 16;
 
@@ -88,6 +92,9 @@ class VorbisDecoder {
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return channel_count_; }
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
     [[nodiscard]] std::size_t header_size() const noexcept { return header_size_; }
+    // The state of stb_vorbis (codec/vorbis_stb.h), for the shared setups of
+    // codec/vorbis_file.hpp.
+    [[nodiscard]] void* state() const noexcept { return handle_; }
 
   private:
     void* handle_ = nullptr;

@@ -12,6 +12,8 @@
  * test proves it. stb_vorbis.c itself stays the same as upstream.
  */
 
+#include "codec/vorbis_stb.h"
+
 /* All C headers that stb_vorbis.c includes come first, so that the macros
    below do not change their declarations. */
 #include <assert.h>
@@ -159,7 +161,7 @@ static void rakit_audio_vorbis_crc_(void) {}
 
 #include "../../third_party/stb_vorbis/stb_vorbis.c"
 
-/* The interface for vorbis.cpp. */
+/* The interface of vorbis_stb.h. */
 
 size_t rakit_audio_vorbis_state_size(void) {
     return sizeof(stb_vorbis);
@@ -199,4 +201,201 @@ void rakit_audio_vorbis_save(const void* decoder, void* state) {
 
 void rakit_audio_vorbis_restore(void* decoder, const void* state) {
     memcpy(decoder, state, sizeof(stb_vorbis));
+}
+
+/* The part of vorbis_decode_packet_rest() and vorbis_finish_frame() that
+   counts samples: the same steps without the audio. Gives the frames that
+   the packet gives. */
+static int rakit_audio_vorbis_count(stb_vorbis* f, int blockflag, int left_start, int right_start,
+                                    int right_end) {
+    const int size = f->blocksize[blockflag];
+    const int half = size >> 1;
+    int length = right_end;
+    int cut = 0;
+    int previous;
+    if (f->first_decode) {
+        f->current_loc = -half;
+        f->discard_samples_deferred = size - right_end;
+        f->current_loc_valid = TRUE;
+        f->first_decode = FALSE;
+    } else if (f->discard_samples_deferred) {
+        if (f->discard_samples_deferred >= right_start - left_start) {
+            f->discard_samples_deferred -= right_start - left_start;
+            left_start = right_start;
+        } else {
+            left_start += f->discard_samples_deferred;
+            f->discard_samples_deferred = 0;
+        }
+    }
+    if (f->last_seg_which == f->end_seg_with_known_loc) {
+        if (f->current_loc_valid && (f->page_flag & PAGEFLAG_last_page)) {
+            /* The last page says where the sound ends. */
+            const int64 end = (int64)f->known_loc_for_packet;
+            if (end < f->current_loc + (right_end - left_start)) {
+                cut = 1;
+                length = 0;
+                if (f->previous_length >= 0) {
+                    if (end >= f->current_loc) {
+                        length = (int)(end - f->current_loc);
+                    }
+                    length += left_start;
+                    if (length > right_end) {
+                        length = right_end;
+                    }
+                    f->current_loc += length;
+                }
+            }
+        }
+        if (!cut) {
+            f->current_loc = (int64)f->known_loc_for_packet - (half - left_start);
+            f->current_loc_valid = TRUE;
+        }
+    }
+    if (!cut && f->current_loc_valid) {
+        f->current_loc += right_start - left_start;
+    }
+    previous = f->previous_length;
+    if (previous < 0 || (previous > 0 && get_window(f, previous) == NULL)) {
+        return 0;
+    }
+    f->previous_length = length - right_start;
+    if (f->previous_length <= 0) {
+        f->previous_length = -1;
+    }
+    if (previous == 0) {
+        return 0;
+    }
+    if (length < right_start) {
+        right_start = length;
+    }
+    f->samples_output += right_start - left_start;
+    return right_start - left_start;
+}
+
+int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames) {
+    stb_vorbis* f = (stb_vorbis*)decoder;
+    stb_vorbis before;
+    int left_start;
+    int left_end;
+    int right_start;
+    int right_end;
+    int mode;
+    float** channels;
+    int error;
+    *out_frames = 0;
+    if (f->page_crc_tests >= 0) {
+        /* The search for the next page after an error decodes no audio. */
+        return rakit_audio_vorbis_decode(decoder, data, size, &channels, out_frames, &error);
+    }
+    f->stream = (uint8*)data;
+    f->stream_end = (uint8*)data + size;
+    f->error = VORBIS__no_error;
+    if (!is_whole_packet_present(f)) {
+        f->error = VORBIS__no_error;
+        return 0;
+    }
+    before = *f;
+    if (!vorbis_decode_initial(f, &left_start, &left_end, &right_start, &right_end, &mode)) {
+        /* Not an audio packet, or a broken one: the decoder finds the same
+           and knows how to go on. */
+        *f = before;
+        return rakit_audio_vorbis_decode(decoder, data, size, &channels, out_frames, &error);
+    }
+    /* flush_packet() reads each byte; a step over whole segments gives the
+       same state. */
+    do {
+        f->stream += f->bytes_in_seg;
+        f->bytes_in_seg = 0;
+    } while (next_segment(f));
+    *out_frames = rakit_audio_vorbis_count(f, f->mode_config[mode].blockflag, left_start,
+                                           right_start, right_end);
+    f->error = VORBIS__no_error;
+    return (int)(f->stream - data);
+}
+
+void rakit_audio_vorbis_share(void* state, const void* setup) {
+    stb_vorbis* to = (stb_vorbis*)state;
+    const stb_vorbis* from = (const stb_vorbis*)setup;
+    int i;
+    to->codebooks = from->codebooks;
+    to->floor_config = from->floor_config;
+    to->residue_config = from->residue_config;
+    to->mapping = from->mapping;
+    for (i = 0; i < 2; ++i) {
+        to->A[i] = from->A[i];
+        to->B[i] = from->B[i];
+        to->C[i] = from->C[i];
+        to->window[i] = from->window[i];
+        to->bit_reverse[i] = from->bit_reverse[i];
+    }
+}
+
+/* The bytes of the values of the longest floor, in multiples of 16. */
+static size_t rakit_audio_vorbis_floor_size(const stb_vorbis* f) {
+    int longest = 0;
+    int i;
+    for (i = 0; i < f->floor_count; ++i) {
+        if (f->floor_config[i].floor1.values > longest) {
+            longest = f->floor_config[i].floor1.values;
+        }
+    }
+    return (((size_t)longest * sizeof(int16)) + 15) & ~(size_t)15;
+}
+
+/* The buffers of each channel, before the temporary memory of the decode:
+   the samples of a block (blocksize_1), the half block that overlaps with
+   the next packet, and the floor. A block has 64 samples or more, so each
+   part has a multiple of 16 bytes. */
+static size_t rakit_audio_vorbis_channel_size(const stb_vorbis* f) {
+    return ((size_t)f->blocksize_1 * sizeof(float)) + ((size_t)f->blocksize_1 / 2 * sizeof(float)) +
+           rakit_audio_vorbis_floor_size(f);
+}
+
+size_t rakit_audio_vorbis_buffer_size(const void* state) {
+    const stb_vorbis* f = (const stb_vorbis*)state;
+    /* stb_vorbis rounds each of the few temporary blocks up to 8 bytes. */
+    const size_t temporary = (((size_t)f->temp_memory_required + 64) + 15) & ~(size_t)15;
+    return ((size_t)f->channels * rakit_audio_vorbis_channel_size(f)) + temporary;
+}
+
+void rakit_audio_vorbis_attach(void* decoder, const void* state, void* buffers) {
+    stb_vorbis* f = (stb_vorbis*)decoder;
+    char* next = (char*)buffers;
+    int i;
+    memcpy(decoder, state, sizeof(stb_vorbis));
+    for (i = 0; i < f->channels; ++i) {
+        const size_t block = (size_t)f->blocksize_1 * sizeof(float);
+        f->channel_buffers[i] = (float*)(void*)next;
+        f->previous_window[i] = (float*)(void*)(next + block);
+        f->finalY[i] = (int16*)(void*)(next + block + (block / 2));
+        next += rakit_audio_vorbis_channel_size(f);
+    }
+    /* A broken packet can mix samples that no packet wrote. */
+    memset(buffers, 0, (size_t)(next - (char*)buffers));
+    f->alloc.alloc_buffer = (char*)buffers;
+    f->alloc.alloc_buffer_length_in_bytes = (int)rakit_audio_vorbis_buffer_size(state);
+    f->setup_offset = (int)(next - (char*)buffers);
+    f->temp_offset = f->alloc.alloc_buffer_length_in_bytes;
+}
+
+int rakit_audio_vorbis_get_place(const void* decoder, int64_t* out_sample,
+                                 int32_t* out_previous_length) {
+    const stb_vorbis* f = (const stb_vorbis*)decoder;
+    if (f->next_seg != -1 || f->page_crc_tests >= 0 || f->first_decode || !f->current_loc_valid ||
+        f->discard_samples_deferred != 0 || f->previous_length <= 0) {
+        return 0;
+    }
+    *out_sample = f->current_loc;
+    *out_previous_length = f->previous_length;
+    return 1;
+}
+
+void rakit_audio_vorbis_set_place(void* decoder, int64_t sample, int32_t previous_length) {
+    stb_vorbis* f = (stb_vorbis*)decoder;
+    f->next_seg = -1;
+    f->first_decode = FALSE;
+    f->discard_samples_deferred = 0;
+    f->current_loc = sample;
+    f->current_loc_valid = TRUE;
+    f->previous_length = previous_length;
 }

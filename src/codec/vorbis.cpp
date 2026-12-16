@@ -1,5 +1,6 @@
 #include "codec/vorbis.hpp"
 
+#include "codec/vorbis_stb.h"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -12,18 +13,6 @@
 #include <limits>
 #include <span>
 #include <string_view>
-
-// The interface of src/codec/vorbis_stb.c, which builds stb_vorbis.
-extern "C" {
-std::size_t rakit_audio_vorbis_state_size(void);
-void* rakit_audio_vorbis_open(const unsigned char* data, int size, void* memory, int memory_size,
-                              int* out_used, int* out_error);
-void rakit_audio_vorbis_info(void* decoder, int* out_channels, unsigned int* out_sample_rate);
-int rakit_audio_vorbis_decode(void* decoder, const unsigned char* data, int size,
-                              float*** out_channels, int* out_frames, int* out_error);
-void rakit_audio_vorbis_save(const void* decoder, void* state);
-void rakit_audio_vorbis_restore(void* decoder, const void* state);
-}
 
 namespace rakit::audio::codec {
 namespace {
@@ -61,7 +50,7 @@ std::expected<VorbisDecoder, VorbisFailure> VorbisDecoder::open(std::span<std::b
     const std::size_t state_size =
         (rakit_audio_vorbis_state_size() + (memory_alignment - 1)) & ~(memory_alignment - 1);
     if (memory.size() < min_vorbis_memory_size || memory.size() < state_size + memory_alignment) {
-        return invalid("the sound needs more decoder memory than decoder_memory_size gives");
+        return invalid(vorbis_memory_message);
     }
     // stb_vorbis uses a size in multiples of 8 bytes.
     constexpr unsigned size_mask = ~7U;
@@ -80,7 +69,7 @@ std::expected<VorbisDecoder, VorbisFailure> VorbisDecoder::open(std::span<std::b
                 .need_more_data = true,
             });
         case stb_out_of_memory:
-            return invalid("the sound needs more decoder memory than decoder_memory_size gives");
+            return invalid(vorbis_memory_message);
         case stb_too_many_channels:
             return invalid("the sound must have 1 or 2 channels");
         case stb_feature_not_supported:

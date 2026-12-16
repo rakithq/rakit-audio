@@ -94,6 +94,7 @@ void Mixer::apply(const Command& command) noexcept {
         const VoiceStart& start = command.start;
         const bool fades_in = start.fade_in_frames > 0;
         const SourceStart& source = start.source;
+        const std::uint64_t frames = frame_count_of(source);
         voice = Voice{
             .sound = source.kind == SourceKind::decoded ? source.decoded : nullptr,
             .position = 0,
@@ -119,8 +120,7 @@ void Mixer::apply(const Command& command) noexcept {
             .next_marker = 0,
             .next_marker_frame =
                 start.markers.empty() ? Voice::no_marker : start.markers.front().frame,
-            // No marker passes for a voice with no markers.
-            .sound_frames = start.markers.empty() ? Voice::no_marker : frame_count_of(source),
+            .sound_frames = frames == 0 ? Voice::unknown_length : frames,
             .marker_passes = 0,
             .played = false,
             .frame = 0,
@@ -132,6 +132,7 @@ void Mixer::apply(const Command& command) noexcept {
             .pans_start = start.pans,
             .pans_end = start.pans,
             .pans_left = 0,
+            .behind = 0,
         };
         voice.filter.start(static_cast<double>(start.low_pass_hz),
                            static_cast<double>(start.high_pass_hz), sample_rate_, ramp_frames_);
@@ -266,11 +267,17 @@ void Mixer::mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target,
     // compiler knows the layout of the frames, and the loop of a voice whose
     // values do not change does no ramp work.
     const bool ramp = target.pause_step != 0.0F || slot.voice.gain_left > 0;
-    if (slot.voice.sound == nullptr) {
+    if (slot.voice.sound == nullptr && slot.voice.source.channel_count() == 2) {
         if (ramp) {
-            mix_source<true>(slot, target, stride);
+            mix_source<2, true>(slot, target, stride);
         } else {
-            mix_source<false>(slot, target, stride);
+            mix_source<2, false>(slot, target, stride);
+        }
+    } else if (slot.voice.sound == nullptr) {
+        if (ramp) {
+            mix_source<1, true>(slot, target, stride);
+        } else {
+            mix_source<1, false>(slot, target, stride);
         }
     } else if (slot.voice.sound->channel_count() == 2) {
         if (ramp) {
@@ -347,71 +354,132 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
     }
 }
 
-template <bool Ramp>
-void Mixer::mix_source(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept {
-    Voice& voice = slot.voice;
-    VoiceSource& source = voice.source;
-    const std::uint32_t frame_count = target.frames;
-    const SourceState state = source.resume();
-    if (state == SourceState::ended) {
-        // The end of the sound, also a sound with no frames.
-        finish(slot);
-        return;
+void Mixer::move_frame(Voice& voice, std::uint64_t frames) noexcept {
+    voice.frame += frames;
+    if (voice.loop && voice.frame >= voice.sound_frames) {
+        voice.marker_passes += static_cast<std::uint32_t>(voice.frame / voice.sound_frames);
+        voice.frame %= voice.sound_frames;
     }
-    if (state == SourceState::late) {
-        underrun(slot, frame_count);
-        return;
-    }
-    voice.late = false;
+}
+
+template <std::uint32_t Channels, bool Ramp>
+std::uint32_t Mixer::mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
+                                     const SourcePart& part) noexcept {
     constexpr float fraction_scale = 1.0F / 4294967296.0F;
+    // The same resampler as for decoded samples, on the four frames around
+    // the play position.
+    const auto sample_at = [](const float* before, std::uint64_t position) noexcept {
+        const float* first = before + (position >> position_fraction_bits);
+        const std::uint64_t fraction = position & position_fraction_mask;
+        return fraction == 0 ? first[1]
+                             : hermite(first[0], first[1], first[2], first[3],
+                                       static_cast<float>(fraction) * fraction_scale);
+    };
     // Locals, so that the writes to the buffer cannot change them.
-    float* const buffer = target.buffer;
-    const std::size_t channel_count = stride;
-    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+    const float* const left = source_buffer_.left.data();
+    const float* const right = source_buffer_.right.data();
+    const std::uint64_t step = voice.step;
+    std::uint64_t position = part.position;
+    float* out = target.buffer + (std::size_t{part.first} * stride);
+    const std::uint32_t count = part.end - part.first;
+    if (!Ramp && voice.ramp_left == 0 && !voice.stopping) {
+        const float gain = voice.gain * voice.fade;
+        for (std::uint32_t index = 0; index < count; ++index) {
+            const float value = sample_at(left, position);
+            out[0] += value * gain;
+            out[1] += (Channels == 2 ? sample_at(right, position) : value) * gain;
+            out += stride;
+            position += step;
+        }
+        return count;
+    }
+    for (std::uint32_t index = 0; index < count; ++index) {
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
             --voice.ramp_left;
             voice.fade =
                 ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
         }
-        // The same resampler as for decoded samples, on the four frames
-        // around the play position.
-        const FrameWindow& frames = source.window();
-        const float fraction =
-            static_cast<float>(voice.position & position_fraction_mask) * fraction_scale;
-        const float left =
-            hermite(frames[0].left, frames[1].left, frames[2].left, frames[3].left, fraction);
-        const float right =
-            hermite(frames[0].right, frames[1].right, frames[2].right, frames[3].right, fraction);
-        const float gain = (Ramp ? ramp_gain(voice, target, frame) : voice.gain) * voice.fade;
-        float* out = buffer + (std::size_t{frame} * channel_count);
-        out[0] += left * gain;
-        out[1] += right * gain;
-        voice.position += voice.step;
+        const float gain =
+            (Ramp ? ramp_gain(voice, target, part.first + index) : voice.gain) * voice.fade;
+        const float value = sample_at(left, position);
+        out[0] += value * gain;
+        out[1] += (Channels == 2 ? sample_at(right, position) : value) * gain;
+        out += stride;
+        position += step;
         if (voice.stopping && voice.ramp_left == 0) {
+            return index + 1;
+        }
+    }
+    return count;
+}
+
+template <std::uint32_t Channels, bool Ramp>
+void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept {
+    Voice& voice = slot.voice;
+    VoiceSource& source = voice.source;
+    constexpr std::uint64_t one_frame = std::uint64_t{1} << position_fraction_bits;
+    constexpr std::uint64_t max_position =
+        (std::uint64_t{SourceBuffer::max_advance} << position_fraction_bits) |
+        position_fraction_mask;
+    std::uint32_t done = 0;
+    // A part that moves the source on can have no frame of the block.
+    while (done < target.frames || voice.behind > 0) {
+        // The positions count from the frame that the source is at. A part
+        // ends with the block, or where its next frame would play after the
+        // frames that one read gives.
+        const std::uint64_t start =
+            (std::uint64_t{voice.behind} << position_fraction_bits) | voice.position;
+        SourcePart part{.first = done, .end = target.frames, .position = start};
+        if (start > max_position) {
+            part.end = done;
+        } else if (voice.step > 0) {
+            part.end = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                target.frames, done + ((max_position - start) / voice.step) + 1));
+        }
+        const std::uint64_t whole =
+            (start + (voice.step * (part.end - part.first))) >> position_fraction_bits;
+        const auto wanted =
+            static_cast<std::uint32_t>(std::min<std::uint64_t>(whole, SourceBuffer::max_advance));
+        const SourceRead read = source.read(source_buffer_, wanted);
+        const bool late = !read.ended && read.frames < wanted + SourceBuffer::frames_ahead;
+        // The frames where the voice can play. While more frames come, the
+        // resampler needs the two frames after the play position.
+        const std::uint32_t playable =
+            late ? read.frames - std::min(read.frames, SourceBuffer::frames_ahead - 1)
+                 : read.frames;
+        if (start >= playable * one_frame) {
+            part.end = part.first;
+        } else if (voice.step > 0) {
+            part.end = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                part.end, part.first + (((playable * one_frame) - 1 - start) / voice.step) + 1));
+        }
+        voice.late = voice.late && part.end == part.first;
+        const std::uint32_t mixed = mix_source_part<Channels, Ramp>(voice, target, stride, part);
+        done += mixed;
+        if (voice.stopping && voice.ramp_left == 0) {
+            // The markers up to the last frame that played.
+            move_frame(voice, ((start + (voice.step * (mixed - 1))) >> position_fraction_bits) -
+                                  voice.behind);
             finish(slot);
             return;
         }
-        const auto whole_frames =
-            static_cast<std::uint32_t>(voice.position >> position_fraction_bits);
-        voice.position &= position_fraction_mask;
-        if (whole_frames > 0) {
-            // The voice finishes right after its last frame, so that the next
-            // update sees the end.
-            const SourceState moved = source.advance(whole_frames);
-            if (moved == SourceState::ended) {
-                end_source(slot);
-                return;
-            }
-            voice.frame += whole_frames;
-            if (voice.loop && voice.frame >= voice.sound_frames) {
-                voice.marker_passes += static_cast<std::uint32_t>(voice.frame / voice.sound_frames);
-                voice.frame %= voice.sound_frames;
-            }
-            if (moved == SourceState::late) {
-                underrun(slot, frame_count - frame - 1);
-                return;
-            }
+        const std::uint64_t end = start + (voice.step * mixed);
+        const auto end_frame = static_cast<std::uint32_t>(end >> position_fraction_bits);
+        // The voice finishes right after its last frame, so that the next
+        // update sees the end.
+        if (read.ended && end_frame >= read.frames) {
+            end_source(slot);
+            return;
+        }
+        move_frame(voice, end_frame - voice.behind);
+        const std::uint32_t advance = std::min(late ? playable : wanted, end_frame);
+        source.advance(source_buffer_, advance);
+        voice.behind = end_frame - advance;
+        voice.position = end & position_fraction_mask;
+        if (late) {
+            underrun(slot, target.frames - done);
+            return;
         }
     }
 }

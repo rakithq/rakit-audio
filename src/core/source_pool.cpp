@@ -198,11 +198,6 @@ SourcePool::SourcePool(const SourceMemory& memory, StreamCalls& streams,
     }
 }
 
-std::span<std::byte> SourcePool::decoder_memory(std::uint32_t decoder) const noexcept {
-    return memory_.decoders.subspan(std::size_t{decoder} * memory_.decoder_stride,
-                                    memory_.decoder_stride);
-}
-
 bool SourcePool::can_reserve(bool decoder, bool stream) const noexcept {
     return (!decoder || free_decoder_count_ > 0) &&
            (!stream || first_free_stream_ != SourceTicket::none);
@@ -210,16 +205,12 @@ bool SourcePool::can_reserve(bool decoder, bool stream) const noexcept {
 
 std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) noexcept {
     SourceTicket ticket;
-    if (!needs_decoder(sound.kind)) {
-        return ticket;
-    }
-    // A stream gets a decoder too: its format is known only after its first
-    // block.
-    if (free_decoder_count_ == 0 ||
-        (sound.kind == SourceKind::stream && first_free_stream_ == SourceTicket::none)) {
+    if (!can_reserve(sound.kind == SourceKind::vorbis, sound.kind == SourceKind::stream)) {
         return std::unexpected(Error::pool_full);
     }
-    ticket.decoder = memory_.free_decoders[--free_decoder_count_];
+    if (sound.kind == SourceKind::vorbis) {
+        ticket.decoder = memory_.free_decoders[--free_decoder_count_];
+    }
     if (sound.kind == SourceKind::stream) {
         ticket.stream = first_free_stream_;
         StreamReader& reader = memory_.readers[ticket.stream];
@@ -241,17 +232,11 @@ SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loo
     case SourceKind::ima:
         start.ima = &sound.ima;
         return start;
-    case SourceKind::vorbis: {
-        // The load checked the file with a decoder of the same size.
-        const std::expected<codec::VorbisDecoder, codec::VorbisFailure> decoder =
-            codec::VorbisDecoder::open(decoder_memory(ticket.decoder), sound.file);
-        if (!decoder) {
-            return std::unexpected(Prepare::failed);
-        }
-        start.decoder = *decoder;
-        start.file = sound.file;
+    case SourceKind::vorbis:
+        start.vorbis = sound.vorbis;
+        start.reader_memory = memory_.decoders.subspan(
+            std::size_t{ticket.decoder} * memory_.decoder_stride, memory_.decoder_stride);
         return start;
-    }
     case SourceKind::stream: {
         if (const std::expected<void, Prepare> prepared = prepare_stream(ticket, sound, loop);
             !prepared) {
@@ -321,7 +306,7 @@ SourcePool::prepare_stream(const SourceTicket& ticket, const SoundData& sound, b
     return {};
 }
 
-std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket) noexcept {
+std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket) const noexcept {
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
     const std::expected<std::size_t, Prepare> prefix = done_prefix(slot);
@@ -338,7 +323,11 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket)
     }
     const std::expected<std::uint64_t, Prepare> header =
         codec::is_ogg(bytes)
-            ? read_vorbis_header(bytes, decoder_memory(ticket.decoder), slot, reader)
+            ? read_vorbis_header(bytes,
+                                 memory_.stream_decoders.subspan(std::size_t{ticket.stream} *
+                                                                     memory_.stream_decoder_stride,
+                                                                 memory_.stream_decoder_stride),
+                                 slot, reader)
             : read_wav_header(bytes, slot, reader);
     if (!header) {
         return std::unexpected(header.error() == Prepare::wait && !can_grow ? Prepare::failed

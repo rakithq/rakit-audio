@@ -15,7 +15,7 @@
 
 namespace rakit::audio {
 
-// The decoder and stream slots that one play uses.
+// The decoder or stream slot that one play uses.
 struct SourceTicket {
     static constexpr std::uint32_t none = 0xFFFFFFFFU;
     std::uint32_t decoder = none;
@@ -79,9 +79,14 @@ using StreamWarning = void (*)(void* user_data, std::string_view path,
 
 // The fixed-size memory of the source pool, from the host allocator.
 struct SourceMemory {
-    // max_decoders slots of decoder_stride bytes.
+    // The memory of the readers of the Vorbis files in memory: max_decoders
+    // slots of decoder_stride bytes.
     std::span<std::byte> decoders;
     std::size_t decoder_stride = 0;
+    // The memory of the Vorbis decoders of the streams, one for each stream:
+    // a stream has its own setup tables, as only its header tells them.
+    std::span<std::byte> stream_decoders;
+    std::size_t stream_decoder_stride = 0;
     std::span<std::uint32_t> free_decoders;
     // One for each decoder.
     std::span<Retired> retired_decoders;
@@ -90,8 +95,8 @@ struct SourceMemory {
 };
 
 // The decoders and the streams of the voices, on the game thread: it opens
-// decoders and streams before a voice starts (the setup work stays off the
-// audio thread), sends the reads of the streams, and closes them after their
+// streams before a voice starts (the setup work stays off the audio
+// thread), sends the reads of the streams, and closes them after their
 // voices finished.
 class SourcePool {
   public:
@@ -100,13 +105,14 @@ class SourcePool {
     SourcePool(const SourceMemory& memory, StreamCalls& streams, std::span<const VoiceSlot> voices,
                std::uint32_t max_stream_markers) noexcept;
 
-    // True when a decoder, and a stream when `stream` is true, are free.
+    // True when a decoder is free or `decoder` is false, and a stream is
+    // free or `stream` is false.
     [[nodiscard]] bool can_reserve(bool decoder, bool stream) const noexcept;
     // Takes the slots that a play of `sound` needs. Gives Error::pool_full
     // when no decoder or no stream is free.
     [[nodiscard]] std::expected<SourceTicket, Error> reserve(const SoundData& sound) noexcept;
-    // Makes the source of a play ready to start: opens its decoder or its
-    // stream, and gives the start of its voice. A stream is ready when its
+    // Makes the source of a play ready to start: opens its stream, and gives
+    // the start of its voice. A stream is ready when its
     // header is read and its first blocks are done.
     [[nodiscard]] std::expected<SourceStart, Prepare>
     prepare(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
@@ -133,10 +139,10 @@ class SourcePool {
     void report_marker_problems(StreamWarning warn, void* user_data) noexcept;
 
   private:
-    [[nodiscard]] std::span<std::byte> decoder_memory(std::uint32_t decoder) const noexcept;
     [[nodiscard]] std::expected<void, Prepare>
     prepare_stream(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
-    [[nodiscard]] std::expected<void, Prepare> read_header(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare>
+    read_header(const SourceTicket& ticket) const noexcept;
     // Reads the markers of a WAV stream: sends the read of the chunks after
     // its samples, and makes the markers when it is done. Gives
     // Prepare::wait while the read is pending.

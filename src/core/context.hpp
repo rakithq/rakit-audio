@@ -61,6 +61,7 @@ struct ContextPools {
     std::span<std::uint32_t> free_voices;
     std::span<Command> commands;
     std::span<codec::VorbisMemoryUnit> decoders;
+    std::span<codec::VorbisMemoryUnit> stream_decoders;
     std::span<std::uint32_t> free_decoders;
     std::span<Retired> retired_decoders;
     std::span<StreamSlot> streams;

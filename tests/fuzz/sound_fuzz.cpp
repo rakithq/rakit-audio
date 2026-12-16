@@ -1,6 +1,7 @@
 #include "sound_fuzz.hpp"
 
 #include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
 #include "core/host_allocator.hpp"
 #include "rakit_audio.h"
@@ -104,6 +105,68 @@ bool decode_like_a_stream(const audio::codec::VorbisDecoder& decoder, std::strin
     return true;
 }
 
+// The samples of the packets that `next` gives, up to the end of the file.
+template <class Next> std::vector<float> all_samples(std::uint32_t channels, const Next& next) {
+    std::vector<float> samples;
+    for (;;) {
+        const audio::codec::VorbisPacket packet = next();
+        if (packet.bytes_used == 0) {
+            return samples;
+        }
+        for (std::uint32_t frame = 0; frame < packet.frame_count; ++frame) {
+            for (std::uint32_t channel = 0; channel < channels; ++channel) {
+                samples.push_back(audio::codec::safe_sample(packet.channels[channel][frame]));
+            }
+        }
+    }
+}
+
+// A reader with shared tables gives the samples of a decoder of its own, also
+// for a broken file: the walk over the packets, which decodes no audio, finds
+// the same packets and frames. After a seek, only the count of the frames is
+// the same: a broken packet can play a rest of the packets before it, which
+// the seek did not decode.
+bool check_reader(const audio::codec::VorbisDecoder& decoder, std::string_view bytes) {
+    const std::uint32_t channels = decoder.channel_count();
+    std::size_t offset = decoder.header_size();
+    const std::vector<float> wanted = all_samples(channels, [&] {
+        const audio::codec::VorbisPacket packet = decoder.decode(bytes.substr(offset));
+        offset += packet.bytes_used;
+        return packet;
+    });
+    decoder.restart();
+    std::vector<audio::codec::VorbisMemoryUnit> units;
+    const std::span<std::byte> work = work_memory(units);
+    CountingAllocator allocator;
+    const rkau_allocator callbacks = allocator.interface();
+    bool passed = true;
+    {
+        const auto setup =
+            audio::codec::VorbisSetup::make(bytes, work_size, HostAllocator(callbacks), 3);
+        if (!setup || !setup->fits(bytes)) {
+            return false;
+        }
+        const auto file =
+            audio::codec::VorbisFile::open(bytes, *setup, work, HostAllocator(callbacks), 3);
+        if (!file || file->frame_count() * channels != wanted.size()) {
+            return false;
+        }
+        std::vector<audio::codec::VorbisMemoryUnit> memory(
+            audio::codec::vorbis_memory_units(file->reader_memory_size()));
+        audio::codec::VorbisReader reader;
+        reader.start(*file, std::as_writable_bytes(std::span(memory)));
+        const auto next = [&reader] { return reader.next(); };
+        passed = all_samples(channels, next) == wanted;
+        for (const std::uint64_t part : {1U, 2U, 5U, 7U}) {
+            const std::uint64_t frame = file->frame_count() * part / 8;
+            const std::uint64_t before = reader.seek(frame);
+            const std::vector<float> rest = all_samples(channels, next);
+            passed = passed && rest.size() == ((file->frame_count() - frame) + before) * channels;
+        }
+    }
+    return passed && allocator.live_allocations() == 0 && allocator.errors() == 0;
+}
+
 bool check_vorbis(std::string_view bytes) {
     std::vector<audio::codec::VorbisMemoryUnit> units;
     const std::span<std::byte> memory = work_memory(units);
@@ -116,7 +179,8 @@ bool check_vorbis(std::string_view bytes) {
     }
     passed = passed && allocator.live_allocations() == 0 && allocator.errors() == 0;
     const auto decoder = audio::codec::VorbisDecoder::open(memory, bytes);
-    return passed && (!decoder || decode_like_a_stream(*decoder, bytes));
+    return passed &&
+           (!decoder || (check_reader(*decoder, bytes) && decode_like_a_stream(*decoder, bytes)));
 }
 
 // Plays the file in a context in each load mode, two of them looped, and

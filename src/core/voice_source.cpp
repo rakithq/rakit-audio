@@ -25,10 +25,8 @@ void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
         exhausted_ = true;
         break;
     case SourceKind::vorbis:
-        decoder_ = start.decoder;
-        file_ = start.file;
-        file_offset_ = decoder_.header_size();
-        channel_count_ = decoder_.channel_count();
+        reader_.start(*start.vorbis, start.reader_memory);
+        channel_count_ = start.vorbis->channel_count();
         break;
     case SourceKind::ima:
         ima_sound_ = start.ima;
@@ -44,91 +42,117 @@ void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
     }
 }
 
-SourceState VoiceSource::resume() noexcept {
-    // The window has the frame before the play position at 0, the one at it
-    // at 1, and the two after it.
-    constexpr std::uint32_t frames_ahead = 3;
-    for (;;) {
-        while (!exhausted_ && ahead_ < frames_ahead) {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): ahead_ < 3.
-            const Read read_result = read(window_frames_[1 + ahead_]);
-            if (read_result == Read::late) {
-                return SourceState::late;
-            }
-            if (read_result == Read::end) {
-                exhausted_ = true;
-            } else {
-                ++ahead_;
-            }
+SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexcept {
+    float* const left = buffer.left.data();
+    float* const right = buffer.right.data();
+    std::ranges::transform(window_, left, &Frame::left);
+    std::ranges::transform(window_, right, &Frame::right);
+    const std::uint32_t wanted = advance + SourceBuffer::frames_ahead;
+    while (!exhausted_ && ahead_ < wanted) {
+        std::uint32_t count = wanted - ahead_;
+        const Read result = read_run(left + 1 + ahead_, right + 1 + ahead_, count);
+        if (result == Read::late) {
+            return SourceRead{.frames = ahead_, .ended = false};
         }
-        if (ahead_ == 0) {
-            // No frame at the play position: the sound ended.
-            return SourceState::ended;
+        if (result == Read::end) {
+            exhausted_ = true;
+        } else {
+            ahead_ += count;
         }
-        if (pending_ == 0) {
-            return SourceState::ready;
-        }
-        // One frame on. The voice finishes right after its last frame.
-        window_frames_[0] = window_frames_[1];
-        window_frames_[1] = window_frames_[2];
-        window_frames_[2] = window_frames_[3];
-        window_frames_[3] = Frame{};
-        --ahead_;
-        --pending_;
-        if (ahead_ == 0) {
-            return SourceState::ended;
-        }
+    }
+    if (ahead_ < wanted) {
+        // Silence after the last frame.
+        const std::size_t silent = wanted - ahead_;
+        std::fill_n(left + 1 + ahead_, silent, 0.0F);
+        std::fill_n(right + 1 + ahead_, silent, 0.0F);
+    }
+    return SourceRead{.frames = ahead_, .ended = exhausted_};
+}
+
+void VoiceSource::advance(const SourceBuffer& buffer, std::uint32_t frames) noexcept {
+    ahead_ -= frames;
+    const float* left = buffer.left.data() + frames;
+    const float* right = buffer.right.data() + frames;
+    // The frame before the play position, and the frames that it has.
+    std::size_t known = std::size_t{ahead_} + 1;
+    for (Frame& frame : window_) {
+        frame = known > 0 ? Frame{.left = *left++, .right = *right++} : Frame{};
+        known -= known > 0 ? 1 : 0;
     }
 }
 
-VoiceSource::Read VoiceSource::read(Frame& out) noexcept {
+VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t& count) noexcept {
+    if (kind_ == SourceKind::vorbis ||
+        (kind_ == SourceKind::stream && stream_->format == StreamFormat::vorbis)) {
+        if (const Read result = next_packet(); result != Read::frame) {
+            return result;
+        }
+        count = std::min(count, packet_frames_ - packet_index_);
+        codec::copy_safe_samples(&packet_[0][packet_index_], count, left);
+        if (channel_count_ == 2) {
+            codec::copy_safe_samples(&packet_[1][packet_index_], count, right);
+        } else {
+            std::copy_n(left, count, right);
+        }
+        packet_index_ += count;
+        return Read::frame;
+    }
+    const std::uint32_t wanted = count;
+    for (count = 0; count < wanted; ++count) {
+        Frame frame;
+        if (const Read result = read_frame(frame); result != Read::frame) {
+            // The frames before it come first; the next read gives the same
+            // result again.
+            return count > 0 ? Read::frame : result;
+        }
+        left[count] = frame.left;
+        right[count] = frame.right;
+    }
+    return Read::frame;
+}
+
+VoiceSource::Read VoiceSource::read_frame(Frame& out) noexcept {
     switch (kind_) {
-    case SourceKind::decoded:
-        return Read::end;
-    case SourceKind::vorbis:
-        return read_vorbis(out);
     case SourceKind::ima:
         return read_ima(out);
     case SourceKind::stream:
-        return stream_->format == StreamFormat::wav ? read_stream_wav(out)
-                                                    : read_stream_vorbis(out);
+        return read_stream_wav(out);
+    case SourceKind::decoded:
+    case SourceKind::vorbis:
+        break;
     }
     return Read::end;
 }
 
-void VoiceSource::set_window(const codec::VorbisPacket& packet) noexcept {
-    window_ = packet.channels;
-    window_count_ = packet.frame_count;
-    window_index_ = 0;
+void VoiceSource::set_packet(const codec::VorbisPacket& packet) noexcept {
+    packet_ = packet.channels;
+    packet_frames_ = packet.frame_count;
+    packet_index_ = 0;
     pass_frames_ += packet.frame_count;
 }
 
-void VoiceSource::window_frame(Frame& out) noexcept {
-    const float left = codec::safe_sample(window_[0][window_index_]);
-    const float right = channel_count_ == 2 ? codec::safe_sample(window_[1][window_index_]) : left;
-    out = Frame{.left = left, .right = right};
-    ++window_index_;
+VoiceSource::Read VoiceSource::next_packet() noexcept {
+    while (packet_index_ >= packet_frames_) {
+        const Read result = kind_ == SourceKind::vorbis ? next_file_packet() : next_stream_packet();
+        if (result != Read::frame) {
+            return result;
+        }
+    }
+    return Read::frame;
 }
 
-VoiceSource::Read VoiceSource::read_vorbis(Frame& out) noexcept {
-    while (window_index_ >= window_count_) {
-        const codec::VorbisPacket packet = file_offset_ < file_.size()
-                                               ? decoder_.decode(file_.substr(file_offset_))
-                                               : codec::VorbisPacket{};
-        if (packet.bytes_used == 0) {
-            // The end of the file, or a last packet that is not complete.
-            if (!loop_ || pass_frames_ == 0) {
-                return Read::end;
-            }
-            decoder_.restart();
-            file_offset_ = decoder_.header_size();
-            pass_frames_ = 0;
-            continue;
-        }
-        file_offset_ += packet.bytes_used;
-        set_window(packet);
+VoiceSource::Read VoiceSource::next_file_packet() noexcept {
+    const codec::VorbisPacket packet = reader_.next();
+    if (packet.bytes_used > 0) {
+        set_packet(packet);
+        return Read::frame;
     }
-    window_frame(out);
+    // The end of the file, or a last packet that is not complete.
+    if (!loop_ || pass_frames_ == 0) {
+        return Read::end;
+    }
+    reader_.seek(0);
+    pass_frames_ = 0;
     return Read::frame;
 }
 
@@ -260,8 +284,8 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
     block_ = static_cast<std::uint32_t>((block_ + 1) % stream_->blocks.size());
     offset_ = 0;
     pass_frames_ = 0;
-    window_count_ = 0;
-    window_index_ = 0;
+    packet_frames_ = 0;
+    packet_index_ = 0;
     if (stream_->format == StreamFormat::vorbis) {
         decoder_.restart();
     }
@@ -392,39 +416,33 @@ VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
     return Read::frame;
 }
 
-VoiceSource::Read VoiceSource::read_stream_vorbis(Frame& out) noexcept {
-    while (window_index_ >= window_count_) {
-        if (at_pass_end()) {
-            if (const Read passed = next_pass(); passed != Read::frame) {
-                return passed;
-            }
-            continue;
-        }
-        ByteView view;
-        const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::late) {
-            return Read::late;
-        }
-        if (bytes == Bytes::failed) {
+VoiceSource::Read VoiceSource::next_stream_packet() noexcept {
+    if (at_pass_end()) {
+        return next_pass();
+    }
+    ByteView view;
+    const Bytes bytes = stream_bytes(view);
+    if (bytes == Bytes::late) {
+        return Read::late;
+    }
+    if (bytes == Bytes::failed) {
+        return Read::end;
+    }
+    const codec::VorbisPacket packet = decoder_.decode(std::string_view(view.data, view.size));
+    if (packet.bytes_used == 0) {
+        if (view.includes_next) {
+            // The packet is larger than a block: the stream cannot play.
             return Read::end;
         }
-        const codec::VorbisPacket packet = decoder_.decode(std::string_view(view.data, view.size));
-        if (packet.bytes_used == 0) {
-            if (view.includes_next) {
-                // The packet is larger than a block: the stream cannot play.
-                return Read::end;
-            }
-            if (stream_->blocks[block_].pass_end) {
-                // A last packet that is not complete: the pass ends here.
-                consume(view.size);
-                continue;
-            }
-            return Read::late;
+        if (stream_->blocks[block_].pass_end) {
+            // A last packet that is not complete: the pass ends here.
+            consume(view.size);
+            return Read::frame;
         }
-        consume(packet.bytes_used);
-        set_window(packet);
+        return Read::late;
     }
-    window_frame(out);
+    consume(packet.bytes_used);
+    set_packet(packet);
     return Read::frame;
 }
 
