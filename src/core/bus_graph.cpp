@@ -1,5 +1,6 @@
 #include "core/bus_graph.hpp"
 
+#include "core/bus_value.hpp"
 #include "core/effects.hpp"
 #include "core/reverb.hpp"
 
@@ -65,6 +66,35 @@ void BusGraph::set_paused(std::uint32_t bus, bool paused) noexcept {
 void BusGraph::set_ducking(std::uint32_t bus, float gain, std::uint32_t ramp_frames) noexcept {
     if (bus < buses_.size()) {
         buses_[bus].ducking.move_to(gain, ramp_frames);
+    }
+}
+
+void BusGraph::set_value(std::uint32_t bus, BusValue kind, double value,
+                         std::uint32_t ramp_frames) noexcept {
+    if (bus >= buses_.size()) {
+        return;
+    }
+    BusState& state = buses_[bus];
+    switch (kind) {
+    case BusValue::volume:
+        state.volume.move_to(static_cast<float>(value), ramp_frames);
+        break;
+    case BusValue::low_pass:
+        state.low_pass.set_cutoff(value, ramp_frames);
+        break;
+    case BusValue::high_pass:
+        state.high_pass.set_cutoff(value, ramp_frames);
+        break;
+    case BusValue::reverb_decay:
+        if (state.reverb != nullptr) {
+            state.reverb->set_decay_seconds(value, ramp_frames);
+        }
+        break;
+    case BusValue::reverb_damping:
+        if (state.reverb != nullptr) {
+            state.reverb->set_damping(value, ramp_frames);
+        }
+        break;
     }
 }
 
@@ -166,10 +196,12 @@ void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) 
 }
 
 bool BusGraph::is_idle(const BusState& bus) noexcept {
-    // A bus in a volume ramp works on, so that the ramp moves on.
-    return bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
-           (bus.reverb == nullptr || bus.reverb->is_silent()) && !bus.volume.is_moving() &&
-           !bus.ducking.is_moving();
+    // A bus with a value that moves works on, so that the move goes on.
+    const bool moves = bus.high_pass.is_moving() || bus.low_pass.is_moving() ||
+                       (bus.reverb != nullptr && bus.reverb->is_moving()) ||
+                       bus.volume.is_moving() || bus.ducking.is_moving();
+    return !moves && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
+           (bus.reverb == nullptr || bus.reverb->is_silent());
 }
 
 void BusGraph::add(const float* buffer, float gain, std::uint32_t target) noexcept {

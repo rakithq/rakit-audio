@@ -122,7 +122,8 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
   ms that the output did not play yet: 2 dB for 12 dB in 500 ms. In a game
   with less than 10 updates in a second, the attack and the release take
   longer than their settings.
-- The reverb settings and the levels of the sends are constant for now.
-  Snapshots and game parameters that change them are later tickets.
+- The room size, the pre-delay and the levels of the sends are constant for
+  now (amended 2026-12-16: snapshots change the decay and the damping, ADR
+  0015).
 - Reverb from the level geometry, and impulse response files, are not part
   of this decision.

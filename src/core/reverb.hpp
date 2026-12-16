@@ -56,6 +56,16 @@ class Reverb {
     // The echoes play on all channels except these two.
     void process(float* frames, std::uint32_t frame_count) noexcept;
 
+    // Moves the decay time or the damping to a new value, in the limits of the
+    // mix file, over `frames` frames, 1 or more. The tail that plays takes
+    // the new value too. The gains of the lines move in a straight line, so
+    // the tail stays stable and does not click.
+    void set_decay_seconds(double decay_seconds, std::uint32_t frames) noexcept;
+    void set_damping(double damping, std::uint32_t frames) noexcept;
+
+    // True while a change of a setting needs more frames.
+    [[nodiscard]] bool is_moving() const noexcept { return frames_left_ > 0; }
+
     // True when silence in gives silence out: the tail ended, and all
     // memory is zero.
     [[nodiscard]] bool is_silent() const noexcept { return frames_to_silence_ == 0; }
@@ -86,19 +96,43 @@ class Reverb {
         std::array<Ring, diffuser_count> diffusers;
     };
 
+    // The numbers that the decay time and the damping give.
+    struct Levels {
+        // The low-pass filter of each line, as the part of its state that
+        // stays for each frame.
+        std::array<float, line_count> damping{};
+        // The gain of each line.
+        std::array<float, line_count> gains{};
+        float output_gain = 0.0F;
+    };
+
+    // The levels of the settings of now.
+    [[nodiscard]] Levels find_levels() const noexcept;
+    // Moves levels_ to the levels of the settings over `frames` frames.
+    void move_levels(std::uint32_t frames) noexcept;
+    // Moves levels_ on by one frame.
+    void step_levels() noexcept;
+    // process() for frames in which the levels all move, or all stay.
+    template <bool Moving> void run(float* frames, std::uint32_t frame_count) noexcept;
+
     // The sample of one input of the network for `sample`. It adds the size
     // of each value that it writes to `written`.
     static float diffuse(Input& input, float sample, float& written) noexcept;
 
     std::uint32_t channel_count_;
-    float output_gain_ = 0.0F;
+    double sample_rate_;
+    double decay_seconds_;
+    double damping_;
     std::array<Input, input_count> inputs_;
     std::array<Ring, line_count> lines_;
-    // The low-pass filter of each line, as the part of its state that stays
-    // for each frame, its state, and the gain of the line.
-    std::array<float, line_count> damping_{};
+    // The state of the low-pass filter of each line.
     std::array<float, line_count> damped_{};
-    std::array<float, line_count> gains_{};
+    // The levels of now, the ones at the end of a move, the change for each
+    // frame, and the frames left.
+    Levels levels_;
+    Levels target_;
+    Levels step_;
+    std::uint32_t frames_left_ = 0;
     // The frames after which a sample has left all rings, and the frames left
     // until that when each value that the reverb writes is zero.
     std::uint32_t memory_frames_ = 0;

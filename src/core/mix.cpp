@@ -1,6 +1,7 @@
 #include "core/mix.hpp"
 
 #include "core/bus_graph.hpp"
+#include "core/bus_value.hpp"
 #include "core/command_queue.hpp"
 #include "core/decibels.hpp"
 #include "core/diagnostics.hpp"
@@ -9,6 +10,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/reverb.hpp"
+#include "core/snapshots.hpp"
 #include "data/mix_reader.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
@@ -24,13 +26,61 @@
 #include <string_view>
 
 namespace rakit::audio {
+namespace {
+
+// The value of a key of the mix file in the unit of the bus graph: a gain
+// for a volume in dB.
+double unit_value(BusValue kind, double value) noexcept {
+    return kind == BusValue::volume ? static_cast<double>(gain_of_db(value)) : value;
+}
+
+// The value `kind` of `bus` in the mix file, as the base of the snapshots.
+BlendedValue base_value(const data::BusDefinition& bus, std::uint32_t bus_index, BusValue kind,
+                        double sample_rate) noexcept {
+    double base = 0.0;
+    // Where the fades start: at the base, or at a fully open filter.
+    double start = 0.0;
+    switch (kind) {
+    case BusValue::volume:
+        base = unit_value(kind, bus.volume_db);
+        start = base;
+        break;
+    case BusValue::low_pass:
+        base = bus.low_pass_hz;
+        start = base > 0.0 ? base : max_cutoff_hz(sample_rate);
+        break;
+    case BusValue::high_pass:
+        base = bus.high_pass_hz;
+        start = base > 0.0 ? base : min_cutoff_hz;
+        break;
+    case BusValue::reverb_decay:
+        base = bus.reverb.decay_seconds;
+        start = base;
+        break;
+    case BusValue::reverb_damping:
+        base = bus.reverb.damping;
+        start = base;
+        break;
+    }
+    BlendedValue value;
+    value.bus = bus_index;
+    value.kind = kind;
+    value.base = base;
+    value.fade_base = to_fade_scale(kind, start);
+    value.value = base;
+    value.sent_value = base;
+    return value;
+}
+
+} // namespace
 
 Mix::Mix(const HostAllocator& allocator, std::uint32_t sample_rate,
          std::uint32_t channel_count) noexcept
     : allocator_(allocator), sample_rate_(sample_rate), channel_count_(channel_count),
       ramp_frames_(std::max(std::uint32_t{1}, static_cast<std::uint32_t>(
                                                   std::lround(bus_ramp_seconds * sample_rate)))),
-      names_(allocator, RKAU_MEMORY_TAG_MIX, BusName{.memory = &memory_}) {}
+      names_(allocator, RKAU_MEMORY_TAG_MIX, NameOf{.names = &memory_.bus_names}),
+      snapshot_names_(allocator, RKAU_MEMORY_TAG_MIX, NameOf{.names = &memory_.snapshot_names}) {}
 
 Mix::~Mix() {
     release(memory_);
@@ -55,9 +105,13 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
     MixMemory memory;
     std::expected<void, Error> made = make(definition, memory);
     if (made) {
-        made = names_.reserve(memory.bus_count, 0);
+        made = names_.reserve(memory.bus_count, 0).and_then([&] noexcept {
+            return snapshot_names_.reserve(memory.snapshot_count, 0);
+        });
     }
     if (!made) {
+        names_.release();
+        snapshot_names_.release();
         release(memory);
         return made;
     }
@@ -78,6 +132,12 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
     ducking_ =
         Ducking(std::span(memory.rules, memory.rule_count),
                 std::span(memory.ducked_buses, memory.ducked_count), sample_rate_, ramp_frames_);
+    for (std::size_t index = 0; index < memory.snapshot_count; ++index) {
+        snapshot_names_.insert(static_cast<std::uint32_t>(index));
+    }
+    snapshots_ = Snapshots(std::span(memory.snapshots, memory.snapshot_count),
+                           std::span(memory.blended_values, memory.blended_count), sample_rate_,
+                           ramp_frames_);
     loaded_ = true;
     graph_waits_ = true;
     return {};
@@ -115,18 +175,16 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
         const data::BusDefinition& bus = buses[index];
         BusState& state = memory.buses[index];
         state.parent = bus.parent == data::BusDefinition::no_bus ? BusState::no_parent : bus.parent;
-        if (bus.high_pass_hz > 0.0) {
-            state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
-        }
-        if (bus.low_pass_hz > 0.0) {
-            state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_);
-        }
+        state.high_pass =
+            Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_, ramp_frames_);
+        state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_, ramp_frames_);
         state.volume = RampedGain(gain_of_db(bus.volume_db));
     }
     return make_sends(definition, memory)
         .and_then([&] noexcept { return make_reverbs(definition, memory); })
         .and_then([&] noexcept { return make_ducking(definition, memory); })
-        .and_then([&] noexcept { return make_names(definition, memory); });
+        .and_then([&] noexcept { return make_snapshots(definition, memory); })
+        .and_then([&] noexcept { return make_names(buses, memory.bus_names); });
 }
 
 std::expected<void, Error> Mix::make_sends(const data::MixDefinition& definition,
@@ -229,36 +287,104 @@ std::expected<void, Error> Mix::make_ducking(const data::MixDefinition& definiti
     return {};
 }
 
-std::expected<void, Error> Mix::make_names(const data::MixDefinition& definition,
-                                           MixMemory& memory) const noexcept {
-    const std::span<const data::BusDefinition> buses = definition.buses.span();
-    std::size_t names_size = 0;
-    for (const data::BusDefinition& bus : buses) {
-        names_size += bus.name.size();
+std::expected<void, Error> Mix::make_snapshots(const data::MixDefinition& definition,
+                                               MixMemory& memory) const noexcept {
+    const std::span<const data::SnapshotDefinition> snapshots = definition.snapshots.span();
+    const std::span<const data::SnapshotValueDefinition> values = definition.snapshot_values.span();
+    if (snapshots.empty()) {
+        return {};
+    }
+    const std::expected<Snapshot*, Error> made =
+        allocator_.create_array<Snapshot>(snapshots.size(), RKAU_MEMORY_TAG_MIX);
+    if (!made) {
+        return std::unexpected(made.error());
+    }
+    memory.snapshots = *made;
+    memory.snapshot_count = snapshots.size();
+    if (!values.empty()) {
+        const std::expected<SnapshotValue*, Error> made_values =
+            allocator_.create_array<SnapshotValue>(values.size(), RKAU_MEMORY_TAG_MIX);
+        if (!made_values) {
+            return std::unexpected(made_values.error());
+        }
+        memory.snapshot_values = *made_values;
+        memory.snapshot_value_count = values.size();
+        const std::expected<BlendedValue*, Error> blended =
+            allocator_.create_array<BlendedValue>(values.size(), RKAU_MEMORY_TAG_MIX);
+        if (!blended) {
+            return std::unexpected(blended.error());
+        }
+        memory.blended_values = *blended;
+    }
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        const data::SnapshotValueDefinition& value = values[index];
+        // The snapshots that set the same value share its place.
+        std::uint32_t place = 0;
+        while (place < memory.blended_count && (memory.blended_values[place].bus != value.bus ||
+                                                memory.blended_values[place].kind != value.kind)) {
+            ++place;
+        }
+        if (place == memory.blended_count) {
+            memory.blended_values[place] =
+                base_value(definition.buses[value.bus], value.bus, value.kind, sample_rate_);
+            ++memory.blended_count;
+        }
+        memory.snapshot_values[index] = SnapshotValue{
+            .place = place,
+            .value = to_fade_scale(value.kind, unit_value(value.kind, value.value)),
+        };
+    }
+    constexpr double milliseconds_per_second = 1000.0;
+    for (std::size_t index = 0; index < snapshots.size(); ++index) {
+        const data::SnapshotDefinition& snapshot = snapshots[index];
+        memory.snapshots[index].values =
+            std::span(memory.snapshot_values, memory.snapshot_value_count)
+                .subspan(snapshot.first_value, snapshot.value_count);
+        memory.snapshots[index].fade_seconds = snapshot.fade_ms / milliseconds_per_second;
+    }
+    return make_names(snapshots, memory.snapshot_names);
+}
+
+template <class Definition>
+std::expected<void, Error> Mix::make_names(std::span<const Definition> definitions,
+                                           NameList& names) const noexcept {
+    std::size_t text_size = 0;
+    for (const Definition& definition : definitions) {
+        text_size += definition.name.size();
     }
     const std::expected<std::uint32_t*, Error> offsets =
-        allocator_.allocate_array<std::uint32_t>(buses.size() + 1, RKAU_MEMORY_TAG_MIX);
+        allocator_.allocate_array<std::uint32_t>(definitions.size() + 1, RKAU_MEMORY_TAG_MIX);
     if (!offsets) {
         return std::unexpected(offsets.error());
     }
-    memory.name_offsets = *offsets;
-    // A name list of 0 bytes needs no memory, but no bus has an empty name.
-    const std::expected<char*, Error> names =
-        allocator_.allocate_array<char>(names_size, RKAU_MEMORY_TAG_MIX);
-    if (!names) {
-        return std::unexpected(names.error());
+    names.offsets = *offsets;
+    names.count = definitions.size();
+    // A text of 0 bytes needs no memory, but no name is empty.
+    const std::expected<char*, Error> text =
+        allocator_.allocate_array<char>(text_size, RKAU_MEMORY_TAG_MIX);
+    if (!text) {
+        return std::unexpected(text.error());
     }
-    memory.names = *names;
-    memory.names_size = names_size;
+    names.text = *text;
+    names.text_size = text_size;
     std::uint32_t offset = 0;
-    for (std::size_t index = 0; index < buses.size(); ++index) {
-        const std::string_view name = buses[index].name;
-        memory.name_offsets[index] = offset;
-        std::memcpy(memory.names + offset, name.data(), name.size());
+    for (std::size_t index = 0; index < definitions.size(); ++index) {
+        const std::string_view name = definitions[index].name;
+        names.offsets[index] = offset;
+        std::memcpy(names.text + offset, name.data(), name.size());
         offset += static_cast<std::uint32_t>(name.size());
     }
-    memory.name_offsets[buses.size()] = offset;
+    names.offsets[definitions.size()] = offset;
     return {};
+}
+
+void Mix::release_names(const NameList& names) const noexcept {
+    if (names.offsets != nullptr) {
+        allocator_.deallocate_array(names.offsets, names.count + 1, RKAU_MEMORY_TAG_MIX);
+    }
+    if (names.text != nullptr) {
+        allocator_.deallocate_array(names.text, names.text_size, RKAU_MEMORY_TAG_MIX);
+    }
 }
 
 void Mix::release(MixMemory& memory) const noexcept {
@@ -288,12 +414,19 @@ void Mix::release(MixMemory& memory) const noexcept {
     if (memory.ducked_buses != nullptr) {
         allocator_.deallocate_array(memory.ducked_buses, memory.rule_count, RKAU_MEMORY_TAG_MIX);
     }
-    if (memory.name_offsets != nullptr) {
-        allocator_.deallocate_array(memory.name_offsets, memory.bus_count + 1, RKAU_MEMORY_TAG_MIX);
+    if (memory.snapshots != nullptr) {
+        allocator_.deallocate_array(memory.snapshots, memory.snapshot_count, RKAU_MEMORY_TAG_MIX);
     }
-    if (memory.names != nullptr) {
-        allocator_.deallocate_array(memory.names, memory.names_size, RKAU_MEMORY_TAG_MIX);
+    if (memory.snapshot_values != nullptr) {
+        allocator_.deallocate_array(memory.snapshot_values, memory.snapshot_value_count,
+                                    RKAU_MEMORY_TAG_MIX);
     }
+    if (memory.blended_values != nullptr) {
+        allocator_.deallocate_array(memory.blended_values, memory.snapshot_value_count,
+                                    RKAU_MEMORY_TAG_MIX);
+    }
+    release_names(memory.bus_names);
+    release_names(memory.snapshot_names);
     memory = MixMemory{};
 }
 
@@ -321,6 +454,23 @@ std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) no
     wanted[bus_id - 1] = paused;
     pauses_changed_ = true;
     find_paused_buses();
+    return {};
+}
+
+std::expected<std::uint32_t, Error> Mix::find_snapshot(std::string_view name) const noexcept {
+    const std::uint32_t found = snapshot_names_.find(name);
+    if (found == decltype(snapshot_names_)::not_found) {
+        return std::unexpected(Error::not_found);
+    }
+    return found + 1;
+}
+
+std::expected<void, Error> Mix::set_snapshot_active(std::uint32_t snapshot_id,
+                                                    bool active) noexcept {
+    if (snapshot_id == 0 || snapshot_id > snapshots_.size()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    snapshots_.set_active(snapshot_id - 1, active);
     return {};
 }
 

@@ -169,4 +169,4 @@ _Avoid_: Driver, device backend
 - A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
 - A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**
-- A **Snapshot** and a **Ducking** rule change **Bus** values over time
+- A **Snapshot** and a **Ducking** rule change **Bus** values over time; active **Snapshots** apply in priority order

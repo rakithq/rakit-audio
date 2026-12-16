@@ -22,6 +22,8 @@ using rakit::test::FilterShape;
 namespace {
 
 constexpr double sample_rate = 48000.0;
+// 5 ms, the ramp of the buses.
+constexpr std::uint32_t ramp_frames = 240;
 
 // `frames` mono frames of a sine of `frequency` Hz with `amplitude`.
 std::vector<float> sine(double frequency, double amplitude, std::size_t frames,
@@ -46,7 +48,7 @@ double amplitude_at(const std::vector<float>& samples, double frequency, std::si
 // The gain in dB of a filter for a tone of `frequency`, measured after one
 // second, when the filter has settled.
 double measured_db(FilterKind kind, double cutoff, double frequency, double rate = sample_rate) {
-    Filter filter(kind, cutoff, rate);
+    Filter filter(kind, cutoff, rate, ramp_frames);
     std::vector<float> samples = sine(frequency, 0.5, static_cast<std::size_t>(rate), rate);
     filter.process(samples.data(), static_cast<std::uint32_t>(samples.size()), 1);
     // 0.1 seconds: a whole number of periods of each test tone.
@@ -117,7 +119,7 @@ TEST_CASE("effects filter keeps the state of each channel apart") {
     for (std::size_t frame = 0; frame < tone.size(); ++frame) {
         stereo[frame * 2] = tone[frame];
     }
-    Filter filter(FilterKind::low_pass, 1000.0, sample_rate);
+    Filter filter(FilterKind::low_pass, 1000.0, sample_rate, ramp_frames);
     // In blocks, as the mixer does.
     for (std::size_t first = 0; first < tone.size(); first += 256) {
         filter.process(stereo.data() + (first * 2), 256, 2);
@@ -144,7 +146,7 @@ TEST_CASE("effects filter with no settings passes the frames with no change") {
 }
 
 TEST_CASE("effects filter tail becomes exact silence after its input stops") {
-    Filter filter(FilterKind::low_pass, 10.0, sample_rate);
+    Filter filter(FilterKind::low_pass, 10.0, sample_rate, ramp_frames);
     std::vector<float> samples = sine(5.0, 0.9, 48000);
     filter.process(samples.data(), 48000, 1);
     CHECK(!filter.is_silent());
@@ -159,6 +161,136 @@ TEST_CASE("effects filter tail becomes exact silence after its input stops") {
     }
     CHECK(filter.is_silent());
     CHECK(last_block_peak == 0.0F);
+}
+
+TEST_CASE("effects filter moves its cutoff in a straight line in octaves") {
+    // 8000 Hz to 500 Hz in one second: after half of it, 2000 Hz.
+    for (const double tone : {1000.0, 2000.0, 4000.0}) {
+        Filter filter(FilterKind::low_pass, 8000.0, sample_rate, ramp_frames);
+        std::vector<float> samples = sine(tone, 0.5, 48000);
+        filter.set_cutoff(500.0, 48000);
+        for (std::size_t first = 0; first < samples.size(); first += 240) {
+            CHECK(filter.is_moving());
+            filter.process(samples.data() + first, 240, 1);
+        }
+        CHECK(!filter.is_moving());
+        // 10 ms around the middle, a whole number of periods.
+        const std::span<const float> middle = std::span(samples).subspan(24000 - 240, 480);
+        const double measured =
+            decibels(rakit::test::amplitude_of(middle, tone, 24000 - 240, sample_rate) / 0.5);
+        const double expected =
+            decibels(butterworth_gain(FilterShape::low_pass, tone, 2000.0, sample_rate));
+        CHECK(std::abs(measured - expected) < 0.1);
+    }
+}
+
+TEST_CASE("effects filter has the response of its new cutoff after a move") {
+    for (const FilterKind kind : {FilterKind::low_pass, FilterKind::high_pass}) {
+        Filter moved(kind, 4000.0, sample_rate, ramp_frames);
+        Filter fixed(kind, 1000.0, sample_rate, ramp_frames);
+        moved.set_cutoff(1000.0, 1000);
+        std::vector<float> first = sine(700.0, 0.5, 24000);
+        std::vector<float> second = first;
+        moved.process(first.data(), 24000, 1);
+        fixed.process(second.data(), 24000, 1);
+        for (std::size_t frame = 12000; frame < first.size(); ++frame) {
+            CHECK(std::abs(first[frame] - second[frame]) < 1e-6F);
+        }
+    }
+}
+
+TEST_CASE("effects filter moves by at most one octave in each ramp") {
+    Filter filter(FilterKind::low_pass, 8000.0, sample_rate, ramp_frames);
+    // Four octaves need four ramps.
+    filter.set_cutoff(500.0, 1);
+    std::vector<float> silence(960);
+    filter.process(silence.data(), 959, 1);
+    CHECK(filter.is_moving());
+    filter.process(silence.data(), 1, 1);
+    CHECK(!filter.is_moving());
+    // A move to the same cutoff is no move.
+    filter.set_cutoff(500.0, 1000);
+    CHECK(!filter.is_moving());
+}
+
+TEST_CASE("effects filter turns on and off with no click, and is then exactly off") {
+    for (const FilterKind kind : {FilterKind::low_pass, FilterKind::high_pass}) {
+        // A tone on a constant level: a filter that starts or ends at once
+        // gives a step.
+        std::vector<float> samples = sine(100.0, 0.25, 48000);
+        for (float& sample : samples) {
+            sample += 0.5F;
+        }
+        const std::vector<float> before = samples;
+        Filter filter(kind, 0.0, sample_rate, ramp_frames);
+        filter.process(samples.data(), 12000, 1);
+        filter.set_cutoff(kind == FilterKind::low_pass ? 2000.0 : 40.0, 4800);
+        filter.process(samples.data() + 12000, 12000, 1);
+        CHECK(!filter.is_moving());
+        CHECK(!filter.is_silent());
+        filter.set_cutoff(0.0, 4800);
+        filter.process(samples.data() + 24000, 12000, 1);
+        CHECK(!filter.is_moving());
+        CHECK(filter.is_silent());
+        filter.process(samples.data() + 36000, 12000, 1);
+        // The largest step of the tone itself is 0.0033.
+        float largest_step = 0.0F;
+        for (std::size_t frame = 1; frame < samples.size(); ++frame) {
+            largest_step = std::max(largest_step, std::abs(samples[frame] - samples[frame - 1]));
+        }
+        CHECK(largest_step < 0.006F);
+        // 100 ms of the move and 5 ms of the change to no filter.
+        CHECK(std::ranges::equal(std::span(samples).first(12000), std::span(before).first(12000)));
+        CHECK(!std::ranges::equal(std::span(samples).subspan(29000, 40),
+                                  std::span(before).subspan(29000, 40)));
+        CHECK(std::ranges::equal(std::span(samples).subspan(24000 + 5040),
+                                 std::span(before).subspan(24000 + 5040)));
+    }
+}
+
+TEST_CASE("effects filter that turns off comes back for a new cutoff with no click") {
+    std::vector<float> samples = sine(100.0, 0.5, 24000);
+    Filter filter(FilterKind::high_pass, 20.0, sample_rate, ramp_frames);
+    filter.process(samples.data(), 12000, 1);
+    // One octave to fully open, then half of the change to no filter.
+    filter.set_cutoff(0.0, 240);
+    filter.process(samples.data() + 12000, 360, 1);
+    CHECK(filter.is_moving());
+    filter.set_cutoff(20.0, 240);
+    filter.process(samples.data() + 12360, 24000 - 12360, 1);
+    CHECK(!filter.is_moving());
+    float largest_step = 0.0F;
+    for (std::size_t frame = 1; frame < samples.size(); ++frame) {
+        largest_step = std::max(largest_step, std::abs(samples[frame] - samples[frame - 1]));
+    }
+    CHECK(largest_step < 0.008F);
+    CHECK(std::abs(decibels(amplitude_at(samples, 100.0, 4800) / 0.5) -
+                   decibels(butterworth_gain(FilterShape::high_pass, 100.0, 20.0, sample_rate))) <
+          0.05);
+}
+
+TEST_CASE("effects filter that is off ignores a move to off") {
+    Filter filter(FilterKind::low_pass, 0.0, sample_rate, ramp_frames);
+    filter.set_cutoff(0.0, 240);
+    CHECK(!filter.is_moving());
+}
+
+TEST_CASE("effects filter gives the same frames for each block size while it moves") {
+    const auto filtered = [](std::uint32_t block) {
+        Filter filter(FilterKind::low_pass, 0.0, sample_rate, ramp_frames);
+        std::vector<float> samples = sine(1000.0, 0.5, 9600);
+        filter.set_cutoff(700.0, 2400);
+        for (std::uint32_t first = 0; first < 4800; first += block) {
+            filter.process(samples.data() + first, block, 1);
+        }
+        filter.set_cutoff(0.0, 2400);
+        for (std::uint32_t first = 4800; first < 9600; first += block) {
+            filter.process(samples.data() + first, block, 1);
+        }
+        return samples;
+    };
+    // Blocks of whole steps give the same coefficients at each frame.
+    CHECK(filtered(16) == filtered(480));
 }
 
 TEST_CASE("effects limiter passes a quiet signal with no change, after its look-ahead") {

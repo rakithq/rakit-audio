@@ -7,6 +7,7 @@
 // its limiter is the last step.
 #pragma once
 
+#include "core/bus_value.hpp"
 #include "core/effects.hpp"
 #include "core/reverb.hpp"
 
@@ -84,8 +85,8 @@ struct BusState {
     // The sends of the bus. Like the parent, each target has a lower index
     // than this bus.
     std::span<const BusSend> sends;
-    // The volume of the mix file, and the one of the ducking rules on top
-    // of it.
+    // The volume of the mix file or the snapshots, and the one of the
+    // ducking rules on top of it.
     RampedGain volume;
     RampedGain ducking;
     // The pause of this bus itself, not of a parent.
@@ -126,6 +127,13 @@ class BusGraph {
     // Moves the ducking volume of a bus to `gain` over `ramp_frames` frames,
     // 1 or more. A bus index that the graph does not have does nothing.
     void set_ducking(std::uint32_t bus, float gain, std::uint32_t ramp_frames) noexcept;
+
+    // Moves a value of a bus to `value`, in the unit of `kind` and in the
+    // limits of the mix file, over `ramp_frames` frames, 1 or more. A bus
+    // index that the graph does not have does nothing, and a bus with no
+    // reverb has no reverb values.
+    void set_value(std::uint32_t bus, BusValue kind, double value,
+                   std::uint32_t ramp_frames) noexcept;
 
     // True when `bus` or a parent is paused. A bus index that the graph does
     // not have gives the master bus.

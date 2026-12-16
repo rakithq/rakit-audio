@@ -193,7 +193,8 @@ std::size_t Reverb::memory_size(double sample_rate) noexcept {
 
 Reverb::Reverb(const ReverbSettings& settings, double sample_rate, std::uint32_t channel_count,
                std::span<float> memory) noexcept
-    : channel_count_(channel_count) {
+    : channel_count_(channel_count), sample_rate_(sample_rate),
+      decay_seconds_(settings.decay_seconds), damping_(settings.damping) {
     std::ranges::fill(memory, 0.0F);
     std::size_t used = 0;
     const auto make_ring = [&](std::uint32_t length) noexcept {
@@ -214,18 +215,23 @@ Reverb::Reverb(const ReverbSettings& settings, double sample_rate, std::uint32_t
         std::ranges::transform(lengths.diffusers, input.diffusers.begin(), make_ring);
     }
     std::ranges::transform(lengths.lines, lines_.begin(), make_ring);
+    target_ = find_levels();
+    levels_ = target_;
+}
 
+Reverb::Levels Reverb::find_levels() const noexcept {
     const double full_turn = 2.0 * std::acos(-1.0);
     constexpr double highest_part = 0.45;
-    const double cosine = std::cos(full_turn * std::min(damping_hz / sample_rate, highest_part));
-    const double high_seconds = settings.decay_seconds * (1.0 - (most_damping * settings.damping));
-    const std::span<float> damping(damping_);
-    const std::span<float> gains(gains_);
+    const double cosine = std::cos(full_turn * std::min(damping_hz / sample_rate_, highest_part));
+    const double high_seconds = decay_seconds_ * (1.0 - (most_damping * damping_));
+    Levels levels;
+    const std::span<float> damping(levels.damping);
+    const std::span<float> gains(levels.gains);
     double energy = 0.0;
     for (std::size_t line = 0; line < line_count; ++line) {
-        const std::uint32_t length = std::span(lengths.lines)[line];
-        const double gain = decay_gain(length, settings.decay_seconds, sample_rate);
-        const double high_gain = decay_gain(length, high_seconds, sample_rate) / gain;
+        const std::uint32_t length = std::span(lines_)[line].length;
+        const double gain = decay_gain(length, decay_seconds_, sample_rate_);
+        const double high_gain = decay_gain(length, high_seconds, sample_rate_) / gain;
         damping[line] = static_cast<float>(
             low_pass_feedback(std::clamp(high_gain, least_high_gain, 1.0), cosine));
         // The matrix of mix() makes the energy line_count times larger.
@@ -236,7 +242,40 @@ Reverb::Reverb(const ReverbSettings& settings, double sample_rate, std::uint32_t
     // energy that comes out of the four lines of a channel, over all passes
     // with no damping, is 4 / (1 - energy): this gain makes it 1.
     constexpr double lines_of_channel = 4.0;
-    output_gain_ = static_cast<float>(std::sqrt((1.0 - energy) / lines_of_channel));
+    levels.output_gain = static_cast<float>(std::sqrt((1.0 - energy) / lines_of_channel));
+    return levels;
+}
+
+void Reverb::set_decay_seconds(double decay_seconds, std::uint32_t frames) noexcept {
+    decay_seconds_ = decay_seconds;
+    move_levels(frames);
+}
+
+void Reverb::set_damping(double damping, std::uint32_t frames) noexcept {
+    damping_ = damping;
+    move_levels(frames);
+}
+
+void Reverb::move_levels(std::uint32_t frames) noexcept {
+    target_ = find_levels();
+    frames_left_ = frames;
+    const auto step = [frames](float now, float target) noexcept {
+        return (target - now) / static_cast<float>(frames);
+    };
+    std::ranges::transform(levels_.damping, target_.damping, step_.damping.begin(), step);
+    std::ranges::transform(levels_.gains, target_.gains, step_.gains.begin(), step);
+    step_.output_gain = step(levels_.output_gain, target_.output_gain);
+}
+
+void Reverb::step_levels() noexcept {
+    --frames_left_;
+    // From the target, so that the rounding errors of a long move do not add
+    // up to a step at its end.
+    const auto left = static_cast<float>(frames_left_);
+    const auto value = [left](float target, float step) noexcept { return target - (step * left); };
+    std::ranges::transform(target_.damping, step_.damping, levels_.damping.begin(), value);
+    std::ranges::transform(target_.gains, step_.gains, levels_.gains.begin(), value);
+    levels_.output_gain = value(target_.output_gain, step_.output_gain);
 }
 
 float Reverb::diffuse(Input& input, float sample, float& written) noexcept {
@@ -256,7 +295,16 @@ float Reverb::diffuse(Input& input, float sample, float& written) noexcept {
 }
 
 void Reverb::process(float* frames, std::uint32_t frame_count) noexcept {
+    const std::uint32_t moving = std::min(frame_count, frames_left_);
+    run<true>(frames, moving);
+    run<false>(frames + (std::size_t{moving} * channel_count_), frame_count - moving);
+}
+
+template <bool Moving> void Reverb::run(float* frames, std::uint32_t frame_count) noexcept {
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        if constexpr (Moving) {
+            step_levels();
+        }
         const std::span<float> channels(frames + (std::size_t{frame} * channel_count_),
                                         channel_count_);
         const Sides input = inputs_of(channels);
@@ -271,14 +319,14 @@ void Reverb::process(float* frames, std::uint32_t frame_count) noexcept {
         for (std::size_t index = 0; index < line_count; ++index) {
             const float sample = std::span(lines_)[index].read();
             float& state = std::span(damped_)[index];
-            state = without_tiny(sample + (std::span(damping_)[index] * (state - sample)));
+            state = without_tiny(sample + (std::span(levels_.damping)[index] * (state - sample)));
             line[index] = state;
             written += std::abs(state);
         }
-        play(values, output_gain_, channels);
+        play(values, levels_.output_gain, channels);
 
         for (std::size_t index = 0; index < line_count; ++index) {
-            line[index] *= std::span(gains_)[index];
+            line[index] *= std::span(levels_.gains)[index];
         }
         mix(values);
         // The left input goes to the even lines, the right one to the odd

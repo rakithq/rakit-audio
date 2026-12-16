@@ -232,7 +232,8 @@ typedef struct rkau_stream_request rkau_stream_request;
  * rkau_event_file_load, rkau_context_update and rkau_context_destroy. They
  * can call the game thread functions of the context that only read, such
  * as rkau_event_find and rkau_instance_get_state, and rkau_bus_set_paused
- * (the pause goes to the audio thread at the next rkau_context_update).
+ * and rkau_snapshot_set_active (the change goes to the audio thread at the
+ * next rkau_context_update).
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_event_play and rkau_instance_stop give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
@@ -739,8 +740,9 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * @param delta_seconds The game time since the last update, 0 or more. The
  * host controls the time, so that it can pause the game logic. Fades in
  * game time give the volume that "stop_quietest" and the priority compare;
- * an instance on a paused bus counts as silent. The ducking rules of the mix
- * (rkau_mix_load) move by this time too, 100 ms at most in one update.
+ * an instance on a paused bus counts as silent. The ducking rules and the
+ * fades of the snapshots of the mix (rkau_mix_load) move by this time too,
+ * 100 ms at most in one update.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
  * notification callback, or a stream callback of an update or a destroy,
  * calls it).
@@ -1182,11 +1184,16 @@ RKAU_API rkau_result rkau_instance_set_position(rkau_context* context, rkau_inst
 typedef uint32_t rkau_bus_id;
 
 /**
+ * @brief Names a snapshot of the mix of a context. 0 is never a snapshot id.
+ */
+typedef uint32_t rkau_snapshot_id;
+
+/**
  * @brief Loads the mix file (TOML) of the context through its file
  * interface: the bus tree, the volume, filters, reverb and sends of each
- * bus, the limiter of the master bus, and the ducking rules. A context has one mix: a second load
- * gives RKAU_ERROR_INVALID_ARGUMENT. Without a mix, the context has only the master bus, with no
- * effects.
+ * bus, the limiter of the master bus, the ducking rules, and the snapshots. A context has one mix:
+ * a second load gives RKAU_ERROR_INVALID_ARGUMENT. Without a mix, the context has only the master
+ * bus, with no effects.
  *
  * Each bus is a table [bus.NAME] with these keys, all optional:
  *
@@ -1239,6 +1246,31 @@ typedef uint32_t rkau_bus_id;
  *   game time of rkau_context_update, and one update moves a rule by 100 ms
  *   at most. Of the rules with the same target, the one that makes it the
  *   quietest counts.
+ *
+ * A snapshot sets values of buses while the game has it active
+ * (rkau_snapshot_set_active), for example for a pause menu. Each snapshot is
+ * a table [snapshot.NAME], at most 64 of them, with these keys, all optional:
+ *
+ * - `fade_ms`: the time from no effect to the full one, and back, from 0 to
+ *   60000. The default is 500. The time is the game time of
+ *   rkau_context_update, and one update moves a fade by 100 ms at most.
+ * - `priority`: a whole number from 0 to 255. The default is 128.
+ *
+ * A table [snapshot.NAME.bus.BUS] gives the values that the snapshot sets on
+ * a bus: `volume_db`, `low_pass_hz` and `high_pass_hz`, and in a table
+ * `reverb` the `decay_seconds` and `damping` of a bus with a reverb, each
+ * with the limits of the key of the bus. Such a value takes the place of the
+ * one of the bus and does not add to it; a value that the snapshot does not
+ * give stays. The other keys of a bus cannot change, and are an error: to
+ * change the room of a reverb, fade between two buses with a reverb.
+ *
+ * Active snapshots apply in the order of their priority, the highest last,
+ * and in file order for the same priority: each one moves a value from the
+ * result of the snapshots before it to its own value, as far as its fade is.
+ * A volume moves in a straight line as a linear gain, a cutoff in octaves,
+ * and a reverb value in a straight line. A filter that the bus does not have
+ * starts fully open, and is off again after the fade back. The ducking rules
+ * lower a volume that a snapshot sets too.
  *
  * A mix has at most 256 buses, the master bus included, and at most 16
  * levels. An unknown bus, a loop of parents or sends, a limiter on another
@@ -1304,6 +1336,42 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
  * rkau_bus_find never gave, and for `paused` other than 0 and 1).
  */
 RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus, uint32_t paused);
+
+/**
+ * @brief Finds a snapshot of the mix (rkau_mix_load) by its name. Call it
+ * once, not for each frame.
+ *
+ * @param context The context.
+ * @param name The name of the snapshot (UTF-8, `name_length` bytes, with no
+ * terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_snapshot Gets the id of the snapshot, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND
+ * (also when no mix is loaded).
+ */
+RKAU_API rkau_result rkau_snapshot_find(rkau_context* context, const char* name, size_t name_length,
+                                        rkau_snapshot_id* out_snapshot);
+
+/**
+ * @brief Turns a snapshot on or off. Its fade starts at the next
+ * rkau_context_update, from where the fade is at that time: a snapshot that
+ * goes off in the middle of its fade in needs only the same part of the time
+ * back. A call that does not change the state does nothing.
+ *
+ * The fade moves by the time of rkau_context_update. A game that gives the
+ * time 0 while it is paused holds the fade of its pause snapshot too: give
+ * the real time then, and pause the game sounds with rkau_bus_set_paused. A
+ * snapshot with a `fade_ms` of 0 changes in an update with the time 0 too,
+ * with a short ramp that does not click.
+ *
+ * @param context The context.
+ * @param snapshot An id from rkau_snapshot_find.
+ * @param active 1 to turn the snapshot on, 0 to turn it off.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a snapshot id
+ * that rkau_snapshot_find never gave, and for `active` other than 0 and 1).
+ */
+RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapshot_id snapshot,
+                                              uint32_t active);
 
 #ifdef __cplusplus
 }

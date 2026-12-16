@@ -367,6 +367,72 @@ TEST_CASE("reverb gives the same sound for each block size") {
     CHECK(output == expected);
 }
 
+TEST_CASE("reverb has the sound of its new settings after a change") {
+    TestReverb changed({.decay_seconds = 0.5, .damping = 0.9});
+    TestReverb fixed({.decay_seconds = 2.0, .damping = 0.1});
+    changed.reverb.set_decay_seconds(2.0, 480);
+    changed.reverb.set_damping(0.1, 480);
+    CHECK(changed.reverb.is_moving());
+    static_cast<void>(changed.silence(479));
+    CHECK(changed.reverb.is_moving());
+    static_cast<void>(changed.silence(1));
+    CHECK(!changed.reverb.is_moving());
+    static_cast<void>(fixed.silence(480));
+    CHECK(changed.impulse(48000, {0, 1}) == fixed.impulse(48000, {0, 1}));
+    // And back, exactly.
+    changed.reverb.set_damping(0.9, 100);
+    changed.reverb.set_decay_seconds(0.5, 100);
+    static_cast<void>(changed.silence(std::size_t{48000} * 12));
+    CHECK(changed.reverb.is_silent());
+    TestReverb first({.decay_seconds = 0.5, .damping = 0.9});
+    const std::vector<double> expected = channel_of(first.impulse(24000, {0, 1}), 0);
+    const std::vector<double> back = channel_of(changed.impulse(24000, {0, 1}), 0);
+    double largest = 0.0;
+    for (std::size_t index = 0; index < back.size(); ++index) {
+        largest = std::max(largest, std::abs(back[index] - expected[index]));
+    }
+    CHECK(largest < 1e-6);
+}
+
+TEST_CASE("reverb tail that plays falls in the new decay time after a change") {
+    TestReverb reverb({.decay_seconds = 4.0, .damping = 0.0});
+    static_cast<void>(reverb.impulse(24000, {0, 1}));
+    reverb.reverb.set_decay_seconds(1.0, 4800);
+    static_cast<void>(reverb.silence(4800));
+    const std::vector<float> tail = reverb.silence(96000);
+    CHECK(std::abs(decay_time(channel_of(tail, 0)) - 1.0) < 0.1);
+}
+
+TEST_CASE("reverb change of its settings does not click") {
+    // The tail of a low tone is smooth: the largest step between two frames
+    // shows a click.
+    const auto largest_step = [](bool change) {
+        TestReverb reverb({.decay_seconds = 0.5, .damping = 0.0});
+        std::vector<float> tone(std::size_t{48000} * 2);
+        for (std::size_t sample = 0; sample < tone.size(); ++sample) {
+            const std::size_t frame = sample / 2;
+            const double angle =
+                2.0 * std::numbers::pi * 100.0 * static_cast<double>(frame) / sample_rate;
+            // It starts slowly, so that the start is smooth too.
+            const double level = std::min(1.0, static_cast<double>(sample) / 48000.0);
+            tone[sample] = static_cast<float>(level * std::sin(angle));
+        }
+        const auto middle = tone.begin() + 48000;
+        static_cast<void>(reverb.process({tone.begin(), middle}));
+        if (change) {
+            reverb.reverb.set_decay_seconds(8.0, 240);
+            reverb.reverb.set_damping(1.0, 240);
+        }
+        const std::vector<double> output = channel_of(reverb.process({middle, middle + 4800}), 0);
+        double largest = 0.0;
+        for (std::size_t index = 1; index < output.size(); ++index) {
+            largest = std::max(largest, std::abs(output[index] - output[index - 1]));
+        }
+        return largest;
+    };
+    CHECK(largest_step(true) < largest_step(false) * 1.5);
+}
+
 TEST_CASE("reverb stays stable for loud sounds at the limits of its settings") {
     for (const double rate : {8000.0, 192000.0}) {
         for (const double size : {0.0, 1.0}) {
