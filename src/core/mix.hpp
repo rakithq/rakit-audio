@@ -116,11 +116,9 @@ class Mix {
     void step_ducking(std::span<bool> playing, double seconds) noexcept;
 
     // Sends the ducking volumes that changed to the audio thread, after a
-    // send_commands() that gave true. When the queue is full, the rest waits
-    // for the next call.
-    void send_ducking(CommandQueue& commands) noexcept {
-        static_cast<void>(ducking_.send_commands(commands));
-    }
+    // send_commands() that gave true. Gives false when the queue is full:
+    // the rest waits for the next call.
+    bool send_ducking(CommandQueue& commands) noexcept { return ducking_.send_commands(commands); }
 
   private:
     // Sets paused_buses_ from wanted_paused_ and the parents.

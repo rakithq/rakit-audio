@@ -89,6 +89,17 @@ std::vector<double> levels_after(const MixContext& context, std::size_t count) {
     return levels;
 }
 
+// Plays the event `count` times.
+std::vector<rkau_instance> play_many(const MixContext& context, std::string_view event,
+                                     std::size_t count) {
+    std::vector<rkau_instance> instances;
+    for (std::size_t index = 0; index < count; ++index) {
+        instances.push_back(context.play(event));
+        CHECK(instances.back() != 0);
+    }
+    return instances;
+}
+
 // The number of levels that are not near `expected(index)`.
 template <class Expected>
 std::size_t count_wrong(const std::vector<double>& levels, const Expected& expected) {
@@ -663,6 +674,61 @@ TEST_CASE("mix ducking waits for a place in a full command queue") {
         last = context.render_left(480).back();
     }
     CHECK(std::abs(last - 0.2F) < 1e-6F);
+}
+
+TEST_CASE("mix ducking moves each target when the queue has room for one change") {
+    MixContext context(2, 1);
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'sfx'\n"
+                              "amount_db = 20\nattack_ms = 500\n"
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 500\n");
+    REQUIRE(context.play("music") != 0);
+    static_cast<void>(levels_after(context, 5));
+    REQUIRE(context.play("long_line") != 0);
+    const std::vector<double> levels = levels_after(context, 60);
+    // Half of the attack gives half of the 20 dB, some updates late.
+    CHECK(std::abs(levels[25] + 10.0) < 2.5);
+    CHECK(std::abs(levels.back() + 20.0) < 0.001);
+}
+
+TEST_CASE("mix ducking that fills the queue does not hold back the start of a sound") {
+    MixContext context(2, 1);
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'sfx'\n"
+                              "amount_db = 20\nattack_ms = 1000\n"
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 1000\n");
+    REQUIRE(context.play("long_line") != 0);
+    static_cast<void>(levels_after(context, 20));
+    REQUIRE(context.play("music") != 0);
+    CHECK(levels_after(context, 3).back() > -10.0);
+}
+
+TEST_CASE("mix ducking moves while the changes of other sounds fill the queue") {
+    constexpr std::uint32_t sounds = 4;
+    MixContext context(2, sounds);
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 500\n");
+    REQUIRE(context.load_events("[events.hum]\nsounds = ['long.wav']\nloop = true\nbus = 'sfx'\n"
+                                "params.fade = { range = [0, 1], smoothing = 2 }\n"
+                                "[[events.hum.curves]]\nparam = 'fade'\ntarget = 'volume_db'\n"
+                                "points = [[0, 0], [1, -20]]\n",
+                                "hum.toml") == RKAU_OK);
+    REQUIRE(context.play("music") != 0);
+    const std::vector<rkau_instance> hums = play_many(context, "hum", sounds);
+    static_cast<void>(levels_after(context, 5));
+    REQUIRE(context.play("long_line") != 0);
+    static_cast<void>(levels_after(context, 1));
+    rkau_param_id fade = 0;
+    REQUIRE(rkau_param_find(context.get(), "fade", 4, &fade) == RKAU_OK);
+    for (const rkau_instance hum : hums) {
+        REQUIRE(rkau_instance_set_param(context.get(), hum, fade, 1.0F) == RKAU_OK);
+    }
+    const std::vector<double> levels = levels_after(context, 60);
+    CHECK(std::abs(levels[25] + 10.0) < 2.5);
+    CHECK(std::abs(levels.back() + 20.0) < 0.001);
 }
 
 TEST_CASE("mix ducking update and render allocate nothing") {

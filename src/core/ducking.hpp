@@ -6,6 +6,7 @@
 
 #include "core/command_queue.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -55,7 +56,7 @@ class Ducking {
 
     // Sends the volumes that changed to the audio thread, each with a ramp
     // over the time that its rules moved. Gives false when the queue is
-    // full: the rest waits for the next call.
+    // full: the rest waits for the next call, which starts with it.
     bool send_commands(CommandQueue& commands) noexcept;
 
   private:
@@ -63,6 +64,8 @@ class Ducking {
     std::span<DuckedBus> buses_;
     double sample_rate_ = 1.0;
     std::uint32_t ramp_frames_ = 1;
+    // The place in buses_ where send_commands() starts.
+    std::size_t next_bus_ = 0;
 };
 
 } // namespace rakit::audio

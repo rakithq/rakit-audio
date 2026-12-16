@@ -219,6 +219,8 @@ class Context {
     // For each bus index, whether a sound plays on it: work memory of the
     // ducking in update().
     std::array<bool, data::max_buses> playing_buses_{};
+    // True when the next update sends the ducking before the instances.
+    bool ducking_waits_ = false;
     Mixer mixer_;
     StreamCalls streams_;
     SourcePool sources_;

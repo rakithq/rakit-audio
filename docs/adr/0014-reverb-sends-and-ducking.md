@@ -93,12 +93,18 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
    its own, next to the volume of the mix file, with a straight ramp over
    the time that the level moved, at least 5 ms. So the volume follows the
    attack with no steps between the updates, and an attack of 0 does not
-   click. An update with no change sends nothing.
+   click. An update with no change sends nothing. The ducking commands
+   come after the ones of the instances; when the command queue had no room
+   for all of them, the next update sends the ones that wait first, once.
 
 ## Consequences
 
 - A pause of a bus stops its voices and so its sends, but the tail of the
   reverb plays on, as the filters do (ADR 0010, point 5).
+- The all-pass filters ring for about 0.1 s, so a decay below about 0.15 s
+  is longer than its setting.
+- A pause of the bus `when` also ends the ducking. A game that pauses all
+  sound and updates with its time at 0 keeps the levels for the resume.
 - The music goes back up at the first update after the dialog ended, not
   before its end.
 - The volume between two updates is a straight line in gain and not in dB.

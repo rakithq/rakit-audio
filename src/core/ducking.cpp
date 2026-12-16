@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -38,8 +39,10 @@ void Ducking::step(std::span<const bool> playing, double seconds) noexcept {
 }
 
 bool Ducking::send_commands(CommandQueue& commands) noexcept {
-    for (DuckedBus& bus : buses_) {
+    for (std::size_t count = 0; count < buses_.size(); ++count) {
+        DuckedBus& bus = buses_[next_bus_];
         if (bus.gain == bus.sent_gain) {
+            next_bus_ = (next_bus_ + 1) % buses_.size();
             continue;
         }
         if (!commands.push(Command{
@@ -56,6 +59,7 @@ bool Ducking::send_commands(CommandQueue& commands) noexcept {
             return false;
         }
         bus.sent_gain = bus.gain;
+        next_bus_ = (next_bus_ + 1) % buses_.size();
     }
     return true;
 }
