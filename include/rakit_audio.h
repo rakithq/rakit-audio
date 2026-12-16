@@ -153,8 +153,8 @@ enum {
      */
     RKAU_MEMORY_TAG_STREAM = 5,
     /**
-     * @brief The buses of the mix file, with their names, filters, limiter
-     * and work memory.
+     * @brief The buses of the mix file, with their names, filters, reverbs,
+     * sends, limiter and work memory, and the ducking rules.
      */
     RKAU_MEMORY_TAG_MIX = 6
 };
@@ -739,7 +739,8 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * @param delta_seconds The game time since the last update, 0 or more. The
  * host controls the time, so that it can pause the game logic. Fades in
  * game time give the volume that "stop_quietest" and the priority compare;
- * an instance on a paused bus counts as silent.
+ * an instance on a paused bus counts as silent. The ducking rules of the mix
+ * (rkau_mix_load) move by this time too.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
  * notification callback, or a stream callback of an update or a destroy,
  * calls it).
@@ -1182,10 +1183,10 @@ typedef uint32_t rkau_bus_id;
 
 /**
  * @brief Loads the mix file (TOML) of the context through its file
- * interface: the bus tree, the volume and filters of each bus, and the
- * limiter of the master bus. A context has one mix: a second load gives
- * RKAU_ERROR_INVALID_ARGUMENT. Without a mix, the context has only the
- * master bus, with no effects.
+ * interface: the bus tree, the volume, filters, reverb and sends of each
+ * bus, the limiter of the master bus, and the ducking rules. A context has one mix: a second load
+ * gives RKAU_ERROR_INVALID_ARGUMENT. Without a mix, the context has only the master bus, with no
+ * effects.
  *
  * Each bus is a table [bus.NAME] with these keys, all optional:
  *
@@ -1203,9 +1204,43 @@ typedef uint32_t rkau_bus_id;
  * output at or under the ceiling, with the same gain for all channels. It
  * looks 1.5 ms ahead, so it delays the output by 1.5 ms.
  *
+ * A bus other than the master bus can have a reverb, a table
+ * [bus.NAME.reverb] with these keys, all optional. The bus then plays only
+ * the echoes of its sound, on all channels except the center and the low
+ * frequency channel. Each reverb needs about 215 KiB of memory at 48 kHz.
+ *
+ * - `decay_seconds`: the time in which the echoes fall by 60 dB, from 0.1 to
+ *   20. The default is 1.5.
+ * - `room_size`: the time between the echoes, from 0 (a small room) to 1 (a
+ *   large hall). The default is 0.5.
+ * - `damping`: how much faster the high frequencies fall, from 0 (not
+ *   faster) to 1. The default is 0.5.
+ * - `pre_delay_ms`: the time before the first echo, on top of the one of
+ *   the room size, from 0 to 200. The default is 10.
+ *
+ * A bus other than the master bus can have sends, a table [bus.NAME.sends]
+ * with one key for each other bus that also gets its sound, for example
+ * `hall = -12`: the level in dB, from -96 to 24. A send takes the sound
+ * after the filters, the reverb and the volume of the bus.
+ *
+ * A ducking rule makes a bus quieter while another one plays. Each rule is a
+ * table [[ducking]], at most 64 of them, with these keys:
+ *
+ * - `when`: the name of the bus that starts the rule. It plays while an
+ *   instance plays on it or on a bus below it. Instances that are paused,
+ *   or that fade out after a stop, do not count.
+ * - `target`: the name of the bus that gets quieter. It is not the bus
+ *   `when`, and none of the two is below the other.
+ * - `amount_db`: how much quieter, from 0 to 96. `when`, `target` and this
+ *   key must be there.
+ * - `attack_ms`, `release_ms`: the time to the full amount, and the time
+ *   back, from 0 to 10000. The defaults are 100 and 500. The time is the
+ *   game time of rkau_context_update. Of the rules with the same target,
+ *   the one that makes it the quietest counts.
+ *
  * A mix has at most 256 buses, the master bus included, and at most 16
- * levels. An unknown parent bus, a loop of parents, a limiter on another bus
- * and a known key with a wrong type or value are errors: the diagnostics
+ * levels. An unknown bus, a loop of parents or sends, a limiter on another
+ * bus and a known key with a wrong type or value are errors: the diagnostics
  * callback gets each one with its file, line and column, and the context
  * does not change. An unknown key is a warning.
  *
