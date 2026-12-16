@@ -132,6 +132,8 @@ class VoiceFilter {
     // cutoffs at this time: over one ramp for each octave of the largest
     // move, at least one.
     void set(double low_pass_hz, double high_pass_hz) noexcept;
+    // True when the cutoffs are these values, or move to them.
+    [[nodiscard]] bool has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept;
     // True when a filter is on.
     [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }
     // Filters `frame_count` interleaved frames of 2 channels in place. When

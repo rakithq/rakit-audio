@@ -151,6 +151,13 @@ void MemoryFiles::add(std::string path, std::string text) {
     files_[std::move(path)] = std::move(text);
 }
 
+void MemoryFiles::damage(std::string_view path, std::size_t offset, std::size_t size) {
+    if (const auto found = files_.find(path);
+        found != files_.end() && offset + size <= found->second.size()) {
+        std::fill_n(found->second.begin() + static_cast<std::ptrdiff_t>(offset), size, char{0});
+    }
+}
+
 void MemoryFiles::remove(std::string_view path) {
     if (const auto found = files_.find(path); found != files_.end()) {
         files_.erase(found);

@@ -68,10 +68,12 @@ The audio thread must never allocate or wait (ADR 0005).
     only. A sound whose voice becomes virtual gives its memory back when the
     mixer tells that its fade out is over. A Vorbis sound that waits for this
     memory starts at its first frame after it; it does not lose its attack.
-    A sound on a paused bus keeps its memory until another sound needs it: it
-    then plays on with no new start, so a resume of many sounds costs no more
-    than a usual block. A sound that is played on a paused bus goes to the
-    mixer at the resume.
+    A sound on a paused bus keeps its memory, unless another sound needs it.
+    With its memory, it plays on at the resume with no new start, so the
+    resume of many sounds costs no more than a usual block. A sound that is
+    played on a paused bus starts at the resume, so it does not lose its
+    attack while it waits for this memory; many such sounds cost as much as
+    the same number of plays in one update.
 11. An instance that the limit of its event stops for a new one comes after
     all others of its priority: its fade out plays only when no sound needs
     the voice, also not a new one whose fade in starts at silence.

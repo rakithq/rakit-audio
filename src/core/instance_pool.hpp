@@ -320,8 +320,8 @@ class InstancePool {
     [[nodiscard]] std::uint64_t handle_of(std::uint32_t index) const noexcept;
     // The instance that the limit of `rules` stops, or no_index.
     [[nodiscard]] std::uint32_t limit_victim(const PlayRules& rules) const noexcept;
-    // Ends the instances whose voice finished, and takes back the reader
-    // memory of the voices that became virtual, but not on a paused bus.
+    // Ends the instances whose voice finished, and finds the voices that
+    // became virtual.
     void read_voices() noexcept;
     // Chooses the instances that get a real voice: the streams, then the
     // first ones in the order of VoiceRank. Plans a change command for each

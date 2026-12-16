@@ -150,6 +150,13 @@ class Scene {
         rkau_bus_set_paused(context_, bus, paused ? 1 : 0);
     }
 
+    // Makes the start of the audio of loop.ogg unreadable: only a voice that
+    // does not start again can play on.
+    void damage_loop_start() {
+        const std::string file = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+        host_.files.damage("loop.ogg", file.rfind("OggS"), 27);
+    }
+
     // Both channels of the next `frames` frames, interleaved.
     [[nodiscard]] std::vector<float> render(std::size_t frames) const {
         std::vector<float> samples(frames * 2);
@@ -956,6 +963,54 @@ TEST_CASE("virtual voices: a resumed sound plays on where it was") {
         CHECK(rakit::test::max_difference(std::span(actual).subspan(2 * ramp_frames),
                                           std::span(wanted).subspan(2 * ramp_frames)) == 0.0F);
     }
+}
+
+TEST_CASE("virtual voices: a resumed Vorbis sound does not start its file again") {
+    // Also when the mixer ends the fade out after the last update of the
+    // pause.
+    for (const std::size_t pause_frames : {std::size_t{512}, std::size_t{4096}}) {
+        const std::string keys = "sounds = ['loop.ogg']\nloop = true\n";
+        Scene scene(Limits{.voices = 1}, "[events.a]\nbus = 'game'\n" + keys, "[bus.game]\n");
+        Scene reference(Limits{.voices = 1}, "[events.a]\n" + keys);
+        REQUIRE(scene.ok());
+        REQUIRE(reference.ok());
+        scene.play("a");
+        scene.run(5120);
+        scene.pause("game", true);
+        scene.run(pause_frames);
+        scene.damage_loop_start();
+        scene.pause("game", false);
+        scene.update();
+        const std::vector<float> actual = scene.render(1024);
+        reference.play("a");
+        reference.run(5120);
+        static_cast<void>(reference.render(ramp_frames));
+        const std::vector<float> wanted = reference.render(1024);
+        CHECK(rakit::test::max_difference(std::span(actual).subspan(2 * ramp_frames),
+                                          std::span(wanted).subspan(2 * ramp_frames)) == 0.0F);
+    }
+}
+
+TEST_CASE("virtual voices: a filter that changes in a pause has its new value at the resume") {
+    Scene scene(
+        Limits{.voices = 1},
+        "[events.a]\nsounds = ['tone.ogg']\nloop = true\nbus = 'game'\n"
+        "params.x = {range = [0, 1]}\n"
+        "curves = [{param = 'x', target = 'low_pass_hz', points = [[0, 20000], [1, 50]]}]\n",
+        "[bus.game]\n");
+    REQUIRE(scene.ok());
+    const rkau_instance instance = scene.play("a");
+    scene.run(5120);
+    const float open = rakit::test::peak(scene.render(2048));
+    scene.pause("game", true);
+    scene.run(1024);
+    scene.set_param(instance, "x", 1.0F);
+    scene.run(1024);
+    scene.pause("game", false);
+    scene.update();
+    const float muffled = rakit::test::peak(scene.render(2048));
+    CHECK(muffled > 0.0F);
+    CHECK(muffled < open / 10.0F);
 }
 
 TEST_CASE("virtual voices: a sound that gave its decoder away in a pause finds its place again") {

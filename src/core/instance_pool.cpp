@@ -333,10 +333,9 @@ void InstancePool::read_voices() noexcept {
             end_instance(static_cast<std::uint32_t>(index));
         } else if (instance.voice == VoiceState::leaving &&
                    slot.left.load(std::memory_order_acquire) == instance.leave_number) {
+            // It keeps its reader memory until the choice: a sound that gets
+            // a voice back now plays on with no new start.
             instance.voice = VoiceState::is_virtual;
-            if (!is_paused(instance)) {
-                sources_->release_decoder(instance.source);
-            }
         }
     }
 }

@@ -257,15 +257,16 @@ void Mixer::make_real(Voice& voice, const VoiceStart& values) noexcept {
     voice.gain_left = 0;
     voice.pans = values.pans;
     voice.pans_left = 0;
+    // A filter that did not change goes on after a pause. With another
+    // cutoff it starts again: a move from the old cutoff would let the player
+    // hear the sound as it was before the pause.
+    const auto low_pass_hz = static_cast<double>(values.low_pass_hz);
+    const auto high_pass_hz = static_cast<double>(values.high_pass_hz);
+    if (!voice.in_place || !voice.filter.has_cutoffs(low_pass_hz, high_pass_hz)) {
+        voice.filter.start(low_pass_hz, high_pass_hz, sample_rate_, ramp_frames_);
+    }
     // After a pause, the sound plays on with no new start: a resume can
     // bring back all voices in one block.
-    if (voice.in_place) {
-        voice.filter.set(static_cast<double>(values.low_pass_hz),
-                         static_cast<double>(values.high_pass_hz));
-    } else {
-        voice.filter.start(static_cast<double>(values.low_pass_hz),
-                           static_cast<double>(values.high_pass_hz), sample_rate_, ramp_frames_);
-    }
     if (voice.sound == nullptr && !(voice.in_place && values.keeps_reader)) {
         voice.source.start(values.source, voice.loop);
         voice.source.seek(voice.frame, voice.later_pass);

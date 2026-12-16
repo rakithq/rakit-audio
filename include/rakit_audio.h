@@ -1013,11 +1013,12 @@ RKAU_API rkau_result rkau_event_set_param(rkau_context* context, rkau_event_id e
 
 /**
  * @brief Sets the value of a game parameter of an event instance. Before
- * the instance starts (rkau_context_update), the value applies at once. After
- * it, a number value moves to the new value at the speed of the `smoothing`
- * of the parameter, in each rkau_context_update, and the curves of the
- * event change the voice. A named value changes no sound that plays: the
- * sound set is picked at the play.
+ * the instance starts, the value applies at once. It starts at the next
+ * rkau_context_update, or on a paused bus at the first one after the resume
+ * (a stream does not wait for it). After the start, a number value moves to
+ * the new value at the speed of the `smoothing` of the parameter, in each
+ * rkau_context_update, and the curves of the event change the voice. A named value changes no sound
+ * that plays: the sound set is picked at the play.
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play.
@@ -1091,7 +1092,8 @@ enum {
 /**
  * @brief Gives the state of an event instance, as the game thread knows it.
  * The function does no work with the audio thread: the state changes only at
- * rkau_event_play, rkau_instance_stop and rkau_context_update.
+ * rkau_event_play, rkau_instance_stop and rkau_context_update, and at
+ * rkau_bus_set_paused for an instance that did not start.
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play. A handle of an instance that

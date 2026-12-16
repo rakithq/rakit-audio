@@ -92,6 +92,9 @@ class MemoryFiles {
   public:
     // Adds or replaces the file at `path`.
     void add(std::string path, std::string text);
+    // Writes zeros over `size` bytes from `offset` of the file at `path`, in
+    // the memory that the library reads: a test sees if it reads them again.
+    void damage(std::string_view path, std::size_t offset, std::size_t size);
     // Removes the file at `path`, so that a load of it fails.
     void remove(std::string_view path);
 
