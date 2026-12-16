@@ -250,6 +250,17 @@ Result render_64_voices_buses() {
     return render_voices("render_64_voices_buses", 48000, "", bus_mix);
 }
 
+// The mix of render_64_voices_buses, where each bus also sends to a bus with
+// a reverb.
+Result render_64_voices_reverb() {
+    std::string mix(bus_mix);
+    for (int bus = 0; bus < 4; ++bus) {
+        mix += "[bus.b" + std::to_string(bus) + ".sends]\nhall = -12\n";
+    }
+    mix += "[bus.hall.reverb]\n";
+    return render_voices("render_64_voices_reverb", 48000, "", mix);
+}
+
 // The voices of render_64_voices with a voice low-pass filter from a
 // curve, and the pitch of render_64_voices_pitched: each voice goes through
 // the resampler and its own filter.
@@ -278,11 +289,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 6> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 7> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
         {"render_64_voices_buses", render_64_voices_buses},
+        {"render_64_voices_reverb", render_64_voices_reverb},
         {"render_64_voices_filtered", render_64_voices_filtered},
         {"render_64_voices_3d", render_64_voices_3d},
     }};
