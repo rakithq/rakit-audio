@@ -490,11 +490,15 @@ std::span<const float> Mix::find_bus_gains() noexcept {
     std::copy_n(file_gains_.begin(), bus_count_, gains.begin());
     snapshots_.set_volumes(gains);
     ducking_.apply(gains);
-    // Each parent comes before its children, and the master bus is its own
-    // parent.
+    // Each parent and each target of a send comes before the bus, and the
+    // master bus is its own parent.
     const std::span<const std::uint16_t> parents(parents_);
     for (std::uint32_t bus = 1; bus < bus_count_; ++bus) {
-        gains[bus] *= gains[parents[bus]];
+        float loudest = gains[parents[bus]];
+        for (const BusSend& send : std::span(memory_.buses, memory_.bus_count)[bus].sends) {
+            loudest = std::max(loudest, send.gain * gains[send.target]);
+        }
+        gains[bus] *= loudest;
     }
     return gains;
 }

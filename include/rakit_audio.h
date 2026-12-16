@@ -746,7 +746,8 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * the oldest. The volume is what the player hears: the volume of the
  * instance with its random value, curves, distance, cone and fades, and the
  * volumes of its bus and the buses above it, with the snapshots and the
- * ducking. An instance below -80 dB or on a paused bus gets no voice, also
+ * ducking. When a bus on this way also sends its sound to another bus, the
+ * loudest way to the output counts. An instance below -80 dB or on a paused bus gets no voice, also
  * when voices are free. An instance keeps its voice until another one of the
  * same priority is 3 dB louder. An instance that gets no voice becomes
  * virtual (RKAU_INSTANCE_STATE_VIRTUAL): its sound fades out over 5 ms, and
@@ -757,9 +758,9 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * @param delta_seconds The game time since the last update, 0 or more. The
  * host controls the time, so that it can pause the game logic. Fades in
  * game time give the volume that "stop_quietest" and the choice of the
- * voices compare; an instance on a paused bus counts as silent. The ducking rules and the
- * fades of the snapshots of the mix (rkau_mix_load) move by this time too,
- * 100 ms at most in one update.
+ * voices compare; an instance on a paused bus counts as silent. The ducking
+ * rules and the fades of the snapshots of the mix (rkau_mix_load) move by
+ * this time too, 100 ms at most in one update.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
  * notification callback, or a stream callback of an update or a destroy,
  * calls it).
@@ -1073,10 +1074,11 @@ enum {
      * @brief The instance plays with no voice, so it makes no sound: there
      * are more instances than voices, or the player cannot hear it
      * (rkau_context_update). Its play position, loops and parameters move
-     * on, it gives its markers and its "ended" notification, and it counts
-     * for `max_instances` of its event. It ducks no bus. It gets a voice
-     * again with no call of the host. A stop ends it at once. An instance
-     * with the load mode "stream" is never virtual.
+     * on (on a paused bus, the position waits for the resume), it gives
+     * its markers and its "ended" notification, and it counts for
+     * `max_instances` of its event. It ducks no bus. It gets a voice again
+     * with no call of the host. A stop ends it at once. An instance with
+     * the load mode "stream" is never virtual.
      */
     RKAU_INSTANCE_STATE_VIRTUAL = 2,
     /** @brief The instance fades out after a stop, and then ends. */

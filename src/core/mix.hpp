@@ -121,9 +121,10 @@ class Mix {
     // send_commands() too. The view stays valid for the life of the mix.
     [[nodiscard]] std::span<const bool> paused_buses() const noexcept { return paused_buses_; }
 
-    // For each bus index, the gain from a voice on the bus to the output:
-    // the volumes of the bus and of its parents, with the snapshots and the
-    // ducking of the last steps. The view stays valid until the next call.
+    // For each bus index, the gain from a voice on the bus to the output, on
+    // the loudest way through the parents and the sends: the volumes of the
+    // buses, with the snapshots and the ducking of the last steps, and the
+    // levels of the sends. The view stays valid until the next call.
     [[nodiscard]] std::span<const float> find_bus_gains() noexcept;
 
     // Sends the new bus graph and the pause changes to the audio thread, in

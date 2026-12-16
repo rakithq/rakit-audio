@@ -1,4 +1,4 @@
-// Tests of the play rules (voice steals, instance limits, fades, pitch and
+// Tests of the play rules (voice choice, instance limits, fades, pitch and
 // ended notifications) on voices that decode while they play: compressed
 // Vorbis sounds and streams.
 #include "golden_audio.hpp"
@@ -207,7 +207,7 @@ TEST_CASE("a stream that plays to its end gives one ended notification and close
     CHECK(rules.host.streams.open_streams() == 0);
 }
 
-TEST_CASE("decoders and streams come back after many steals and limit stops") {
+TEST_CASE("decoders and streams come back after many voice changes and limit stops") {
     RulesHost rules("[events.c]\nsounds = ['sweep.ogg']\nloop = true\npriority = 10\n"
                     "max_instances = 2\nat_limit = 'stop_oldest'\nfade_out = 0.001\n"
                     "[events.s]\nsounds = ['sweep.ogg']\nload = 'stream'\nloop = true\n"

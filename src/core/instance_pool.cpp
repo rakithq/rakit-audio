@@ -354,12 +354,13 @@ InstancePool::RankCounts InstancePool::rank_instances(std::span<const float> bus
             continue;
         }
         // The fade out of an instance that a new one replaces plays only when
-        // no other sound of its priority needs the voice.
+        // no other sound of its priority needs the voice, also not one that
+        // starts its fade in at 0.
         const float margin = instance.voice == VoiceState::real ? keep_voice : 1.0F;
         const VoiceRank rank{
             .play_number = instance.play_number,
             .instance = static_cast<std::uint32_t>(index),
-            .loudness = instance.replaced ? 0.0F : volume * margin,
+            .loudness = instance.replaced ? -1.0F : volume * margin,
             .priority = instance.start.rules.priority,
         };
         if (instance.start.voice.sound->kind == SourceKind::vorbis) {
@@ -547,6 +548,9 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
 InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     const VoicePlan& plan = instance.start.voice;
+    // For the next time that it is virtual: the new pitch can come in the
+    // same update as the voice.
+    voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
     if (!take_decoder(instance)) {
         return PendingStep::wait;
     }
@@ -578,13 +582,14 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
 InstancePool::PendingStep InstancePool::send_voice_values(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
-    if (instance.voice == VoiceState::real && !commands_->push(Command{
-                                                  .type = CommandType::set_values,
-                                                  .voice = index,
-                                                  .start_number = 0,
-                                                  .leave_number = 0,
-                                                  .start = voice_values(instance),
-                                              })) {
+    // A voice that fades out still plays, and its position must be exact.
+    if (instance.voice != VoiceState::is_virtual && !commands_->push(Command{
+                                                        .type = CommandType::set_values,
+                                                        .voice = index,
+                                                        .start_number = 0,
+                                                        .leave_number = 0,
+                                                        .start = voice_values(instance),
+                                                    })) {
         return PendingStep::queue_full;
     }
     instance.values_pending = false;

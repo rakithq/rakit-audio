@@ -108,6 +108,10 @@ together, and the mixer asked the decoder for each frame. Files with the same
 encoder settings now share their tables, and the mixer reads whole runs of
 frames (ADR 0016).
 
+A Vorbis sound that comes back must find its position and decode two packets.
+When all 128 voices change to other sounds in the same block, that block takes
+about 4 ms on the reference machine: 0.03 ms for each sound that comes back.
+
 All code of the hot loops is scalar. The inverse MDCT, the filters (four
 voices at a time) and the pans can use SIMD instructions; that is the way to
 the target, and a later change.

@@ -65,7 +65,7 @@ One sound file that the mixer plays now. An event instance can have more than on
 _Avoid_: Channel, source
 
 **Virtual voice**:
-A voice that moves its play position on but makes no sound, because it is too quiet or has a low priority.
+A voice that moves its play position on but makes no sound, because it is too quiet or has a low priority. On a paused bus, its position waits for the resume.
 _Avoid_: Muted voice, culled voice
 
 **Bus**:

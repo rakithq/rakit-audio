@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +38,16 @@ constexpr std::size_t ramp_frames = 240;
 std::string flat_wav(std::size_t frames, double value) {
     return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32},
                                  std::vector<double>(frames, value));
+}
+
+// A float mono WAV file of one second of a 40 Hz sine at 0.9.
+std::string bass_wav() {
+    constexpr double radians = 2.0 * std::numbers::pi * 40.0 / 48000.0;
+    std::vector<double> samples(48000);
+    for (std::size_t frame = 0; frame < samples.size(); ++frame) {
+        samples[frame] = 0.9 * std::sin(radians * static_cast<double>(frame));
+    }
+    return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, samples);
 }
 
 struct Notified {
@@ -66,6 +77,7 @@ class Scene {
         host_.files.add("empty.wav", flat_wav(0, 0.0));
         host_.files.add("silence.wav", flat_wav(480, 0.0));
         host_.files.add("ramp.wav", rakit::test::ramp_wav(48000));
+        host_.files.add("bass.wav", bass_wav());
         host_.files.add("tone.ogg", rakit::test::golden_bytes("input_vorbis_tone_mono.ogg"));
         host_.files.add("chord.ogg", rakit::test::golden_bytes("input_vorbis_chord_stereo.ogg"));
         host_.files.add("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
@@ -577,6 +589,130 @@ TEST_CASE("virtual voices: the pitch and the volume move on while an instance is
         CHECK(rakit::test::max_difference(actual, play_with_changes(reference)) == 0.0F);
         CHECK(rakit::test::peak(actual) > 0.0F);
     }
+}
+
+namespace {
+
+// The output of "a" after its pitch changed `late` frames after it lost its
+// voice, and then in the update in which it got the voice back.
+std::vector<float> play_with_pitch_changes(Scene& scene, std::size_t late) {
+    const rkau_instance instance = scene.play("a");
+    scene.run(1024);
+    rkau_instance guard = scene.play("guard");
+    if (late > 0) {
+        scene.update();
+        static_cast<void>(scene.render(late));
+    }
+    scene.set_param(instance, "x", 5.0F);
+    scene.run(2048);
+    scene.set_param(instance, "x", 9.0F);
+    scene.stop(guard);
+    scene.run(1024);
+    // The time without a voice, with the last pitch.
+    guard = scene.play("guard");
+    scene.run(4096);
+    scene.stop(guard);
+    scene.update();
+    return scene.render(1024);
+}
+
+void check_pitch_changes(std::string_view sound, std::size_t late) {
+    const std::string events = guarded(sound, "loop = true\nparams.x = {range = [0, 12]}\n"
+                                              "curves = [{param = 'x', target = 'pitch_semitones', "
+                                              "points = [[0, 0], [12, 12]]}]\n");
+    Scene scene(Limits{.voices = 1}, events);
+    Scene reference(Limits{.voices = 2}, events);
+    REQUIRE(scene.ok());
+    REQUIRE(reference.ok());
+    const std::vector<float> actual = play_with_pitch_changes(scene, late);
+    const std::vector<float> wanted = play_with_pitch_changes(reference, late);
+    CHECK(rakit::test::peak(wanted) > 0.0F);
+    CHECK(count_different(actual, wanted) == 0);
+}
+
+} // namespace
+
+TEST_CASE("virtual voices: the position is exact when the pitch changes with the voice") {
+    for (const std::string_view sound : {"ramp.wav", "loop.ogg", "ima_loop.wav"}) {
+        check_pitch_changes(sound, 0);
+        check_pitch_changes(sound, 100);
+    }
+}
+
+TEST_CASE("virtual voices: a sound with a filter loses its voice with no click") {
+    // A 3D sound and a 2D one take different paths through the mixer.
+    for (const std::string_view spatial : {"", "spatial = {min_distance = 10}\n"}) {
+        Scene scene(
+            Limits{.voices = 1},
+            guarded("bass.wav", std::string("loop = true\nparams.x = {range = [0, 1]}\n"
+                                            "curves = [{param = 'x', target = 'low_pass_hz', "
+                                            "points = [[0, 100]]}]\n")
+                                    .append(spatial)));
+        REQUIRE(scene.ok());
+        scene.play("a");
+        // The end of the fade is near a peak of the filtered sine.
+        scene.run(4800 + 512);
+        scene.play("guard");
+        scene.update();
+        const std::vector<float> left = scene.left(600);
+        float step = 0.0F;
+        for (std::size_t frame = 1; frame < left.size(); ++frame) {
+            step = std::max(step, std::abs(left[frame] - left[frame - 1]));
+        }
+        CHECK(std::abs(left[0]) > 0.1F);
+        CHECK(step < 0.01F);
+        CHECK(left[ramp_frames] == 0.0F);
+    }
+}
+
+TEST_CASE("virtual voices: the pause of a bus with a filtered sound makes no click") {
+    Scene scene(Limits{.voices = 1},
+                "[events.a]\nsounds = ['bass.wav']\nloop = true\nbus = 'game'\n"
+                "params.x = {range = [0, 1]}\n"
+                "curves = [{param = 'x', target = 'low_pass_hz', points = [[0, 100]]}]\n",
+                "[bus.game]\n");
+    REQUIRE(scene.ok());
+    scene.play("a");
+    scene.run(4800 + 512);
+    scene.pause("game", true);
+    scene.update();
+    const std::vector<float> left = scene.left(600);
+    float step = 0.0F;
+    for (std::size_t frame = 1; frame < left.size(); ++frame) {
+        step = std::max(step, std::abs(left[frame] - left[frame - 1]));
+    }
+    CHECK(std::abs(left[0]) > 0.1F);
+    CHECK(step < 0.01F);
+}
+
+TEST_CASE("virtual voices: a sound that is heard only through a send keeps its voice") {
+    Scene scene(Limits{.voices = 1},
+                "[events.a]\nsounds = ['one.wav']\nloop = true\nbus = 'fx'\n"
+                "[events.b]\nsounds = ['one.wav']\nloop = true\nvolume_db = -15\n",
+                "[bus.hall]\nvolume_db = -4\n[bus.dry]\nvolume_db = -90\n"
+                "[bus.fx]\nparent = 'dry'\nvolume_db = -2\n[bus.fx.sends]\nhall = -6\n");
+    REQUIRE(scene.ok());
+    const rkau_instance sent = scene.play("a");
+    const rkau_instance direct = scene.play("b");
+    scene.update();
+    // -12 dB through the send against -15 dB.
+    CHECK(scene.state(sent) == playing);
+    CHECK(scene.state(direct) == is_virtual);
+    CHECK(std::abs(scene.left(16)[8] - 0.2512F) < 1e-3F);
+}
+
+TEST_CASE("virtual voices: a new instance with a fade in takes the voice of the one it stops") {
+    Scene scene(Limits{.voices = 1}, "[events.a]\nsounds = ['one.wav']\nloop = true\n"
+                                     "fade_in = 1\nfade_out = 1\nmax_instances = 1\n"
+                                     "at_limit = 'stop_oldest'\n");
+    REQUIRE(scene.ok());
+    const rkau_instance first = scene.play("a");
+    scene.run(4800);
+    const rkau_instance second = scene.play("a");
+    scene.update();
+    CHECK(scene.state(second) == playing);
+    scene.run(1024);
+    CHECK(scene.state(first) == ended);
 }
 
 TEST_CASE("virtual voices: a loop with no frames ends while it is virtual") {

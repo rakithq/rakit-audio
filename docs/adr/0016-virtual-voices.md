@@ -30,23 +30,28 @@ The audio thread must never allocate or wait (ADR 0005).
    when voices are free: nobody hears it, and it would cost time.
 3. The volume is what the player hears: the volume of the instance with its
    curves, distance, cone and fades, and the volumes of its bus and the buses
-   above it with the snapshots and the ducking. A sound on a paused bus is
+   above it with the snapshots and the ducking. When one of these buses has
+   sends, the loudest way to the output counts: a sound whose echo alone is
+   heard keeps its voice, or the echo would stop. A sound on a paused bus is
    silent. A fade in counts at its full volume for the limit of -80 dB, or it
    would never start.
 4. A real voice counts 3 dB louder than it is, so that two sounds of about
    the same volume do not take turns at each update.
 5. A virtual sound acts as a playing one: its position, loops, fades and
-   parameters move on, it gives its markers and its "ended" notification, and
-   it counts for the instance limit. It does not start the ducking, because
-   the player does not hear the line that the music would make room for.
+   parameters move on (on a paused bus, the position waits), it gives its
+   markers and its "ended" notification, and it counts for the instance
+   limit. It does not start the ducking, because the player does not hear the
+   line that the music would make room for.
 6. A stream is always real. To come back at a position, it would have to find
    that position in its file again and wait for the host, and the sound would
    come late.
 7. A voice that becomes virtual fades out over 5 ms, and one that becomes real
    fades in over 5 ms, as a pause (ADR 0010). The fades are one value that
    moves up or down, so a sound that turns back in the middle of a fade does
-   not click. A sound that starts with a real voice has no fade: its attack
-   stays.
+   not click. For a sound with a filter, the fade comes after the filter,
+   because a filter still gives sound when its input is silent. The fade of a
+   bus pause is at the same place now. A sound that starts with a real voice
+   has no fade: its attack stays.
 8. The mixer has one voice for each instance, at the same index. A virtual
    voice only moves its position, by its step times the frames of the block:
    the same fixed-point numbers as a real one, so the sound comes back at
@@ -65,7 +70,7 @@ The audio thread must never allocate or wait (ADR 0005).
     memory starts at its first frame after it; it does not lose its attack.
 11. An instance that the limit of its event stops for a new one comes after
     all others of its priority: its fade out plays only when no sound needs
-    the voice.
+    the voice, also not a new one whose fade in starts at silence.
 
 ## Consequences
 

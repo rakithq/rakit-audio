@@ -212,8 +212,7 @@ class Mixer {
     void ramp_pans(Voice& voice) const noexcept;
     // Mixes a voice into `target`, whose frames have `stride` samples.
     void mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
-    // Ramp is true when the pause of the bus or the gain of the voice ramps
-    // in the block.
+    // Ramp is true when ramp_gain() gives the gain of each frame.
     template <std::uint32_t Channels, bool Ramp>
     void mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
     // Mixes a voice that decodes while it plays, from its voice source.
@@ -239,10 +238,23 @@ class Mixer {
     // Moves the play position in the sound `frames` frames on, over the end
     // of each pass of a loop.
     static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
-    // The gain of `voice` times its presence and the pause volume of `target`
-    // at `frame` of a block in which one of them ramps. It moves the ramps
-    // of the voice on.
+    // Whether the presence of `voice` or the pause volume of `target` ramps in
+    // the block.
+    [[nodiscard]] bool fades(const Voice& voice, const VoiceTarget& target) const noexcept {
+        return target.pause_step != 0.0F || voice.presence == Presence::fading ||
+               voice.presence_level < ramp_frames_;
+    }
+    // The presence of `voice` times the pause volume of `target` at `frame` of
+    // a block in which one of them ramps. It moves the presence on.
+    float ramp_fades(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
+    // The gain of `voice` at `frame` of a block in which it ramps, with the
+    // fades of ramp_fades() for a voice with no filter. It moves the ramps of
+    // the voice on.
     float ramp_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
+    // Filters the block of `voice` in the work buffer, and then applies the
+    // fades of ramp_fades(): a filter still gives sound after its input is
+    // silent, so a fade before it would end with a click.
+    void filter_block(Voice& voice, const VoiceTarget& target, bool mono) noexcept;
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.
     void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
