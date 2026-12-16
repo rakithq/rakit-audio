@@ -163,6 +163,7 @@ rakit_add_test(rakit_audio_module_tests
         core/effects_tests.cpp
         core/panner_tests.cpp
         core/resampler_tests.cpp
+        core/reverb_tests.cpp
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp
         data/toml_tests.cpp

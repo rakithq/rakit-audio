@@ -1,5 +1,13 @@
-// The reverb of a bus (docs/adr/0014-reverb-sends-and-ducking.md).
+// The reverb of a bus: a feedback delay network
+// (docs/adr/0014-reverb-sends-and-ducking.md). It changes interleaved frames
+// in place, never allocates and never waits, so that the audio thread can
+// use it.
 #pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 
 namespace rakit::audio {
 
@@ -14,12 +22,87 @@ constexpr double default_pre_delay_ms = 10.0;
 struct ReverbSettings {
     // The time in which the low frequencies of the tail fall by 60 dB.
     double decay_seconds = default_decay_seconds;
-    // The distance between the echoes: 0 is a small room, 1 is a large hall.
+    // The time between the echoes, from 0 (a small room) to 1 (a large
+    // hall).
     double room_size = default_room_size;
-    // How much faster the high frequencies fall: 0 is not faster.
+    // How much faster the high frequencies fall, from 0 (not faster) to 1:
+    // the decay time at 5 kHz is (1 - 0.9 * damping) * decay_seconds.
     double damping = default_damping;
     // The time before the first echo, on top of the one of the room size.
     double pre_delay_ms = default_pre_delay_ms;
+};
+
+// A reverb with two inputs, left and right. Each input goes through a
+// pre-delay and four all-pass filters that make one echo into many, then
+// into four of eight delay lines. The output of the lines loses level and
+// high frequencies, goes through a matrix that mixes all lines and keeps
+// the energy, and back into the lines. So the tail is stable for each
+// setting, and its decay time is exact.
+class Reverb {
+  public:
+    // The number of float values of work memory that a reverb needs at
+    // `sample_rate`, for the largest room and the longest pre-delay, so that
+    // the settings do not change the size.
+    [[nodiscard]] static std::size_t memory_size(double sample_rate) noexcept;
+
+    // `memory` has memory_size(sample_rate) values, and only the reverb uses
+    // it. `channel_count` is 2, 6 or 8.
+    Reverb(const ReverbSettings& settings, double sample_rate, std::uint32_t channel_count,
+           std::span<float> memory) noexcept;
+
+    // Replaces `frame_count` interleaved frames by the echoes of them and of
+    // the frames before: the frames themselves do not come out. The center
+    // channel goes to both inputs, and the low frequency channel to none.
+    // The echoes play on all channels except these two.
+    void process(float* frames, std::uint32_t frame_count) noexcept;
+
+    // True when silence in gives silence out: the tail ended, and all
+    // memory is zero.
+    [[nodiscard]] bool is_silent() const noexcept { return frames_to_silence_ == 0; }
+
+  private:
+    static constexpr std::size_t line_count = 8;
+    static constexpr std::size_t input_count = 2;
+    static constexpr std::size_t diffuser_count = 4;
+
+    // A ring of samples. A read before the write of the same frame gives the
+    // sample of `length` frames before.
+    struct Ring {
+        float* samples = nullptr;
+        std::uint32_t length = 1;
+        std::uint32_t position = 0;
+
+        [[nodiscard]] float read() const noexcept { return samples[position]; }
+        void write(float sample) noexcept {
+            samples[position] = sample;
+            ++position;
+            position = position == length ? 0 : position;
+        }
+    };
+
+    // The pre-delay and the all-pass filters of one input.
+    struct Input {
+        Ring pre_delay;
+        std::array<Ring, diffuser_count> diffusers;
+    };
+
+    // The sample of one input of the network for `sample`. It adds the size
+    // of each value that it writes to `written`.
+    static float diffuse(Input& input, float sample, float& written) noexcept;
+
+    std::uint32_t channel_count_;
+    float output_gain_ = 0.0F;
+    std::array<Input, input_count> inputs_;
+    std::array<Ring, line_count> lines_;
+    // The low-pass filter of each line, as the part of its state that stays
+    // for each frame, its state, and the gain of the line.
+    std::array<float, line_count> damping_{};
+    std::array<float, line_count> damped_{};
+    std::array<float, line_count> gains_{};
+    // The frames after which a sample has left all rings, and the frames left
+    // until that when each value that the reverb writes is zero.
+    std::uint32_t memory_frames_ = 0;
+    std::uint32_t frames_to_silence_ = 0;
 };
 
 } // namespace rakit::audio
