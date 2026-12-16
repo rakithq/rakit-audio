@@ -119,8 +119,9 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
   With 2 dB between two updates, the two lines differ by less than 0.1 dB.
 - After an update with a long game time, the ducking is late by the time
   over 100 ms, and the next update can still jump by the part of those 100
-  ms that the output did not play yet: 2 dB for 12 dB in 500 ms. In a game with less than 10 updates in a second, the attack
-  and the release take longer than their settings.
+  ms that the output did not play yet: 2 dB for 12 dB in 500 ms. In a game
+  with less than 10 updates in a second, the attack and the release take
+  longer than their settings.
 - The reverb settings and the levels of the sends are constant for now.
   Snapshots and game parameters that change them are later tickets.
 - Reverb from the level geometry, and impulse response files, are not part
