@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/rakit-audio-wordmark-dark.svg">
+  <img alt="Rakit Audio" src="docs/images/logo/rakit-audio-wordmark-light.svg" height="72">
+</picture>
+
 # Rakit Audio
 
 Rakit Audio is a game audio library in C++23 with a stable C API. It gives a
