@@ -1,5 +1,6 @@
 // Tests of the mix reader module: TOML values in, the bus tree and
 // diagnostics out.
+#include "core/bus_value.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -16,6 +17,7 @@
 #include <string>
 #include <string_view>
 
+using rakit::audio::BusValue;
 using rakit::audio::Diagnostic;
 using rakit::audio::DiagnosticSink;
 using rakit::audio::Error;
@@ -26,6 +28,8 @@ using rakit::audio::data::DuckingDefinition;
 using rakit::audio::data::MixDefinition;
 using rakit::audio::data::read_mix_file;
 using rakit::audio::data::SendDefinition;
+using rakit::audio::data::SnapshotDefinition;
+using rakit::audio::data::SnapshotValueDefinition;
 using rakit::audio::data::TomlDocument;
 using rakit::test::CountingAllocator;
 
@@ -37,14 +41,16 @@ constexpr rkau_memory_tag test_tag = 4;
 // parent=NAME volume=DB low=HZ high=HZ"; one line for each send, "BUS ->
 // TARGET DB"; one line for each reverb, "BUS DECAY/SIZE/DAMPING/PRE-DELAY";
 // one line for each ducking rule, "WHEN > TARGET AMOUNT/ATTACK/RELEASE"; one
-// line for the limiter,
-// "limiter=CEILING/RELEASE" or "limiter=none"; the diagnostics as
-// "warning|error LINE:COLUMN MESSAGE" lines; and "ok" or "invalid".
+// line for each snapshot, "NAME FADE/PRIORITY: BUS.KIND=VALUE ..."; one line
+// for the limiter, "limiter=CEILING/RELEASE" or "limiter=none"; the
+// diagnostics as "warning|error LINE:COLUMN MESSAGE" lines; and "ok" or
+// "invalid".
 struct ReadResult {
     std::string buses;
     std::string sends;
     std::string reverbs;
     std::string ducking;
+    std::string snapshots;
     std::string limiter;
     std::string diagnostics;
     std::string status;
@@ -63,6 +69,38 @@ std::string number_text(double value) {
     std::array<char, 32> text{};
     std::snprintf(text.data(), text.size(), "%g", value);
     return text.data();
+}
+
+std::string_view kind_text(BusValue kind) {
+    switch (kind) {
+    case BusValue::volume:
+        return "volume";
+    case BusValue::low_pass:
+        return "low";
+    case BusValue::high_pass:
+        return "high";
+    case BusValue::reverb_decay:
+        return "decay";
+    case BusValue::reverb_damping:
+        return "damping";
+    }
+    return "?";
+}
+
+// The lines of the snapshots of a mix.
+std::string snapshots_text(const MixDefinition& mix) {
+    std::string text;
+    for (const SnapshotDefinition& snapshot : mix.snapshots.span()) {
+        text += std::string(snapshot.name) + " " + number_text(snapshot.fade_ms) + "/" +
+                std::to_string(snapshot.priority) + ":";
+        for (const SnapshotValueDefinition& value :
+             mix.snapshot_values.span().subspan(snapshot.first_value, snapshot.value_count)) {
+            text += " " + std::string(mix.buses[value.bus].name) + "." +
+                    std::string(kind_text(value.kind)) + "=" + number_text(value.value);
+        }
+        text += '\n';
+    }
+    return text;
 }
 
 ReadResult read(std::string_view text, double sample_rate = 48000.0,
@@ -110,6 +148,7 @@ ReadResult read(std::string_view text, double sample_rate = 48000.0,
                               number_text(rule.amount_db) + "/" + number_text(rule.attack_ms) +
                               "/" + number_text(rule.release_ms) + "\n";
         }
+        result.snapshots = snapshots_text(mix);
         result.limiter = mix.has_limiter ? "limiter=" + number_text(mix.limiter.ceiling_db) + "/" +
                                                number_text(mix.limiter.release_ms)
                                          : std::string("limiter=none");
@@ -460,6 +499,123 @@ TEST_CASE("mix reader accepts 64 ducking rules and gives an error for 65") {
           "invalid\nerror 259:1 a mix can have at most 64 ducking rules\n");
 }
 
+TEST_CASE("mix reader reads a snapshot with the values that it sets on each bus") {
+    // The buses move in the sort: each value stays with its bus.
+    const ReadResult result = read("[bus.steps]\nparent = 'sfx'\n"
+                                   "[bus.hall.reverb]\n"
+                                   "[bus.sfx]\n"
+                                   "[snapshot.cave]\n"
+                                   "fade_ms = 1500\n"
+                                   "priority = 200\n"
+                                   "[snapshot.cave.bus.steps]\n"
+                                   "volume_db = -12.5\n"
+                                   "low_pass_hz = 700\n"
+                                   "high_pass_hz = 50\n"
+                                   "[snapshot.cave.bus.hall]\n"
+                                   "reverb = { decay_seconds = 4, damping = 0.25 }\n"
+                                   "[snapshot.cave.bus.master]\n"
+                                   "volume_db = 3\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.snapshots == "cave 1500/200: steps.volume=-12.5 steps.low=700 steps.high=50 "
+                              "hall.decay=4 hall.damping=0.25 master.volume=3\n");
+}
+
+TEST_CASE("mix reader gives a snapshot a fade of 500 ms and the priority 128 by default") {
+    CHECK(read("[snapshot.pause]\n").snapshots == "pause 500/128:\n");
+    CHECK(read("").snapshots.empty());
+}
+
+TEST_CASE("mix reader puts the snapshots in priority order, and in file order for the same one") {
+    const ReadResult result = read("[snapshot.d]\npriority = 200\n"
+                                   "[snapshot.b]\n"
+                                   "[snapshot.a]\npriority = 0\n"
+                                   "[snapshot.e]\npriority = 255\n"
+                                   "[snapshot.c]\npriority = 128\n[snapshot.c.bus.master]\n"
+                                   "volume_db = -1\n");
+    CHECK(result.snapshots == "a 500/0:\nb 500/128:\nc 500/128: master.volume=-1\n"
+                              "d 500/200:\ne 500/255:\n");
+}
+
+TEST_CASE("mix reader gives an error for a snapshot key with a wrong type or value") {
+    CHECK(problems_of("snapshot = 1\n") ==
+          "invalid\nerror 1:12 'snapshot' must be a table: write [snapshot.NAME]\n");
+    CHECK(problems_of("[[snapshot]]\n") ==
+          "invalid\nerror 1:1 'snapshot' must be a table: write [snapshot.NAME]\n");
+    CHECK(problems_of("snapshot.pause = 1\n") ==
+          "invalid\nerror 1:18 the snapshot 'pause' must be a table\n");
+    CHECK(problems_of("[snapshot.'']\n") ==
+          "invalid\nerror 1:11 a snapshot name cannot be empty\n");
+    CHECK(problems_of("[snapshot.pause]\nfade_ms = -1\npriority = 256\nbus = 2\n") ==
+          "invalid\nerror 2:11 'fade_ms' must be a number from 0 to 60000\n"
+          "error 3:12 'priority' must be a whole number from 0 to 255\n"
+          "error 4:7 'bus' must be a table\n");
+    CHECK(problems_of("[snapshot.pause]\nfade_ms = 60001\npriority = 1.5\nbus.master = 2\n") ==
+          "invalid\nerror 2:11 'fade_ms' must be a number from 0 to 60000\n"
+          "error 3:12 'priority' must be a whole number from 0 to 255\n"
+          "error 4:14 the bus 'master' must be a table\n");
+    CHECK(read("[snapshot.pause]\nfade_ms = 60000\n").snapshots == "pause 60000/128:\n");
+}
+
+TEST_CASE("mix reader checks the values of a snapshot as it checks the ones of a bus") {
+    CHECK(problems_of("[bus.hall.reverb]\n"
+                      "[snapshot.pause.bus.hall]\n"
+                      "volume_db = 25\n"
+                      "low_pass_hz = 9\n"
+                      "high_pass_hz = 21601\n"
+                      "reverb.decay_seconds = 21\n"
+                      "reverb.damping = 1.1\n") ==
+          "invalid\n"
+          "error 3:13 'volume_db' must be a number from -96 to 24\n"
+          "error 4:15 'low_pass_hz' must be a number from 10 to 0.45 times the sample rate\n"
+          "error 5:16 'high_pass_hz' must be a number from 10 to 0.45 times the sample rate\n"
+          "error 6:24 'decay_seconds' must be a number from 0.1 to 20\n"
+          "error 7:18 'damping' must be a number from 0 to 1\n");
+    CHECK(problems_of("[bus.hall.reverb]\n[snapshot.pause.bus.hall]\nreverb = 1\n") ==
+          "invalid\nerror 3:10 'reverb' must be a table\n");
+}
+
+TEST_CASE("mix reader gives an error for a bus or a reverb that a snapshot cannot change") {
+    CHECK(problems_of("[snapshot.pause.bus.sfx]\n") ==
+          "invalid\nerror 1:21 unknown bus 'sfx' in the snapshot 'pause'\n");
+    CHECK(problems_of("[bus.sfx]\n[snapshot.pause.bus.sfx.reverb]\ndamping = 1\n") ==
+          "invalid\nerror 2:1 the bus 'sfx' has no reverb for a snapshot to change\n");
+}
+
+TEST_CASE("mix reader gives an error for a key of a bus that a snapshot cannot change") {
+    CHECK(problems_of("[bus.hall.reverb]\n"
+                      "[snapshot.pause.bus.hall]\n"
+                      "parent = 'master'\n"
+                      "sends = {}\n"
+                      "limiter = {}\n"
+                      "reverb.room_size = 1\n"
+                      "reverb.pre_delay_ms = 1\n") ==
+          "invalid\n"
+          "error 3:1 a snapshot cannot change 'parent'\n"
+          "error 4:1 a snapshot cannot change 'sends'\n"
+          "error 5:1 a snapshot cannot change 'limiter'\n"
+          "error 6:8 a snapshot cannot change 'room_size': fade between two buses with a reverb\n"
+          "error 7:8 a snapshot cannot change 'pre_delay_ms': fade between two buses with a "
+          "reverb\n");
+}
+
+TEST_CASE("mix reader warns about an unknown key of a snapshot") {
+    CHECK(problems_of("[bus.hall.reverb]\n[snapshot.pause]\nfade = 1\n[snapshot.pause.bus.hall]\n"
+                      "volume = 1\nreverb.size = 1\n") ==
+          "ok\nwarning 3:1 unknown key 'fade'\nwarning 5:1 unknown key 'volume'\n"
+          "warning 6:8 unknown key 'size'\n");
+}
+
+TEST_CASE("mix reader accepts 64 snapshots and gives an error for 65") {
+    std::string text;
+    for (int index = 0; index < 64; ++index) {
+        text += "[snapshot.s" + std::to_string(index) + "]\n";
+    }
+    CHECK(read(text).status == "ok");
+    CHECK(problems_of(text + "[snapshot.more]\n") ==
+          "invalid\nerror 65:11 a mix can have at most 64 snapshots\n");
+}
+
 TEST_CASE("mix reader reports all problems of a file at once") {
     CHECK(problems_of("[bus.a]\nparent = 'nope'\nvolume_db = 99\n[bus.b.limiter]\n") ==
           "invalid\n"
@@ -468,7 +624,8 @@ TEST_CASE("mix reader reports all problems of a file at once") {
           "error 2:10 unknown parent bus 'nope'\n");
 }
 
-TEST_CASE("mix reader gives out of memory when the list of buses cannot grow") {
+TEST_CASE("mix reader gives out of memory when a list cannot grow") {
+    const std::string snapshots = "[snapshot.a.bus.b1]\nvolume_db = 1\n[snapshot.b]\n";
     bool reached_ok = false;
     std::size_t out_of_memory = 0;
     for (std::size_t allowed = 0; allowed < 100 && !reached_ok; ++allowed) {
@@ -476,7 +633,7 @@ TEST_CASE("mix reader gives out of memory when the list of buses cannot grow") {
         // The parse needs some memory first: it fails as a TOML error, then
         // the reader fails.
         allocator.fail_after(allowed);
-        const ReadResult result = read(chain(12), 48000.0, &allocator);
+        const ReadResult result = read(chain(12) + snapshots, 48000.0, &allocator);
         reached_ok = result.status == "ok";
         if (result.status == "out of memory") {
             ++out_of_memory;
