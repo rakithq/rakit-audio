@@ -52,12 +52,14 @@ inline std::string ramp_wav(std::size_t frames) {
 // second), high.wav (4 kHz, 0.5, one second) and ramp.wav (one second).
 class MixContext {
   public:
-    explicit MixContext(std::uint32_t channels = 2) : channel_count(channels) {
+    explicit MixContext(std::uint32_t channels = 2, std::uint32_t max_commands = 0)
+        : channel_count(channels) {
         host.files.add("tone.wav", tone_wav(1000.0, 0.5, 48000));
         host.files.add("high.wav", tone_wav(4000.0, 0.5, 48000));
         host.files.add("ramp.wav", ramp_wav(48000));
         rkau_context_desc desc = host.context_desc();
         desc.channel_count = channels;
+        desc.max_commands = max_commands;
         rkau_context_create(&desc, &context);
     }
     ~MixContext() { rkau_context_destroy(context); }
@@ -93,7 +95,7 @@ class MixContext {
         return instance;
     }
 
-    void update() const { rkau_context_update(context, 0.0F); }
+    void update(float seconds = 0.0F) const { rkau_context_update(context, seconds); }
 
     // Renders `frames` frames and gives all channels, interleaved.
     [[nodiscard]] std::vector<float> render(std::size_t frames) const {

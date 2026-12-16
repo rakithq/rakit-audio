@@ -16,8 +16,10 @@
 #include "core/source_pool.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
+#include "data/mix_reader.hpp"
 #include "rakit_audio.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -214,6 +216,9 @@ class Context {
     CommandQueue commands_;
     MarkerQueue markers_;
     Mix mix_;
+    // For each bus index, whether a sound plays on it: work memory of the
+    // ducking in update().
+    std::array<bool, data::max_buses> playing_buses_{};
     Mixer mixer_;
     StreamCalls streams_;
     SourcePool sources_;

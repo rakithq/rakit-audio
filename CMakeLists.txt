@@ -40,6 +40,7 @@ add_library(rakit_audio_core OBJECT
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp
+    src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
     src/core/panner.cpp

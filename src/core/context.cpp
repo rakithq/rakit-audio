@@ -634,6 +634,15 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
     instances_.update(game_time_, buses_sent);
+    if (mix_.has_ducking()) {
+        // After the starts and the stops of this update, so that the ducking
+        // moves from the first frame of a sound.
+        instances_.find_playing_buses(playing_buses_);
+        mix_.step_ducking(playing_buses_, delta_seconds);
+        if (buses_sent) {
+            mix_.send_ducking(commands_);
+        }
+    }
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.
     sources_.report_marker_problems(&Context::report_stream, this);

@@ -2,7 +2,7 @@
 // (docs/adr/0010-bus-graph-filters-and-limiter.md and
 // docs/adr/0014-reverb-sends-and-ducking.md). The mixer adds each voice to
 // the buffer of its bus; at the end of a block, each bus filters its sum,
-// plays it through its reverb, applies its volume, and adds it to its parent
+// plays it through its reverb, applies its volumes, and adds it to its parent
 // and to the targets of its sends. The master bus writes to the output, and
 // its limiter is the last step.
 #pragma once
@@ -35,6 +35,33 @@ struct VoiceTarget {
     float pause_step = 0.0F;
 };
 
+// A volume as a gain, with a straight ramp to a new value.
+class RampedGain {
+  public:
+    RampedGain() noexcept = default;
+    explicit RampedGain(float gain) noexcept : gain_(gain), target_(gain) {}
+
+    [[nodiscard]] bool is_moving() const noexcept { return left_ > 0; }
+
+    // Moves to `target` over the next `frames` frames, 1 or more, from the
+    // gain of now.
+    void move_to(float target, std::uint32_t frames) noexcept;
+
+    // Multiplies interleaved frames by the gain, and moves the ramp forward.
+    void apply(float* frames, std::uint32_t frame_count, std::uint32_t channel_count) noexcept;
+
+    // Starts from the gain of `old`, with a ramp of `frames` frames to the
+    // target of this one.
+    void take_over(const RampedGain& old, std::uint32_t frames) noexcept;
+
+  private:
+    float gain_ = 1.0F;
+    float target_ = 1.0F;
+    // The change for each frame, and the frames left.
+    float step_ = 0.0F;
+    std::uint32_t left_ = 0;
+};
+
 // A send of a bus: the sound of the bus also goes to the bus `target`, with
 // `gain`.
 struct BusSend {
@@ -57,12 +84,10 @@ struct BusState {
     // The sends of the bus. Like the parent, each target has a lower index
     // than this bus.
     std::span<const BusSend> sends;
-    // The volume as a gain, and the ramp to a new volume: the change for
-    // each frame and the frames left.
-    float gain = 1.0F;
-    float target_gain = 1.0F;
-    float gain_step = 0.0F;
-    std::uint32_t gain_ramp_left = 0;
+    // The volume of the mix file, and the one of the ducking rules on top
+    // of it.
+    RampedGain volume;
+    RampedGain ducking;
     // The pause of this bus itself, not of a parent.
     bool paused = false;
     // The volume of the voices of the bus for a pause, in frames of the
@@ -98,6 +123,10 @@ class BusGraph {
     // that the graph does not have does nothing.
     void set_paused(std::uint32_t bus, bool paused) noexcept;
 
+    // Moves the ducking volume of a bus to `gain` over `ramp_frames` frames,
+    // 1 or more. A bus index that the graph does not have does nothing.
+    void set_ducking(std::uint32_t bus, float gain, std::uint32_t ramp_frames) noexcept;
+
     // True when `bus` or a parent is paused. A bus index that the graph does
     // not have gives the master bus.
     [[nodiscard]] bool is_paused(std::uint32_t bus) const noexcept;
@@ -119,7 +148,7 @@ class BusGraph {
     [[nodiscard]] VoiceTarget target(std::uint32_t bus) noexcept;
 
     // Ends the block: filters each bus, plays it through its reverb, applies
-    // its volume and adds it to its parent and to the targets of its sends,
+    // its volumes and adds it to its parent and to the targets of its sends,
     // then filters the master bus in `out` and limits it.
     void end_block(float* out, std::uint32_t frame_count) noexcept;
 
@@ -134,7 +163,7 @@ class BusGraph {
     // `target`.
     void add(const float* buffer, float gain, std::uint32_t target) noexcept;
     // Filters the buffer of a bus, plays it through its reverb and applies
-    // its volume.
+    // its volumes.
     void process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept;
 
     std::span<BusState> buses_;

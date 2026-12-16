@@ -6,6 +6,7 @@
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
+#include "core/ducking.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -40,6 +41,13 @@ struct MixMemory {
     // thread.
     float* reverb_samples = nullptr;
     std::size_t reverb_size = 0;
+    // The ducking rules, for the game thread, and the buses that they
+    // change: `rule_count` entries, of which the first `ducked_count` are in
+    // use.
+    DuckingRule* rules = nullptr;
+    DuckedBus* ducked_buses = nullptr;
+    std::size_t rule_count = 0;
+    std::size_t ducked_count = 0;
     // The names of the buses, one after the other, and where each one
     // starts: `bus_count` + 1 offsets.
     char* names = nullptr;
@@ -98,6 +106,22 @@ class Mix {
     // buses before it.
     [[nodiscard]] bool send_commands(CommandQueue& commands) noexcept;
 
+    // True when the mix has ducking rules: step_ducking() does nothing
+    // without them.
+    [[nodiscard]] bool has_ducking() const noexcept { return !ducking_.empty(); }
+
+    // Moves the ducking rules over `seconds` of game time. `playing` tells
+    // for each bus index whether a sound plays on the bus itself; this call
+    // also marks the buses above it.
+    void step_ducking(std::span<bool> playing, double seconds) noexcept;
+
+    // Sends the ducking volumes that changed to the audio thread, after a
+    // send_commands() that gave true. When the queue is full, the rest waits
+    // for the next call.
+    void send_ducking(CommandQueue& commands) noexcept {
+        static_cast<void>(ducking_.send_commands(commands));
+    }
+
   private:
     // Sets paused_buses_ from wanted_paused_ and the parents.
     void find_paused_buses() noexcept;
@@ -115,11 +139,13 @@ class Mix {
     // it.
     [[nodiscard]] std::expected<void, Error> make(const data::MixDefinition& definition,
                                                   MixMemory& memory) const noexcept;
-    // The parts of make(): the sends and the reverbs of the buses, and the
-    // bus names.
+    // The parts of make(): the sends and the reverbs of the buses, the
+    // ducking rules, and the bus names.
     [[nodiscard]] std::expected<void, Error> make_sends(const data::MixDefinition& definition,
                                                         MixMemory& memory) const noexcept;
     [[nodiscard]] std::expected<void, Error> make_reverbs(const data::MixDefinition& definition,
+                                                          MixMemory& memory) const noexcept;
+    [[nodiscard]] std::expected<void, Error> make_ducking(const data::MixDefinition& definition,
                                                           MixMemory& memory) const noexcept;
     [[nodiscard]] std::expected<void, Error> make_names(const data::MixDefinition& definition,
                                                         MixMemory& memory) const noexcept;
@@ -134,6 +160,7 @@ class Mix {
     // The buses of the loaded mix. The audio thread owns it after the
     // command that gives it.
     BusGraph graph_;
+    Ducking ducking_;
     bool loaded_ = false;
     // The graph waits for the next send_commands().
     bool graph_waits_ = false;
