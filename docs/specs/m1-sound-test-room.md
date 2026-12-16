@@ -117,7 +117,7 @@ The proof is a sample program, the sound test room: streamed menu music with a p
 69. As a maintainer, I want CI on Windows (MSVC), Linux (GCC and Clang) and macOS (Apple Clang) with sanitizers, so that the library works on all three desktops.
 70. As a maintainer, I want golden WAV tests with a small tolerance, so that a change to the mix sound is found at once.
 71. As a maintainer, I want an ABI check of the C API, benchmarks with a 10% gate, and the family files check in CI, so that I do not break users or slow the library by mistake.
-72. As a maintainer, I want each finished ticket to have a demo (an MP4 with a moving waveform and a waveform and spectrogram image next to a reference), so that the result can be heard and seen.
+72. As a maintainer, I want each finished feature to have a demo (an MP4 with a moving waveform and a waveform and spectrogram image next to a reference), so that the result can be heard and seen.
 
 ## Implementation Decisions
 
@@ -142,7 +142,7 @@ The proof is a sample program, the sound test room: streamed menu music with a p
   - Opaque `rkau_context*`. Event instances are 64-bit handles with an index and a generation count. Event ids and parameter ids are small integers from a lookup by name.
   - Plain C types: fixed-width integers, `float`, UTF-8 strings with a length, POD structs.
   - Each struct that can grow starts with `uint32_t struct_size`.
-  - Functions are named `rkau_<object>_<verb>` (C API rules 2.3): for example `rkau_context_create`, `rkau_context_update`, `rkau_context_render`, `rkau_mix_load`, `rkau_event_file_load`, `rkau_event_find`, `rkau_event_play`, `rkau_param_find`, `rkau_instance_set_param`, `rkau_instance_set_position`, `rkau_instance_stop`, `rkau_instance_get_state`, `rkau_listener_set`, `rkau_bus_set_paused`, `rkau_snapshot_set_active`. The exact list comes with the tickets.
+  - Functions are named `rkau_<object>_<verb>` (C API rules 2.3): for example `rkau_context_create`, `rkau_context_update`, `rkau_context_render`, `rkau_mix_load`, `rkau_event_file_load`, `rkau_event_find`, `rkau_event_play`, `rkau_param_find`, `rkau_instance_set_param`, `rkau_instance_set_position`, `rkau_instance_stop`, `rkau_instance_get_state`, `rkau_listener_set`, `rkau_bus_set_paused`, `rkau_snapshot_set_active`. The exact list comes with the features.
   - Each function that can fail returns `rkau_result`; `rkau_get_version` returns `uint32_t`, as in the template. Output through pointer arguments named `out_<name>`. A stale handle returns `RKAU_ERROR_STALE_HANDLE` and changes nothing.
   - Callbacks are a function pointer plus `void* user_data`.
   - `RKAU_VERSION_MAJOR`, `RKAU_VERSION_MINOR`, `RKAU_VERSION_PATCH`, `rkau_get_version()` and a version field in the context description. Semantic versions as in the template's ADR 0003.
@@ -165,7 +165,7 @@ The proof is a sample program, the sound test room: streamed menu music with a p
 ## Testing Decisions
 
 - **What a good test is:** a test checks behavior that a user of the C API or of a module interface can see: rendered samples, notifications, result codes, errors, debug data. It does not check internal data structures. A test must stay valid when internals change.
-- **Two levels of seams** (decided by the maintainer):
+- **Two levels of seams**:
   - **Main seam: the public C API**, driven by a headless test host. The host gives files from memory, a counting allocator, a fixed random seed, and calls `rkau_context_update` and `rkau_context_render` with a fixed `dt` and block size. All user-visible behavior is tested here.
   - **Module seams: the C++ interfaces of these modules**, for fast, detailed unit tests: the TOML parser (text in, values and errors out), the event and mix readers (TOML values in, runtime data and errors out), the decoders (file bytes in, samples and markers out), the 3D panner (positions and layout in, channel gains out), and the built-in effects (samples and settings in, samples out). Tests use only the public interface of each module.
 - **Checks:**
@@ -181,7 +181,7 @@ The proof is a sample program, the sound test room: streamed menu music with a p
   - Memory: the counting allocator shows zero allocations inside `rkau_context_render` always and inside `rkau_context_update` in an unchanged frame, and no leaks at context destroy.
   - Decoders: WAV and Vorbis fixtures decode to the expected samples and markers; a fuzz test feeds broken files and expects an error and no crash.
 - **Benchmarks:** the C API seam, measuring render time for 128 voices (Vorbis, 3D, one filter) per 512-frame block at 48 kHz, with 1,024 virtual voices present. The template's benchmark job compares each change with its base commit and fails it when it is more than 1.10 times slower and also more than 0.01 ms slower; shared runners are noisy, so this job is not a required check. The render benchmark is also listed as a no-allocation benchmark. The absolute target is checked on the reference machine (the maintainer's laptop) before the milestone ends and written in `docs/benchmarks.md`. Code review reads the benchmark result.
-- **Demo for each ticket:** an MP4 of the rendered audio with a moving waveform, and a waveform and spectrogram PNG next to a reference (a hand-computed signal, or the same sound in miniaudio where that makes sense).
+- **Demo for each feature:** an MP4 of the rendered audio with a moving waveform, and a waveform and spectrogram PNG next to a reference (a hand-computed signal, or the same sound in miniaudio where that makes sense).
 - **Golden WAV compare:** the template's golden file compare is text only. The WAV compare (read WAV, compare with a tolerance, write the actual and difference files) is test support code that stays in this library, as ADR 0004 of the template says for single-library test code.
 - **Prior art:** the template's test runner, text golden compare, heap check fixture and global new counter (`tests/support/`, family files), and the golden PNG compare and C API test host in `rakithq/rakit-ui`.
 - **Checks that are manual:** the SDL3 adapter's move to a new default device is checked by hand with the sample (plug in headphones), because CI has no audio device.
@@ -203,5 +203,5 @@ The proof is a sample program, the sound test room: streamed menu music with a p
 ## Further Notes
 
 - Basis for the choices: the Rakit Audio design review of 2026-12-09 (20 decisions). Decisions that are hard to change go into ADRs in `docs/adr/`: no device code in the core, two thread roles and lock-free shared state (changes C API rule 7.3), `<cmath>` and `<atomic>` in the core (adds to coding conventions 3.2), TOML for event and mix data, own TOML parser, Vorbis decoder choice.
-- Glossary terms (sound event, event instance, handle, variant, sound set, game parameter, curve, voice, virtual voice, bus, send, ducking, snapshot, listener, load mode, notification, marker, host) go into `GLOSSARY.md` with the first ticket.
+- Glossary terms (sound event, event instance, handle, variant, sound set, game parameter, curve, voice, virtual voice, bus, send, ducking, snapshot, listener, load mode, notification, marker, host) go into `GLOSSARY.md` with the first change.
 - The sample depends on Rakit UI v0.1.0. If Rakit UI has no control that the sample needs, a keyboard key does that part.

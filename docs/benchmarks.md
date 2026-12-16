@@ -26,8 +26,8 @@ TEXT.
 | `render_64_voices_3d` | the voices of `render_64_voices_pitched` as 3D events on a circle around the listener, at distances from 1 to 8: each voice mixes to mono and pans to the output | no allocation |
 
 The milestone target (128 voices of Vorbis files with 3D panning and a
-filter, in less than 0.5 ms for each block of 512 frames) needs the later
-tickets. `render_64_voices` is the first step to it.
+filter, in less than 0.5 ms for each block of 512 frames) needs later
+work. `render_64_voices` is the first step to it.
 
 ## Resampler choice
 

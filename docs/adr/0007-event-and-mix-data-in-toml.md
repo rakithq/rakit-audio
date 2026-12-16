@@ -48,5 +48,5 @@ The options:
 - The parser is a module seam with its own tests (text in, values and errors
   out), so a change to it does not need the C API tests.
 - The library must keep the parser up to date with later TOML versions.
-- A file with a date gives an error, not a value. A later ticket can add
+- A file with a date gives an error, not a value. A later change can add
   dates if a use comes.

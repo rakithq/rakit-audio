@@ -34,7 +34,7 @@ the same position.
    thread uses the graph, until `rkau_context_destroy` releases it. Before a
    mix loads, the mixer uses a graph of its own with only the master bus. A
    second load gives `RKAU_ERROR_INVALID_ARGUMENT`; hot reload (a later
-   ticket) adds a way to give an old graph back to the game thread.
+   change) adds a way to give an old graph back to the game thread.
 2. The buses are in an order where each parent comes before its children.
    For each block, the mixer adds each voice to the buffer of its bus, then
    goes through the buses from the last to the first: each bus runs its
