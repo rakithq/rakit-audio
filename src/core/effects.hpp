@@ -114,7 +114,7 @@ class Filter {
 };
 
 // The filters of one voice: a low-pass and a high-pass filter, each one on
-// or off for the life of the voice, on the two channels of the voice. Each
+// or off from start() on, on the two channels of the voice. Each
 // one is the 2-pole Butterworth filter of Filter. A change of a cutoff moves in
 // octaves, at most one octave for each ramp length, with new coefficients
 // for each part of step_frames frames.
@@ -134,6 +134,10 @@ class VoiceFilter {
     void set(double low_pass_hz, double high_pass_hz) noexcept;
     // True when the cutoffs are these values, or move to them.
     [[nodiscard]] bool has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept;
+    // True when the filters that are on are the ones that these cutoffs need.
+    [[nodiscard]] bool has_filters(double low_pass_hz, double high_pass_hz) const noexcept {
+        return low_.on == (low_pass_hz > 0.0) && high_.on == (high_pass_hz > 0.0);
+    }
     // True when a filter is on.
     [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }
     // Filters `frame_count` interleaved frames of 2 channels in place. When

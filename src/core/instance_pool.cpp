@@ -26,10 +26,6 @@ namespace {
 constexpr unsigned generation_shift = 32;
 constexpr std::uint64_t index_mask = 0xFFFFFFFFU;
 
-bool is_live(const Instance& instance) noexcept {
-    return instance.phase == InstancePhase::playing || instance.phase == InstancePhase::stopping;
-}
-
 // The command that fades `voice` out over `fade_frames` frames, then stops
 // it.
 Command stop_command(std::uint32_t voice, std::uint32_t fade_frames) noexcept {
@@ -201,6 +197,7 @@ void InstancePool::set_param(std::uint64_t handle, std::uint32_t param, double v
     Instance& instance = instances_[index];
     ParamState& state = std::span(instance.params.values)[param];
     state.target = value;
+    state.set = true;
     if (!instance.start_sent) {
         state.value = value;
         set_curve(index,
@@ -247,6 +244,24 @@ void InstancePool::set_place_values(std::uint32_t index, const SpatialValues& va
     plan.place = values;
     apply_curve_values(plan, instance.curve);
     send_values(index);
+}
+
+void InstancePool::finish_refresh(std::uint32_t index, const VoicePlan& before) noexcept {
+    Instance& instance = instances_[index];
+    VoicePlan& plan = instance.start.voice;
+    apply_curve_values(plan, instance.curve);
+    if (plan.gain != before.gain || plan.place != before.place ||
+        plan.play_pitch_semitones != before.play_pitch_semitones ||
+        plan.low_pass_hz != before.low_pass_hz || plan.high_pass_hz != before.high_pass_hz ||
+        plan.bus != instance.sent_bus) {
+        send_values(index);
+    }
+}
+
+bool InstancePool::uses_sound(const SoundData& data) const noexcept {
+    return std::ranges::any_of(instances_, [&data](const Instance& instance) noexcept {
+        return instance.phase != InstancePhase::free && instance.start.voice.sound == &data;
+    });
 }
 
 void InstancePool::send_values(std::uint32_t index) noexcept {
@@ -489,6 +504,7 @@ VoiceStart InstancePool::voice_values(const Instance& instance) const noexcept {
     values.pans = plan.place.pans;
     values.low_pass_hz = static_cast<float>(plan.low_pass_hz);
     values.high_pass_hz = static_cast<float>(plan.high_pass_hz);
+    values.bus = plan.bus;
     return values;
 }
 
@@ -557,7 +573,6 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start.fade_in_frames = plan.fade_in_frames;
     start.loop = plan.loop;
     start.real = real;
-    start.bus = plan.bus;
     // A stream reads its markers when it opens.
     start.markers = source->kind == SourceKind::stream ? source->stream->markers : plan.markers;
     start.instance = handle_of(index);
@@ -579,6 +594,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     instance.start_number = start_number;
     instance.start_sent = true;
     instance.start_time = time_;
+    instance.sent_bus = plan.bus;
     instance.voice = real ? VoiceState::real : VoiceState::is_virtual;
     return PendingStep::done;
 }
@@ -617,6 +633,7 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
         return PendingStep::queue_full;
     }
     instance.voice = VoiceState::real;
+    instance.sent_bus = plan.bus;
     instance.values_pending = false;
     return PendingStep::done;
 }
@@ -624,16 +641,20 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
 InstancePool::PendingStep InstancePool::send_voice_values(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
-    // A voice that fades out still plays, and its position must be exact.
-    if (instance.voice != VoiceState::is_virtual && !commands_->push(Command{
-                                                        .type = CommandType::set_values,
-                                                        .voice = index,
-                                                        .start_number = 0,
-                                                        .leave_number = 0,
-                                                        .start = voice_values(instance),
-                                                    })) {
+    // A voice that fades out still plays, and its position must be exact. A
+    // virtual one stops while its bus is paused.
+    const bool send =
+        instance.voice != VoiceState::is_virtual || instance.sent_bus != instance.start.voice.bus;
+    if (send && !commands_->push(Command{
+                    .type = CommandType::set_values,
+                    .voice = index,
+                    .start_number = 0,
+                    .leave_number = 0,
+                    .start = voice_values(instance),
+                })) {
         return PendingStep::queue_full;
     }
+    instance.sent_bus = instance.start.voice.bus;
     instance.values_pending = false;
     return PendingStep::done;
 }

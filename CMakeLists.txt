@@ -78,6 +78,7 @@ add_library(rakit_audio
     src/capi/param.cpp
     src/capi/spatial.cpp
     src/capi/mix.cpp
+    src/capi/reload.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)

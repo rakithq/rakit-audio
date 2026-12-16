@@ -1404,6 +1404,73 @@ RKAU_API rkau_result rkau_snapshot_find(rkau_context* context, const char* name,
 RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapshot_id snapshot,
                                               uint32_t active);
 
+/* ------------------------------------------------------------------------
+ * Hot reload
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Loads a file of the context again after it changed on the disk, so
+ * that a sound designer hears a change while the game runs. The player hears
+ * the new data from the next rkau_context_update on.
+ *
+ * Call it for each file that changed, for example with the paths that
+ * rkau_desktop_watch_poll gives. A path that names no file of the context
+ * does nothing. The library does not watch files itself.
+ *
+ * An event file (rkau_event_file_load): the instances that play get the new
+ * `volume_db`, `pitch_semitones`, `params`, `curves`, `bus`, `priority`,
+ * `fade_out` and the values of `spatial` at once. A random volume or pitch
+ * keeps its place in its range. A parameter that the game set keeps its
+ * value, inside the new range; another one moves to the new default. The
+ * other keys apply from the next play: `sounds`, `sound_sets`, `pick`,
+ * `load`, `loop`, `fade_in`, `max_instances`, `at_limit`, and whether the
+ * event is a 3D event.
+ *
+ * The mix file (rkau_mix_load): all of it can change, and it applies to all
+ * sounds at once. Values ramp over 5 ms or more, and the pauses, the active
+ * snapshots and the ducking go on. The echoes of a reverb play on, but a new
+ * `room_size` or `pre_delay_ms` starts them again. When the way of the sound
+ * through the buses changes (a bus that is gone, another parent, another list
+ * of sends, a reverb or the limiter that comes or goes, or a new room of a
+ * reverb), the whole output fades out and in again over 5 ms each, so that it
+ * does not click.
+ *
+ * A sound file: the instances that play keep the old file until they end,
+ * and the next play uses the new one. Each play of a stream opens its file
+ * again, so a stream needs no call for a new file. How a stream that plays
+ * keeps its old file is up to the stream interface. A sound file that was
+ * missing or broken at the load joins its events when it changes: their
+ * event files load again.
+ *
+ * Ids and handles stay valid. When the new file does not have a name any
+ * more, its find function gives RKAU_ERROR_NOT_FOUND, and its id works again
+ * when the name is back:
+ *
+ * - An event that is gone plays no new sound: an instance of it ends at the
+ *   next update. Its instances that play go on.
+ * - The sounds of a bus that is gone play on the master bus, with a warning.
+ *   A pause of the bus counts again when it is back.
+ * - A snapshot that is gone has no effect. It is on again when it is back and
+ *   the game did not turn it off.
+ *
+ * On failure, the old data stays: a broken file changes nothing. The
+ * diagnostics callback gets each error with its file, line and column, and
+ * for a sound file that cannot load, a warning with the line 0. The functions
+ * that load a file the first time do not remember a file that failed, so the
+ * game loads such a file again itself.
+ *
+ * @param context The context.
+ * @param path The path of the file (UTF-8, `path_length` bytes, with no
+ * terminating zero), the same text that the file or stream interface gets
+ * for it.
+ * @param path_length The length of `path` in bytes.
+ * @return RKAU_OK (also for a path that names no file of the context), or
+ * RKAU_ERROR_INVALID_ARGUMENT (also when a callback of a load, an update, a
+ * destroy or a stream calls it), RKAU_ERROR_FILE_READ,
+ * RKAU_ERROR_INVALID_FILE or RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_API rkau_result rkau_file_changed(rkau_context* context, const char* path, size_t path_length);
+
 #ifdef __cplusplus
 }
 #endif

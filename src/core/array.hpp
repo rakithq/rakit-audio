@@ -9,6 +9,7 @@
 #include <expected>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 namespace rakit::audio {
 
@@ -85,6 +86,14 @@ template <class T> class Array {
     // Removes the items from `size` to the end. Does nothing when `size` is
     // not smaller than the size.
     void truncate(std::size_t size) noexcept { size_ = std::min(size, size_); }
+
+    // Exchanges the items and the memory of two arrays with the same memory
+    // tag.
+    void swap(Array& other) noexcept {
+        std::swap(items_, other.items_);
+        std::swap(size_, other.size_);
+        std::swap(capacity_, other.capacity_);
+    }
 
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }

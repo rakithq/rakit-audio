@@ -61,8 +61,10 @@ enum class CommandType : std::uint8_t {
     // over `fade_frames` frames.
     set_bus_value,
     // Move the volume of `voice` to the gain of `start`, and the shares of
-    // the channels of a 3D voice to its pans, over the ramp of the mixer, and play with the step
-    // and the cutoffs of `start` from now on.
+    // the channels of a 3D voice to its pans, over the ramp of the mixer, and
+    // play with the step and the cutoffs of `start` from now on. For another
+    // bus, or a filter that comes or goes, the voice fades out over the ramp,
+    // changes, and fades in.
     // Only a playing instance sends it, after its start: the commands of a
     // voice come in order, so it is for the sound that the voice plays.
     set_values,

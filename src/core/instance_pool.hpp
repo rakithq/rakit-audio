@@ -36,9 +36,12 @@ struct VoicePlan {
     const SoundData* sound = nullptr;
     // The marker points that the voice gives notifications for.
     std::span<const MarkerPoint> markers;
-    // The random volume and pitch of the instance.
+    // The random volume and pitch of the instance, and their places in the
+    // ranges of the event (PlayValues), which stay when the ranges change.
     double volume_db = 0.0;
     double pitch_semitones = 0.0;
+    double volume_place = 0.0;
+    double pitch_place = 0.0;
     // What the voice plays: the random values plus the values of the
     // curves, each inside the limits of its event key, and the cutoffs of
     // the curves (0 for no filter).
@@ -154,6 +157,8 @@ struct Instance {
     std::uint32_t leave_number = 0;
     // The number of the start command of the voice.
     std::uint32_t start_number = 0;
+    // The bus of the voice that the mixer knows, after the start command.
+    std::uint32_t sent_bus = 0;
     // The decoder and stream slots of the sound.
     SourceTicket source;
     InstanceStart start;
@@ -177,6 +182,11 @@ struct Instance {
     // The next free slot, while this one is free.
     std::uint32_t next_free = 0;
 };
+
+// True for an instance that plays or fades out after a stop.
+[[nodiscard]] inline bool is_live(const Instance& instance) noexcept {
+    return instance.phase == InstancePhase::playing || instance.phase == InstancePhase::stopping;
+}
 
 // The state of an instance for the C API.
 enum class InstanceState : std::uint8_t {
@@ -263,6 +273,24 @@ class InstancePool {
     // all of them when `listener_changed` is true, and plans a change
     // command for each instance whose values change.
     void update_places(bool listener_changed, const SpatialSource& spatial) noexcept;
+
+    // Calls `refresh(instance)` for each live instance with a sound, which
+    // can give its `start`, `params` and `curve` new values. Then plans a
+    // change command when what its voice plays changed.
+    template <class Refresh> void refresh_instances(const Refresh& refresh) noexcept {
+        for (std::size_t index = 0; index < instances_.size(); ++index) {
+            Instance& instance = instances_[index];
+            if (!is_live(instance) || instance.start.voice.sound == nullptr) {
+                continue;
+            }
+            const VoicePlan before = instance.start.voice;
+            refresh(instance);
+            finish_refresh(static_cast<std::uint32_t>(index), before);
+        }
+    }
+
+    // True when an instance uses the sound with `data`.
+    [[nodiscard]] bool uses_sound(const SoundData& data) const noexcept;
 
     // Moves the parameter values of the instances to their targets over
     // `seconds`, and plans a change command for each instance whose curve
@@ -384,8 +412,8 @@ class InstancePool {
     // True for an instance that waits for the resume of its bus and did not
     // start. A stream starts on a paused bus, so that its blocks are ready.
     [[nodiscard]] bool waits_for_resume(const Instance& instance) const noexcept;
-    // Sends the voice values of an instance with a real voice, and only
-    // stores the step of another one.
+    // Sends the voice values of an instance with a real voice. For a virtual
+    // one, stores the step, and sends the values only when its bus changes.
     [[nodiscard]] PendingStep send_voice_values(std::uint32_t index) noexcept;
     // Sets the curve values of an instance; one that started sends them at
     // the next update.
@@ -393,6 +421,9 @@ class InstancePool {
     // Sets the place values of a 3D instance; one that started sends them
     // at the next update.
     void set_place_values(std::uint32_t index, const SpatialValues& values) noexcept;
+    // Plans a change command for an instance whose voice plays other values
+    // than those of `before`.
+    void finish_refresh(std::uint32_t index, const VoicePlan& before) noexcept;
     // Marks a started instance to send its voice values at the next update.
     void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.

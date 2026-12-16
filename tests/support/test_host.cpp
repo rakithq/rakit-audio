@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -148,13 +149,13 @@ void CountingAllocator::deallocate(void* user_data, void* memory, std::size_t si
 }
 
 void MemoryFiles::add(std::string path, std::string text) {
-    files_[std::move(path)] = std::move(text);
+    files_[std::move(path)] = std::make_shared<std::string>(std::move(text));
 }
 
 void MemoryFiles::damage(std::string_view path, std::size_t offset, std::size_t size) {
     if (const auto found = files_.find(path);
-        found != files_.end() && offset + size <= found->second.size()) {
-        std::fill_n(found->second.begin() + static_cast<std::ptrdiff_t>(offset), size, char{0});
+        found != files_.end() && offset + size <= found->second->size()) {
+        std::fill_n(found->second->begin() + static_cast<std::ptrdiff_t>(offset), size, char{0});
     }
 }
 
@@ -186,10 +187,10 @@ rkau_result MemoryFiles::load(void* user_data, const char* path, std::size_t pat
         ++self->loads_[std::string(name)];
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    *out_data = file->second.data();
-    *out_size = file->second.size();
+    *out_data = file->second->data();
+    *out_size = file->second->size();
     ++self->live_files_;
-    self->live_loads_.emplace(file->second.data(), file->second.size());
+    self->live_loads_.emplace(file->second->data(), file->second);
     ++self->loads_[file->first];
     return RKAU_OK;
 }
@@ -197,7 +198,7 @@ rkau_result MemoryFiles::load(void* user_data, const char* path, std::size_t pat
 void MemoryFiles::release(void* user_data, const void* data, std::size_t size) noexcept {
     auto* self = static_cast<MemoryFiles*>(user_data);
     for (auto [first, last] = self->live_loads_.equal_range(data); first != last; ++first) {
-        if (first->second == size) {
+        if (first->second->size() == size) {
             self->live_loads_.erase(first);
             --self->live_files_;
             return;
@@ -219,7 +220,7 @@ MemoryStreams::~MemoryStreams() {
 
 void MemoryStreams::add(std::string path, std::string bytes) {
     const std::scoped_lock lock(mutex_);
-    files_[std::move(path)] = std::move(bytes);
+    files_[std::move(path)] = std::make_shared<const std::string>(std::move(bytes));
 }
 
 void MemoryStreams::set_mode(Mode mode) {
@@ -320,12 +321,12 @@ rkau_result MemoryStreams::open(void* user_data, const char* path, std::size_t p
     if (file == self->files_.end()) {
         return RKAU_ERROR_FILE_READ;
     }
-    self->streams_.push_back(&file->second);
+    self->streams_.push_back(file->second);
     self->stream_reads_.push_back(0);
     ++self->open_count_;
     // The stream value is its number plus 1, so that it is never null.
     *out_stream = reinterpret_cast<void*>(self->streams_.size());
-    *out_size = file->second.size();
+    *out_size = file->second->size();
     return RKAU_OK;
 }
 
@@ -346,7 +347,7 @@ rkau_result MemoryStreams::read(void* user_data, void* stream, std::uint64_t off
         if (self->refused_) {
             return RKAU_ERROR_FILE_READ;
         }
-        const std::string* file = self->streams_[number - 1];
+        const std::shared_ptr<const std::string>& file = self->streams_[number - 1];
         if (offset > file->size() || size > file->size() - offset) {
             ++self->errors_;
         }

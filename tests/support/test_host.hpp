@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -90,7 +91,8 @@ class CountingAllocator {
 // library loaded and did not release yet.
 class MemoryFiles {
   public:
-    // Adds or replaces the file at `path`.
+    // Adds or replaces the file at `path`. The library keeps the bytes of
+    // the old file until it releases them.
     void add(std::string path, std::string text);
     // Writes zeros over `size` bytes from `offset` of the file at `path`, in
     // the memory that the library reads: a test sees if it reads them again.
@@ -114,11 +116,11 @@ class MemoryFiles {
                             const void** out_data, std::size_t* out_size) noexcept;
     static void release(void* user_data, const void* data, std::size_t size) noexcept;
 
-    std::map<std::string, std::string, std::less<>> files_;
+    std::map<std::string, std::shared_ptr<std::string>, std::less<>> files_;
     std::map<std::string, std::size_t, std::less<>> loads_;
-    // The data and size of each load that has no release yet, so that the
+    // The file of each load that has no release yet, by its data, so that the
     // check of a release needs no scan of all files.
-    std::multimap<const void*, std::size_t> live_loads_;
+    std::multimap<const void*, std::shared_ptr<std::string>> live_loads_;
     std::size_t live_files_ = 0;
     std::size_t errors_ = 0;
 };
@@ -138,7 +140,8 @@ class MemoryStreams {
     // Stops the worker thread. The context must be destroyed first.
     ~MemoryStreams();
 
-    // Adds or replaces the file at `path`.
+    // Adds or replaces the file at `path`. A stream that is open reads the
+    // old file until its close.
     void add(std::string path, std::string bytes);
     // Sets the mode. The threaded mode starts the worker thread.
     void set_mode(Mode mode);
@@ -172,7 +175,7 @@ class MemoryStreams {
 
   private:
     struct Read {
-        const std::string* file;
+        std::shared_ptr<const std::string> file;
         std::uint64_t offset;
         void* buffer;
         std::size_t size;
@@ -192,10 +195,10 @@ class MemoryStreams {
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
-    std::map<std::string, std::string, std::less<>> files_;
+    std::map<std::string, std::shared_ptr<const std::string>, std::less<>> files_;
     // The file of each open stream, by the number that the stream value
     // holds; null when it is closed.
-    std::vector<const std::string*> streams_;
+    std::vector<std::shared_ptr<const std::string>> streams_;
     std::vector<std::size_t> stream_reads_;
     std::deque<Read> pending_;
     std::size_t in_progress_ = 0;

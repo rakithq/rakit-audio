@@ -90,8 +90,8 @@ class Context {
     Context(Context&&) = delete;
     Context& operator=(Context&&) = delete;
 
-    // True during load_event_file() and load_mix(), so also in their
-    // diagnostics callback.
+    // True during load_event_file(), load_mix() and reload_file(), so also in
+    // their diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
     // True while the host has a stream read that it did not complete: the
     // context cannot be destroyed then.
@@ -129,6 +129,9 @@ class Context {
     find_param_value(std::uint32_t param, std::string_view name) const noexcept;
     // Game thread: loads the mix file, and finds the bus of each event.
     [[nodiscard]] std::expected<void, Error> load_mix(std::string_view path) noexcept;
+    // Game thread: loads the files of the context at `path` again
+    // (rkau_file_changed).
+    [[nodiscard]] std::expected<void, Error> reload_file(std::string_view path) noexcept;
     [[nodiscard]] std::expected<std::uint32_t, Error>
     find_bus(std::string_view name) const noexcept {
         return mix_.find(name);
@@ -210,10 +213,19 @@ class Context {
     }
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
-    // Sets the bus of each event from `first_event` on from its bus name.
-    // With a mix, an event whose bus is not in it plays on the master bus,
-    // with a warning.
-    void find_event_buses(std::size_t first_event) noexcept;
+    // True when a load cannot start now.
+    [[nodiscard]] bool cannot_load() const noexcept {
+        return loading_ || updating_ || destroying_ || streams_.in_call();
+    }
+    // Loads the event file with the index `file` again, and gives the
+    // instances of its events the new values.
+    [[nodiscard]] std::expected<void, Error> reload_event_file(std::uint32_t file) noexcept;
+    // Gives `instance` the new values of `event`, its event.
+    void refresh(Instance& instance, const Event& event) noexcept;
+    // Sets the bus of each event of the event file with the index `file`, or
+    // of all for EventStore::no_file, from its bus name. With a mix, an
+    // event whose bus is not in it plays on the master bus, with a warning.
+    void find_event_buses(std::uint32_t file) noexcept;
     // `seconds` (0 or more) as frames of the output, rounded, at most the
     // largest count.
     [[nodiscard]] std::uint32_t seconds_to_frames(double seconds) const noexcept;

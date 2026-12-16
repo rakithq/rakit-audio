@@ -44,8 +44,8 @@ struct Voice {
     float gain_start = 1.0F;
     float gain_end = 1.0F;
     std::uint32_t gain_left = 0;
-    // The volume of a change between real and virtual, in frames of the ramp
-    // of the mixer: all of them for the full volume.
+    // The volume of a change between real and virtual and of a move, in
+    // frames of the ramp of the mixer: all of them for the full volume.
     std::uint32_t presence_level = 0;
     // The number of the last make_virtual command.
     std::uint32_t leave_number = 0;
@@ -66,6 +66,9 @@ struct Voice {
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
     bool late = false;
+    // The voice fades out for the values of VoiceSlot::move, then takes them
+    // and fades in.
+    bool moves = false;
     std::uint32_t start_number = 0;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
@@ -116,11 +119,23 @@ struct Voice {
     static constexpr std::uint64_t unknown_length = ~std::uint64_t{0};
 };
 
+// The values that a voice takes when it makes no sound: a change of them
+// would click.
+struct VoiceMove {
+    float gain = 1.0F;
+    ChannelGains pans{};
+    float low_pass_hz = 0.0F;
+    float high_pass_hz = 0.0F;
+    std::uint32_t bus = 0;
+};
+
 // The voice of one instance, and the values that both threads use. The
 // numbers are in place of flags, so that a late value of an earlier start or
 // change cannot count for a later one.
 struct VoiceSlot {
     Voice voice;
+    // The next values of the voice while Voice::moves is true.
+    VoiceMove move;
     // The audio thread sets it to the start number of the voice when the
     // voice stops.
     std::atomic<std::uint32_t> finished{0};
@@ -182,8 +197,11 @@ class Mixer {
     // The commands of one voice.
     void start(VoiceSlot& slot, const Command& command) noexcept;
     void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
-    void set_values(Voice& voice, const VoiceStart& values) const noexcept;
-    void make_real(Voice& voice, const VoiceStart& values) noexcept;
+    void set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept;
+    void make_real(VoiceSlot& slot, const VoiceStart& values) noexcept;
+    // Gives a voice that makes no sound now the values of its move, so that
+    // it fades in with them.
+    void finish_move(VoiceSlot& slot) const noexcept;
     // Plays the block of an active voice, or moves a virtual one on.
     void play(VoiceSlot& slot) noexcept;
     // Moves a virtual voice `frames` frames on, as if it played them.
@@ -244,7 +262,7 @@ class Mixer {
     // Whether the presence of `voice` or the pause volume of `target` ramps in
     // the block.
     [[nodiscard]] bool fades(const Voice& voice, const VoiceTarget& target) const noexcept {
-        return target.pause_step != 0.0F || voice.presence == Presence::fading ||
+        return target.pause_step != 0.0F || voice.presence == Presence::fading || voice.moves ||
                voice.presence_level < ramp_frames_;
     }
     // The presence of `voice` times the pause volume of `target` at `frame` of

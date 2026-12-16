@@ -44,20 +44,27 @@ inline std::uint32_t pick_variant(SoundSet& set, PickMode pick, Random& random) 
     return variant;
 }
 
-// A value from `range`: a random draw when the range is not one value.
-inline double draw_in_range(const ValueRange& range, Random& random) noexcept {
-    if (range.min == range.max) {
-        return range.min;
-    }
+// The value at `place` in `range`: 0 for its start, 1 for its end.
+inline double value_in_range(const ValueRange& range, double place) noexcept {
     // The rounding of the sum can go just past the end.
-    return std::clamp(range.min + ((range.max - range.min) * random.unit()), range.min, range.max);
+    return std::clamp(range.min + ((range.max - range.min) * place), range.min, range.max);
 }
 
-// The random values of one new instance.
+// The place in a range of a value with no random draw: the middle, when a
+// reload makes a range of one value wider.
+constexpr double middle_place = 0.5;
+
+// A place in `range`: a random draw when the range is not one value.
+inline double draw_place(const ValueRange& range, Random& random) noexcept {
+    return range.min == range.max ? middle_place : random.unit();
+}
+
+// The random values of one new instance: its variant, and the places of its
+// volume and its pitch in their ranges.
 struct PlayValues {
     std::uint32_t variant = 0;
-    double volume_db = 0.0;
-    double pitch_semitones = 0.0;
+    double volume_place = middle_place;
+    double pitch_place = middle_place;
 };
 
 // Draws the values of a new instance of `event` from `set`, which has at
@@ -65,8 +72,8 @@ struct PlayValues {
 inline PlayValues draw_play_values(const Event& event, SoundSet& set, Random& random) noexcept {
     PlayValues values;
     values.variant = pick_variant(set, event.settings.pick, random);
-    values.volume_db = draw_in_range(event.settings.volume_db, random);
-    values.pitch_semitones = draw_in_range(event.settings.pitch_semitones, random);
+    values.volume_place = draw_place(event.settings.volume_db, random);
+    values.pitch_place = draw_place(event.settings.pitch_semitones, random);
     return values;
 }
 
