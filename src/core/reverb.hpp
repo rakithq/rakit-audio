@@ -34,9 +34,9 @@ struct ReverbSettings {
 
 // A reverb with two inputs, left and right. Each input goes through a
 // pre-delay and four all-pass filters that make one echo into many, then
-// into four of eight delay lines. The output of the lines loses level and
-// high frequencies, goes through a matrix that mixes all lines and keeps
-// the energy, and back into the lines. So the tail is stable for each
+// into four of eight delay lines. The output of the lines loses level, goes
+// through a matrix that mixes all lines and keeps the energy, loses high
+// frequencies, and goes back into the lines. So the tail is stable for each
 // setting, and its decay time is exact.
 class Reverb {
   public:

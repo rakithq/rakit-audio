@@ -317,11 +317,7 @@ template <bool Moving> void Reverb::run(float* frames, std::uint32_t frame_count
         std::array<float, line_count> values{};
         const std::span<float> line(values);
         for (std::size_t index = 0; index < line_count; ++index) {
-            const float sample = std::span(lines_)[index].read();
-            float& state = std::span(damped_)[index];
-            state = without_tiny(sample + (std::span(levels_.damping)[index] * (state - sample)));
-            line[index] = state;
-            written += std::abs(state);
+            line[index] = std::span(lines_)[index].read();
         }
         play(values, channels);
 
@@ -334,11 +330,18 @@ template <bool Moving> void Reverb::run(float* frames, std::uint32_t frame_count
         const float left_part = levels_.input_gain * left;
         const float right_part = levels_.input_gain * right;
         for (std::size_t index = 0; index < line_count; index += 2) {
-            const float even = without_tiny(line[index] + left_part);
-            const float odd = without_tiny(line[index + 1] - right_part);
-            std::span(lines_)[index].write(even);
-            std::span(lines_)[index + 1].write(odd);
-            written += std::abs(even) + std::abs(odd);
+            line[index] += left_part;
+            line[index + 1] -= right_part;
+        }
+        // The low-pass filter is before the line and not after it, which is
+        // the same for constant levels. So a change of the damping does not
+        // change the sound that is in the line.
+        for (std::size_t index = 0; index < line_count; ++index) {
+            float& state = std::span(damped_)[index];
+            state = without_tiny(line[index] +
+                                 (std::span(levels_.damping)[index] * (state - line[index])));
+            std::span(lines_)[index].write(state);
+            written += std::abs(state);
         }
         if (written != 0.0F) {
             frames_to_silence_ = memory_frames_;

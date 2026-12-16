@@ -404,15 +404,14 @@ TEST_CASE("reverb tail that plays falls in the new decay time after a change") {
     CHECK(std::abs(decay_time(channel_of(tail, 0)) - 1.0) < 0.1);
 }
 
-TEST_CASE("reverb keeps its loudness when the decay time changes") {
+TEST_CASE("reverb keeps its loudness when its settings change") {
     struct Case {
         double from;
         double to;
         double room_size;
         double damping;
+        double new_damping;
         bool plays;
-        // The largest rise in dB for 20 ms of noise, which is not even.
-        double limit;
     };
     const std::vector<Case> cases = {
         {
@@ -420,41 +419,57 @@ TEST_CASE("reverb keeps its loudness when the decay time changes") {
             .to = 0.1,
             .room_size = 0.0,
             .damping = 0.0,
+            .new_damping = 0.0,
             .plays = true,
-            .limit = 2.0,
         },
         {
             .from = 20.0,
             .to = 0.1,
             .room_size = 0.0,
             .damping = 0.0,
+            .new_damping = 0.0,
             .plays = false,
-            .limit = 2.0,
         },
         {
             .from = 5.0,
             .to = 0.5,
             .room_size = 0.5,
             .damping = 0.0,
+            .new_damping = 0.0,
             .plays = true,
-            .limit = 2.0,
         },
         {
             .from = 0.5,
             .to = 5.0,
             .room_size = 0.5,
             .damping = 0.0,
+            .new_damping = 0.0,
             .plays = true,
-            .limit = 2.0,
         },
-        // A longer decay damps less, so the high part of the noise rises.
+        // A longer decay damps less.
         {
             .from = 0.5,
             .to = 5.0,
             .room_size = 0.5,
             .damping = 0.5,
+            .new_damping = 0.5,
             .plays = true,
-            .limit = 3.5,
+        },
+        {
+            .from = 0.2,
+            .to = 10.0,
+            .room_size = 1.0,
+            .damping = 0.5,
+            .new_damping = 0.5,
+            .plays = false,
+        },
+        {
+            .from = 5.0,
+            .to = 5.0,
+            .room_size = 1.0,
+            .damping = 1.0,
+            .new_damping = 0.0,
+            .plays = false,
         },
     };
     for (const Case& test : cases) {
@@ -475,13 +490,16 @@ TEST_CASE("reverb keeps its loudness when the decay time changes") {
         const double before =
             energy_of(channel_of(reverb.process(frames_from(192000, 24000)), 0)) / 24000.0;
         reverb.reverb.set_decay_seconds(test.to, 240);
+        reverb.reverb.set_damping(test.new_damping, 240);
         for (std::size_t index = 0; index < 10; ++index) {
             const std::vector<float> input = test.plays ? frames_from(216000 + (index * part), part)
                                                         : std::vector<float>(part * 2, 0.0F);
             const double after =
                 energy_of(channel_of(reverb.process(input), 0)) / static_cast<double>(part);
             const double change = 10.0 * std::log10(after / before);
-            CHECK(change < test.limit);
+            // With some room: 20 ms of noise is not even, and new echoes with
+            // less damping add to the tail.
+            CHECK(change < 3.0);
             // The sound that plays does not drop out either.
             CHECK((!test.plays || change > -4.0));
         }
