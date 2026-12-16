@@ -73,7 +73,7 @@ A mix channel that adds voices or other buses together and can have effects.
 _Avoid_: Group, channel, mixer track
 
 **Mix file**:
-A TOML file with the bus tree of a game: one table `[bus.NAME]` for each bus, with its parent, volume and filters, and the limiter of the master bus.
+A TOML file with the bus tree of a game: one table `[bus.NAME]` for each bus, with its parent, volume, filters, reverb and sends, the limiter of the master bus, and the ducking rules.
 _Avoid_: Mixer file, bus file
 
 **Master bus**:
@@ -89,11 +89,15 @@ A pause of a bus and all buses below it: their voices fade out, keep their play 
 _Avoid_: Mute, bus stop
 
 **Send**:
-A part of a bus signal that also goes to another bus, for example to a reverb bus.
+A part of a bus signal that also goes to another bus, for example to a bus with a reverb. It takes the signal after the filters and the volume of its bus.
 _Avoid_: Aux
 
+**Reverb**:
+An effect of a bus that plays the echoes of a room for the sound of the bus, and not the sound itself. Other buses reach it with sends.
+_Avoid_: Echo, hall effect
+
 **Ducking**:
-A rule that makes one bus quieter while another bus plays.
+A rule that makes one bus quieter while a sound plays on another bus or on a bus below it. It goes quieter over the attack time and back over the release time.
 _Avoid_: Sidechain
 
 **Snapshot**:

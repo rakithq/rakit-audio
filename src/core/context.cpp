@@ -627,6 +627,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
+    // The ducking goes after the instances. When they filled the queue, it
+    // goes first once, so that neither of the two waits for long.
+    const bool ducking_first = ducking_waits_ && buses_sent;
+    if (ducking_first) {
+        mix_.send_ducking(commands_);
+    }
     instances_.step_params(delta_seconds, curve_source());
     if (listener_changed_) {
         listener_ = next_listener_;
@@ -634,6 +640,14 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
     instances_.update(game_time_, buses_sent);
+    if (mix_.has_ducking()) {
+        // After the starts and the stops of this update, so that the ducking
+        // moves from the first frame of a sound.
+        instances_.find_playing_buses(playing_buses_);
+        mix_.step_ducking(playing_buses_, delta_seconds);
+        const bool ducking_sent = buses_sent && mix_.send_ducking(commands_);
+        ducking_waits_ = !ducking_sent && !ducking_first;
+    }
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.
     sources_.report_marker_problems(&Context::report_stream, this);

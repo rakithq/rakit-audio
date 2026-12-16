@@ -4,9 +4,11 @@
 #include "core/command_queue.hpp"
 #include "core/decibels.hpp"
 #include "core/diagnostics.hpp"
+#include "core/ducking.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/reverb.hpp"
 #include "data/mix_reader.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
@@ -67,12 +69,15 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
         // The master bus has no parent: it is its own here.
         const std::uint32_t parent = definition.buses[bus].parent;
         parents[bus] =
-            static_cast<std::uint16_t>(parent == data::BusDefinition::no_parent ? 0 : parent);
+            static_cast<std::uint16_t>(parent == data::BusDefinition::no_bus ? 0 : parent);
     }
     find_paused_buses();
     graph_ = BusGraph(std::span(memory.buses, memory.bus_count),
                       std::span(memory.buffers, memory.buffer_size), memory.limiter, channel_count_,
                       ramp_frames_);
+    ducking_ =
+        Ducking(std::span(memory.rules, memory.rule_count),
+                std::span(memory.ducked_buses, memory.ducked_count), sample_rate_, ramp_frames_);
     loaded_ = true;
     graph_waits_ = true;
     return {};
@@ -106,6 +111,127 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
         }
         memory.limiter = *limiter;
     }
+    for (std::size_t index = 0; index < buses.size(); ++index) {
+        const data::BusDefinition& bus = buses[index];
+        BusState& state = memory.buses[index];
+        state.parent = bus.parent == data::BusDefinition::no_bus ? BusState::no_parent : bus.parent;
+        if (bus.high_pass_hz > 0.0) {
+            state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
+        }
+        if (bus.low_pass_hz > 0.0) {
+            state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_);
+        }
+        state.volume = RampedGain(gain_of_db(bus.volume_db));
+    }
+    return make_sends(definition, memory)
+        .and_then([&] noexcept { return make_reverbs(definition, memory); })
+        .and_then([&] noexcept { return make_ducking(definition, memory); })
+        .and_then([&] noexcept { return make_names(definition, memory); });
+}
+
+std::expected<void, Error> Mix::make_sends(const data::MixDefinition& definition,
+                                           MixMemory& memory) const noexcept {
+    const std::span<const data::SendDefinition> sends = definition.sends.span();
+    if (sends.empty()) {
+        return {};
+    }
+    const std::expected<BusSend*, Error> made =
+        allocator_.create_array<BusSend>(sends.size(), RKAU_MEMORY_TAG_MIX);
+    if (!made) {
+        return std::unexpected(made.error());
+    }
+    memory.sends = *made;
+    memory.send_count = sends.size();
+    for (std::size_t index = 0; index < sends.size(); ++index) {
+        memory.sends[index] =
+            BusSend{.target = sends[index].target, .gain = gain_of_db(sends[index].level_db)};
+    }
+    for (std::size_t index = 0; index < memory.bus_count; ++index) {
+        const data::BusDefinition& bus = definition.buses[index];
+        memory.buses[index].sends = std::span(memory.sends + bus.first_send, bus.send_count);
+    }
+    return {};
+}
+
+std::expected<void, Error> Mix::make_reverbs(const data::MixDefinition& definition,
+                                             MixMemory& memory) const noexcept {
+    const std::span<const data::BusDefinition> buses = definition.buses.span();
+    const auto count = static_cast<std::size_t>(
+        std::ranges::count_if(buses, [](const auto& bus) noexcept { return bus.has_reverb; }));
+    if (count == 0) {
+        return {};
+    }
+    const std::size_t size = Reverb::memory_size(sample_rate_);
+    const std::expected<float*, Error> samples =
+        allocator_.allocate_array<float>(count * size, RKAU_MEMORY_TAG_MIX);
+    if (!samples) {
+        return std::unexpected(samples.error());
+    }
+    memory.reverb_samples = *samples;
+    memory.reverb_size = count * size;
+    float* next = memory.reverb_samples;
+    for (std::size_t index = 0; index < buses.size(); ++index) {
+        if (!buses[index].has_reverb) {
+            continue;
+        }
+        const std::expected<Reverb*, Error> reverb =
+            allocator_.create<Reverb>(RKAU_MEMORY_TAG_MIX, buses[index].reverb, sample_rate_,
+                                      channel_count_, std::span(next, size));
+        if (!reverb) {
+            return std::unexpected(reverb.error());
+        }
+        memory.buses[index].reverb = *reverb;
+        next += size;
+    }
+    return {};
+}
+
+std::expected<void, Error> Mix::make_ducking(const data::MixDefinition& definition,
+                                             MixMemory& memory) const noexcept {
+    const std::span<const data::DuckingDefinition> rules = definition.ducking.span();
+    if (rules.empty()) {
+        return {};
+    }
+    const std::expected<DuckingRule*, Error> made =
+        allocator_.create_array<DuckingRule>(rules.size(), RKAU_MEMORY_TAG_MIX);
+    if (!made) {
+        return std::unexpected(made.error());
+    }
+    memory.rules = *made;
+    memory.rule_count = rules.size();
+    const std::expected<DuckedBus*, Error> ducked =
+        allocator_.create_array<DuckedBus>(rules.size(), RKAU_MEMORY_TAG_MIX);
+    if (!ducked) {
+        return std::unexpected(ducked.error());
+    }
+    memory.ducked_buses = *ducked;
+    constexpr double milliseconds_per_second = 1000.0;
+    for (std::size_t index = 0; index < rules.size(); ++index) {
+        const data::DuckingDefinition& rule = rules[index];
+        // The rules with the same target share its place.
+        std::uint32_t place = 0;
+        while (place < memory.ducked_count && memory.ducked_buses[place].bus != rule.target) {
+            ++place;
+        }
+        if (place == memory.ducked_count) {
+            memory.ducked_buses[place].bus = rule.target;
+            ++memory.ducked_count;
+        }
+        memory.rules[index] = DuckingRule{
+            .when = rule.when,
+            .ducked = place,
+            .amount_db = rule.amount_db,
+            .attack_seconds = rule.attack_ms / milliseconds_per_second,
+            .release_seconds = rule.release_ms / milliseconds_per_second,
+            .level = 0.0,
+        };
+    }
+    return {};
+}
+
+std::expected<void, Error> Mix::make_names(const data::MixDefinition& definition,
+                                           MixMemory& memory) const noexcept {
+    const std::span<const data::BusDefinition> buses = definition.buses.span();
     std::size_t names_size = 0;
     for (const data::BusDefinition& bus : buses) {
         names_size += bus.name.size();
@@ -126,21 +252,10 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
     memory.names_size = names_size;
     std::uint32_t offset = 0;
     for (std::size_t index = 0; index < buses.size(); ++index) {
-        const data::BusDefinition& bus = buses[index];
+        const std::string_view name = buses[index].name;
         memory.name_offsets[index] = offset;
-        std::memcpy(memory.names + offset, bus.name.data(), bus.name.size());
-        offset += static_cast<std::uint32_t>(bus.name.size());
-        BusState& state = memory.buses[index];
-        state.parent =
-            bus.parent == data::BusDefinition::no_parent ? BusState::no_parent : bus.parent;
-        if (bus.high_pass_hz > 0.0) {
-            state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
-        }
-        if (bus.low_pass_hz > 0.0) {
-            state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_);
-        }
-        state.gain = gain_of_db(bus.volume_db);
-        state.target_gain = state.gain;
+        std::memcpy(memory.names + offset, name.data(), name.size());
+        offset += static_cast<std::uint32_t>(name.size());
     }
     memory.name_offsets[buses.size()] = offset;
     return {};
@@ -148,6 +263,11 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
 
 void Mix::release(MixMemory& memory) const noexcept {
     if (memory.buses != nullptr) {
+        for (const BusState& bus : std::span(memory.buses, memory.bus_count)) {
+            if (bus.reverb != nullptr) {
+                allocator_.destroy(bus.reverb, RKAU_MEMORY_TAG_MIX);
+            }
+        }
         allocator_.deallocate_array(memory.buses, memory.bus_count, RKAU_MEMORY_TAG_MIX);
     }
     if (memory.buffers != nullptr) {
@@ -155,6 +275,18 @@ void Mix::release(MixMemory& memory) const noexcept {
     }
     if (memory.limiter != nullptr) {
         allocator_.destroy(memory.limiter, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.sends != nullptr) {
+        allocator_.deallocate_array(memory.sends, memory.send_count, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.reverb_samples != nullptr) {
+        allocator_.deallocate_array(memory.reverb_samples, memory.reverb_size, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.rules != nullptr) {
+        allocator_.deallocate_array(memory.rules, memory.rule_count, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.ducked_buses != nullptr) {
+        allocator_.deallocate_array(memory.ducked_buses, memory.rule_count, RKAU_MEMORY_TAG_MIX);
     }
     if (memory.name_offsets != nullptr) {
         allocator_.deallocate_array(memory.name_offsets, memory.bus_count + 1, RKAU_MEMORY_TAG_MIX);
@@ -200,6 +332,16 @@ void Mix::find_paused_buses() noexcept {
     for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
         paused[bus] = wanted[bus] || (bus != 0 && paused[parents[bus]]);
     }
+}
+
+void Mix::step_ducking(std::span<bool> playing, double seconds) noexcept {
+    const std::span<const std::uint16_t> parents(parents_);
+    // Each child comes after its parent, so it has the sounds of all buses
+    // below it when its turn comes. The master bus is its own parent.
+    for (std::uint32_t bus = bus_count_; bus-- > 1;) {
+        playing[parents[bus]] = playing[parents[bus]] || playing[bus];
+    }
+    ducking_.step(playing, seconds);
 }
 
 bool Mix::send_commands(CommandQueue& commands) noexcept {

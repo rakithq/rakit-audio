@@ -96,6 +96,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp
         capi/marker_tests.cpp
+        capi/mix_effects_tests.cpp
         capi/mix_source_tests.cpp
         capi/mix_tests.cpp
         capi/param_tests.cpp
@@ -163,6 +164,7 @@ rakit_add_test(rakit_audio_module_tests
         core/effects_tests.cpp
         core/panner_tests.cpp
         core/resampler_tests.cpp
+        core/reverb_tests.cpp
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp
         data/toml_tests.cpp

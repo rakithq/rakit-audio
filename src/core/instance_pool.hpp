@@ -261,6 +261,11 @@ class InstancePool {
     // the instances after it.
     void update(double time, bool send) noexcept;
 
+    // Sets `playing` for each bus index: true when the voice of an instance
+    // plays on the bus. Instances that wait for their start, fade out after
+    // a stop or are paused do not count.
+    void find_playing_buses(std::span<bool> playing) const noexcept;
+
     // Calls `notify(handle, event)` for each instance that ended since the
     // last call, and frees its slot first. `notify` can play and stop.
     template <class Notify> void notify_ended(const Notify& notify) noexcept {

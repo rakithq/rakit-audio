@@ -2,6 +2,7 @@
 // filters, the limiter and bus pause.
 #include "global_new_counter.hpp"
 #include "golden_wav.hpp"
+#include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
@@ -18,126 +19,25 @@
 #include <string_view>
 #include <vector>
 
+using rakit::test::amplitude_at;
+using rakit::test::bus_ramp_frames;
 using rakit::test::butterworth_gain;
+using rakit::test::count_differences;
 using rakit::test::decibels;
 using rakit::test::FilterShape;
+using rakit::test::largest_step;
 using rakit::test::matches_golden_wav;
+using rakit::test::mix_sample_rate;
+using rakit::test::MixContext;
+using rakit::test::ramp_at;
+using rakit::test::sine_at;
 using rakit::test::TestHost;
+using rakit::test::tone_wav;
 using rakit::test::WavAudio;
 using rakit::test::WavEncoding;
 using rakit::test::WavSpec;
 
 namespace {
-
-constexpr double sample_rate = 48000.0;
-// The bus ramps: 5 ms at 48 kHz.
-constexpr std::size_t ramp_frames = 240;
-
-// The value of frame `frame` of a sine of `frequency` Hz and `amplitude`, as
-// a float WAV file stores it.
-float sine_at(double frequency, double amplitude, std::size_t frame) {
-    return static_cast<float>(amplitude * std::sin(2.0 * std::numbers::pi * frequency *
-                                                   static_cast<double>(frame) / sample_rate));
-}
-
-// A float mono WAV file of a sine.
-std::string tone_wav(double frequency, double amplitude, std::size_t frames) {
-    return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32},
-                                 rakit::test::sine(frames, 1, frequency, amplitude));
-}
-
-// The value of frame `frame` of ramp.wav: it tells the play position.
-float ramp_at(std::size_t frame) {
-    return static_cast<float>(static_cast<double>(frame + 1) * 1e-5);
-}
-
-// A float mono WAV file whose frame i has the value (i + 1) / 100000.
-std::string ramp_wav(std::size_t frames) {
-    std::vector<double> samples(frames);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        samples[frame] = static_cast<double>(ramp_at(frame));
-    }
-    return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, samples);
-}
-
-// A context of a test host with the sound files tone.wav (1 kHz, 0.5, one
-// second), high.wav (4 kHz, 0.5, one second) and ramp.wav (one second).
-class MixContext {
-  public:
-    explicit MixContext(std::uint32_t channels = 2) : channel_count(channels) {
-        host.files.add("tone.wav", tone_wav(1000.0, 0.5, 48000));
-        host.files.add("high.wav", tone_wav(4000.0, 0.5, 48000));
-        host.files.add("ramp.wav", ramp_wav(48000));
-        rkau_context_desc desc = host.context_desc();
-        desc.channel_count = channels;
-        rkau_context_create(&desc, &context);
-    }
-    ~MixContext() { rkau_context_destroy(context); }
-    MixContext(const MixContext&) = delete;
-    MixContext& operator=(const MixContext&) = delete;
-    MixContext(MixContext&&) = delete;
-    MixContext& operator=(MixContext&&) = delete;
-
-    [[nodiscard]] rkau_context* get() const noexcept { return context; }
-
-    rkau_result load_mix(std::string_view toml, const std::string& path = "mix.toml") {
-        host.files.add(path, std::string(toml));
-        return rkau_mix_load(context, path.data(), path.size());
-    }
-
-    rkau_result load_events(std::string_view toml, const std::string& path = "events.toml") {
-        host.files.add(path, std::string(toml));
-        return rkau_event_file_load(context, path.data(), path.size());
-    }
-
-    [[nodiscard]] rkau_bus_id bus(std::string_view name) const {
-        rkau_bus_id bus = 0;
-        rkau_bus_find(context, name.data(), name.size(), &bus);
-        return bus;
-    }
-
-    [[nodiscard]] rkau_instance play(std::string_view name) const {
-        rkau_event_id event = 0;
-        rkau_instance instance = 0;
-        if (rkau_event_find(context, name.data(), name.size(), &event) == RKAU_OK) {
-            rkau_event_play(context, event, &instance);
-        }
-        return instance;
-    }
-
-    void update() const { rkau_context_update(context, 0.0F); }
-
-    // Renders `frames` frames and gives all channels, interleaved.
-    [[nodiscard]] std::vector<float> render(std::size_t frames) const {
-        std::vector<float> samples(frames * channel_count, 99.0F);
-        rkau_context_render(context, samples.data(), static_cast<std::uint32_t>(frames));
-        return samples;
-    }
-
-    // Renders `frames` frames that the test does not look at.
-    void skip(std::size_t frames) const { static_cast<void>(render(frames)); }
-
-    // Renders `frames` frames and gives the left channel.
-    [[nodiscard]] std::vector<float> render_left(std::size_t frames) const {
-        const std::vector<float> all = render(frames);
-        std::vector<float> left;
-        left.reserve(frames);
-        for (std::size_t sample = 0; sample < all.size(); sample += channel_count) {
-            left.push_back(all[sample]);
-        }
-        return left;
-    }
-
-    TestHost host;
-    rkau_context* context = nullptr;
-    std::uint32_t channel_count = 2;
-};
-
-// The amplitude of the `frequency` part of `samples`, which start at frame
-// `first` and have a whole number of periods.
-double amplitude_at(const std::vector<float>& samples, double frequency, std::size_t first) {
-    return rakit::test::amplitude_of(samples, frequency, first, sample_rate);
-}
 
 // The left channel of ramp.wav after a resume from frame `position`: the
 // volume goes from 1/240 up to 1 over the ramp.
@@ -145,31 +45,10 @@ std::vector<float> expected_resume(std::size_t position, std::size_t frames) {
     std::vector<float> expected(frames);
     for (std::size_t frame = 0; frame < frames; ++frame) {
         const float volume =
-            std::min(static_cast<float>(frame + 1) / static_cast<float>(ramp_frames), 1.0F);
+            std::min(static_cast<float>(frame + 1) / static_cast<float>(bus_ramp_frames), 1.0F);
         expected[frame] = ramp_at(position + frame) * volume;
     }
     return expected;
-}
-
-// The largest step between two frames that follow each other.
-float largest_step(const std::vector<float>& samples) {
-    float step = 0.0F;
-    for (std::size_t index = 1; index < samples.size(); ++index) {
-        step = std::max(step, std::abs(samples[index] - samples[index - 1]));
-    }
-    return step;
-}
-
-std::size_t count_differences(const std::vector<float>& actual, const std::vector<float>& expected,
-                              float tolerance) {
-    std::size_t differences = 0;
-    for (std::size_t index = 0; index < actual.size() && index < expected.size(); ++index) {
-        if (std::abs(actual[index] - expected[index]) > tolerance) {
-            ++differences;
-        }
-    }
-    return differences + (actual.size() > expected.size() ? actual.size() - expected.size()
-                                                          : expected.size() - actual.size());
 }
 
 constexpr std::string_view game_and_menu_mix = "[bus.game]\n"
@@ -242,11 +121,11 @@ TEST_CASE("mix events route to their bus, and each bus applies its own filter") 
     const std::array<Case, 3> cases = {
         Case{
             .event = "muffled",
-            .gain = butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, sample_rate),
+            .gain = butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, mix_sample_rate),
         },
         Case{
             .event = "thin",
-            .gain = butterworth_gain(FilterShape::high_pass, 4000.0, 8000.0, sample_rate),
+            .gain = butterworth_gain(FilterShape::high_pass, 4000.0, 8000.0, mix_sample_rate),
         },
         Case{.event = "clear", .gain = 1.0},
     };
@@ -279,7 +158,7 @@ TEST_CASE("mix without a file has only the master bus, which has an id and can p
     REQUIRE(context.load_events("[events.tone]\nsounds = ['tone.wav']\n") == RKAU_OK);
     REQUIRE(context.play("tone") != 0);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     const std::vector<float> paused = context.render(4800);
     CHECK(std::ranges::all_of(paused, [](float sample) { return sample == 0.0F; }));
 }
@@ -383,7 +262,7 @@ TEST_CASE("mix event whose bus is not in the mix plays on master, with a warning
     };
     // The volume of master ramps after the update that sends the mix.
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     for (const auto& item : cases) {
         const rkau_instance instance = context.play(item.event);
         REQUIRE(instance != 0);
@@ -412,9 +291,9 @@ TEST_CASE("mix instances that play at the mix load stay on master, and its volum
     std::size_t differences = 0;
     for (std::size_t frame = 0; frame < after.size(); ++frame) {
         const double gain =
-            frame + 1 >= ramp_frames
+            frame + 1 >= bus_ramp_frames
                 ? target
-                : 1.0 + ((target - 1.0) * static_cast<double>(frame + 1) / ramp_frames);
+                : 1.0 + ((target - 1.0) * static_cast<double>(frame + 1) / bus_ramp_frames);
         const double expected = static_cast<double>(sine_at(1000.0, 0.5, 1000 + frame)) * gain;
         if (std::abs(static_cast<double>(after[frame]) - expected) > 1e-5) {
             ++differences;
@@ -551,8 +430,8 @@ TEST_CASE("mix filters of a bus work on each channel of a 5.1 output") {
         }
     }
     CHECK(std::abs(decibels(amplitude_at(right, 4000.0, 9600) / 0.5) -
-                   decibels(butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, sample_rate))) <
-          0.05);
+                   decibels(butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0,
+                                             mix_sample_rate))) < 0.05);
     CHECK(others == 0.0F);
 }
 
@@ -579,9 +458,10 @@ TEST_CASE(
     // The pause: frames 1000 to 1239 with a volume from 1 down to 1/240,
     // then silence.
     std::vector<float> expected_paused(2000);
-    for (std::size_t frame = 0; frame < ramp_frames; ++frame) {
-        expected_paused[frame] = ramp_at(1000 + frame) * static_cast<float>(ramp_frames - frame) /
-                                 static_cast<float>(ramp_frames);
+    for (std::size_t frame = 0; frame < bus_ramp_frames; ++frame) {
+        expected_paused[frame] = ramp_at(1000 + frame) *
+                                 static_cast<float>(bus_ramp_frames - frame) /
+                                 static_cast<float>(bus_ramp_frames);
     }
     CHECK(count_differences(paused, expected_paused, 1e-7F) == 0);
     // The resume: from frame 1240, with a volume from 1/240 up to 1.
@@ -598,7 +478,7 @@ TEST_CASE("mix bus pause of a parent pauses its children, and other buses play o
     context.skip(1000);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("game"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     const std::vector<float> silent = context.render(2000);
     CHECK(std::ranges::all_of(silent, [](float sample) { return sample == 0.0F; }));
     const rkau_instance click = context.play("click");
@@ -619,7 +499,7 @@ TEST_CASE("mix bus pause starts at the next update") {
     const std::vector<float> still_playing = context.render_left(1000);
     CHECK(still_playing[999] == ramp_at(1099));
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     CHECK(context.render_left(10)[0] == 0.0F);
 }
 
@@ -629,7 +509,7 @@ TEST_CASE("mix new play on a paused bus starts paused and plays from its start a
     REQUIRE(context.load_events(game_and_menu_events) == RKAU_OK);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("game"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     const rkau_instance step = context.play("step");
     REQUIRE(step != 0);
     context.update();
@@ -642,7 +522,7 @@ TEST_CASE("mix new play on a paused bus starts paused and plays from its start a
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("game"), 0) == RKAU_OK);
     context.update();
     const std::vector<float> resumed = context.render_left(500);
-    CHECK(std::abs(resumed[0] - (ramp_at(0) / static_cast<float>(ramp_frames))) < 1e-9F);
+    CHECK(std::abs(resumed[0] - (ramp_at(0) / static_cast<float>(bus_ramp_frames))) < 1e-9F);
     CHECK(std::abs(resumed[499] - ramp_at(499)) < 1e-7F);
 }
 
@@ -675,7 +555,7 @@ PlayDuringPause play_during_pause(std::size_t frames_between) {
         std::ranges::all_of(paused, [](float sample) { return sample == 0.0F; });
     rkau_bus_set_paused(context.get(), context.bus("game"), 0);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     result.first_frame_after_ramp_in = context.render_left(1)[0];
     return result;
 }
@@ -690,7 +570,7 @@ TEST_CASE("mix new play during the pause ramp of its bus starts paused, from its
         CHECK(result.started);
         CHECK(result.silent_while_paused);
         // The voice played frames 0 to 239 in the ramp in.
-        CHECK(std::abs(result.first_frame_after_ramp_in - ramp_at(ramp_frames)) < 1e-7F);
+        CHECK(std::abs(result.first_frame_after_ramp_in - ramp_at(bus_ramp_frames)) < 1e-7F);
     }
 }
 
@@ -716,7 +596,7 @@ rkau_instance_state state_after_stop_in_pause(std::size_t frames_before_stop) {
     }
     rkau_instance_stop(context.get(), step, 2.0F);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     context.update();
     rkau_instance_get_state(context.get(), step, &state);
     return state;
@@ -749,7 +629,7 @@ TEST_CASE("mix fade stop during a pause ramp keeps fading until the ramp ends") 
     CHECK(state == RKAU_INSTANCE_STATE_STOPPING);
     const std::vector<float> second = context.render_left(64);
     CHECK(std::ranges::all_of(second, [](float sample) { return sample > 0.0F; }));
-    context.skip(ramp_frames - 128);
+    context.skip(bus_ramp_frames - 128);
     context.update();
     CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
     CHECK(state == RKAU_INSTANCE_STATE_ENDED);
@@ -765,14 +645,14 @@ TEST_CASE("mix fade stop at the last frame of a pause ramp still plays that fram
     context.skip(1000);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames - 1);
+    context.skip(bus_ramp_frames - 1);
     REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
     context.update();
     const std::vector<float> last = context.render_left(2);
     // Frame 1239 of the sound at the last volume of the ramp, 1/240, times
     // the first frame of the 2 s stop fade.
     const float stop_fade = 1.0F - (1.0F / 96000.0F);
-    CHECK(std::abs(last[0] - (ramp_at(1239) / static_cast<float>(ramp_frames) * stop_fade)) <
+    CHECK(std::abs(last[0] - (ramp_at(1239) / static_cast<float>(bus_ramp_frames) * stop_fade)) <
           1e-10F);
     CHECK(last[1] == 0.0F);
 }
@@ -805,7 +685,7 @@ TEST_CASE("mix load keeps a stopped master bus stopped, with no new ramp out") {
     context.skip(1000);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     REQUIRE(context.load_mix("[bus.music]\n") == RKAU_OK);
     context.update();
     const std::vector<float> after = context.render(1000);
@@ -822,7 +702,7 @@ TEST_CASE("mix stop of a paused voice ends it at once, also with a resume in the
     context.skip(1000);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames + 10);
+    context.skip(bus_ramp_frames + 10);
     REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 0) == RKAU_OK);
     context.update();
@@ -843,7 +723,7 @@ TEST_CASE("mix stop of a voice on a stopped master ends it at once in the update
     context.skip(1000);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames + 10);
+    context.skip(bus_ramp_frames + 10);
     // The mix, the resume and the stop go to the audio thread together.
     REQUIRE(context.load_mix("[bus.music]\n") == RKAU_OK);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 0) == RKAU_OK);
@@ -892,8 +772,8 @@ TEST_CASE("mix bus pause keeps the filters running, so their sound dies away") {
     const std::vector<float> tail = context.render_left(4800);
     // After the 5 ms ramp, the voice is silent, but the filter output still
     // falls from its level.
-    CHECK(std::abs(tail[ramp_frames + 10]) > 0.1F);
-    CHECK(std::abs(tail[4799]) < std::abs(tail[ramp_frames + 10]));
+    CHECK(std::abs(tail[bus_ramp_frames + 10]) > 0.1F);
+    CHECK(std::abs(tail[4799]) < std::abs(tail[bus_ramp_frames + 10]));
     // Later it is silence.
     context.skip(std::size_t{48000} * 4);
     const std::vector<float> later = context.render_left(256);
@@ -910,7 +790,7 @@ TEST_CASE("mix stop of an instance on a paused bus ends it at once") {
     context.skip(100);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("steps"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames + 10);
+    context.skip(bus_ramp_frames + 10);
     REQUIRE(rkau_instance_stop(context.get(), step, 2.0F) == RKAU_OK);
     context.update();
     context.skip(1);
@@ -937,8 +817,9 @@ TEST_CASE("mix bus pause and resume do not click") {
     }
     // The largest step of the tone itself is 0.5 * 2 pi * 1000 / 48000; the
     // ramp adds at most 0.5 / 240.
-    const auto tone_step = static_cast<float>(0.5 * 2.0 * std::numbers::pi * 1000.0 / sample_rate);
-    CHECK(largest_step(output) <= tone_step + (0.5F / static_cast<float>(ramp_frames)) + 1e-6F);
+    const auto tone_step =
+        static_cast<float>(0.5 * 2.0 * std::numbers::pi * 1000.0 / mix_sample_rate);
+    CHECK(largest_step(output) <= tone_step + (0.5F / static_cast<float>(bus_ramp_frames)) + 1e-6F);
 }
 
 TEST_CASE("mix pause of master before the mix load stays after it") {
@@ -946,7 +827,7 @@ TEST_CASE("mix pause of master before the mix load stays after it") {
     REQUIRE(context.load_events("[events.tone]\nsounds = ['tone.wav']\n") == RKAU_OK);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 1) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     REQUIRE(context.load_mix("[bus.master]\nvolume_db = -6\n") == RKAU_OK);
     REQUIRE(context.play("tone") != 0);
     context.update();
@@ -954,9 +835,9 @@ TEST_CASE("mix pause of master before the mix load stays after it") {
     CHECK(std::ranges::all_of(silent, [](float sample) { return sample == 0.0F; }));
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("master"), 0) == RKAU_OK);
     context.update();
-    context.skip(ramp_frames);
+    context.skip(bus_ramp_frames);
     const std::vector<float> left = context.render_left(4800);
-    CHECK(std::abs(decibels(amplitude_at(left, 1000.0, ramp_frames) / 0.5) + 6.0) < 0.01);
+    CHECK(std::abs(decibels(amplitude_at(left, 1000.0, bus_ramp_frames) / 0.5) + 6.0) < 0.01);
 }
 
 namespace {

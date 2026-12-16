@@ -561,7 +561,11 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
     host.files.add("mix.toml", "[bus.game]\nhigh_pass_hz = 100\n"
                                "[bus.steps]\nparent = 'game'\nlow_pass_hz = 2000\n"
                                "[bus.music]\nvolume_db = -6\n"
-                               "[bus.master.limiter]\nceiling_db = -3\n");
+                               "[bus.steps.sends]\nhall = -6\n[bus.music.sends]\nhall = -12\n"
+                               "[bus.hall.reverb]\ndecay_seconds = 0.5\n"
+                               "[bus.master.limiter]\nceiling_db = -3\n"
+                               "[[ducking]]\nwhen = 'game'\ntarget = 'music'\namount_db = 12\n"
+                               "attack_ms = 20\nrelease_ms = 20\n");
     host.files.add("tone.wav", *tone);
     rkau_context_desc desc = host.context_desc();
     desc.max_voices = 16;

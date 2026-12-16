@@ -48,6 +48,9 @@ enum class CommandType : std::uint8_t {
     set_bus_graph,
     // Pause or resume the bus with the index `bus`.
     set_bus_paused,
+    // Move the ducking volume of the bus with the index `bus` to
+    // `ducking_gain` over `fade_frames` frames.
+    set_bus_ducking,
     // Move the volume of `voice` to the gain of `start`, and the shares of
     // the channels of a 3D voice to its pans, over the ramp of the mixer, and play with the step
     // and the cutoffs of `start` from now on.
@@ -64,13 +67,16 @@ struct Command {
     // "finished" value of the voice when the voice stops.
     std::uint32_t start_number = 0;
     VoiceStart start;
-    // Stop: the frames of the fade out.
+    // Stop: the frames of the fade out. Set bus ducking: the frames of the
+    // ramp.
     std::uint32_t fade_frames = 0;
     // Set bus graph: the new graph. The audio thread owns it from now on.
     BusGraph* graph = nullptr;
     // Set bus paused: the bus and its new pause.
     std::uint32_t bus = 0;
     bool paused = false;
+    // Set bus ducking: the new volume from the ducking rules.
+    float ducking_gain = 1.0F;
 };
 
 // The queue of commands from the game thread to the audio thread.

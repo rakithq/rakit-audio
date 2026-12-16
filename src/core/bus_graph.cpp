@@ -1,6 +1,7 @@
 #include "core/bus_graph.hpp"
 
 #include "core/effects.hpp"
+#include "core/reverb.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -8,6 +9,43 @@
 #include <span>
 
 namespace rakit::audio {
+
+void RampedGain::move_to(float target, std::uint32_t frames) noexcept {
+    target_ = target;
+    step_ = (target - gain_) / static_cast<float>(frames);
+    left_ = frames;
+}
+
+void RampedGain::take_over(const RampedGain& old, std::uint32_t frames) noexcept {
+    gain_ = old.gain_;
+    if (gain_ != target_) {
+        move_to(target_, frames);
+    }
+}
+
+void RampedGain::apply(float* frames, std::uint32_t frame_count,
+                       std::uint32_t channel_count) noexcept {
+    std::uint32_t frame = 0;
+    for (; frame < frame_count && left_ > 0; ++frame) {
+        --left_;
+        // From the target, so that the rounding errors of a long ramp do not
+        // add up to a step at its end.
+        gain_ = target_ - (step_ * static_cast<float>(left_));
+        float* samples = frames + (std::size_t{frame} * channel_count);
+        for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
+            samples[channel] *= gain_;
+        }
+    }
+    if (gain_ != 1.0F) {
+        // A local, so that the writes to the samples cannot change it.
+        const float gain = gain_;
+        const std::span<float> rest(frames + (std::size_t{frame} * channel_count),
+                                    std::size_t{frame_count - frame} * channel_count);
+        for (float& sample : rest) {
+            sample *= gain;
+        }
+    }
+}
 
 BusGraph::BusGraph(std::span<BusState> buses, std::span<float> buffers, Limiter* limiter,
                    std::uint32_t channel_count, std::uint32_t ramp_frames) noexcept
@@ -21,6 +59,12 @@ BusGraph::BusGraph(std::span<BusState> buses, std::span<float> buffers, Limiter*
 void BusGraph::set_paused(std::uint32_t bus, bool paused) noexcept {
     if (bus < buses_.size()) {
         buses_[bus].paused = paused;
+    }
+}
+
+void BusGraph::set_ducking(std::uint32_t bus, float gain, std::uint32_t ramp_frames) noexcept {
+    if (bus < buses_.size()) {
+        buses_[bus].ducking.move_to(gain, ramp_frames);
     }
 }
 
@@ -48,11 +92,7 @@ void BusGraph::take_master_state(const BusGraph& old) noexcept {
     master.paused = old_master.paused;
     master.block_paused = old_master.block_paused;
     master.pause_level = old_master.pause_level;
-    master.gain = old_master.gain;
-    if (master.gain != master.target_gain) {
-        master.gain_step = (master.target_gain - master.gain) / static_cast<float>(ramp_frames_);
-        master.gain_ramp_left = ramp_frames_;
-    }
+    master.volume.take_over(old_master.volume, ramp_frames_);
 }
 
 float* BusGraph::buffer_of(std::uint32_t bus) const noexcept {
@@ -118,45 +158,45 @@ VoiceTarget BusGraph::target(std::uint32_t bus) noexcept {
 void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept {
     bus.high_pass.process(buffer, frame_count, channel_count_);
     bus.low_pass.process(buffer, frame_count, channel_count_);
-    std::uint32_t frame = 0;
-    for (; frame < frame_count && bus.gain_ramp_left > 0; ++frame) {
-        --bus.gain_ramp_left;
-        bus.gain = bus.gain_ramp_left == 0 ? bus.target_gain : bus.gain + bus.gain_step;
-        float* samples = buffer + (std::size_t{frame} * channel_count_);
-        for (std::uint32_t channel = 0; channel < channel_count_; ++channel) {
-            samples[channel] *= bus.gain;
-        }
+    if (bus.reverb != nullptr) {
+        bus.reverb->process(buffer, frame_count);
     }
-    if (bus.gain != 1.0F) {
-        const std::span<float> rest(buffer + (std::size_t{frame} * channel_count_),
-                                    std::size_t{frame_count - frame} * channel_count_);
-        for (float& sample : rest) {
-            sample *= bus.gain;
-        }
+    bus.volume.apply(buffer, frame_count, channel_count_);
+    bus.ducking.apply(buffer, frame_count, channel_count_);
+}
+
+bool BusGraph::is_idle(const BusState& bus) noexcept {
+    // A bus in a volume ramp works on, so that the ramp moves on.
+    return bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
+           (bus.reverb == nullptr || bus.reverb->is_silent()) && !bus.volume.is_moving() &&
+           !bus.ducking.is_moving();
+}
+
+void BusGraph::add(const float* buffer, float gain, std::uint32_t target) noexcept {
+    prepare(target);
+    float* sum = buffer_of(target);
+    const std::size_t samples = std::size_t{frame_count_} * channel_count_;
+    for (std::size_t sample = 0; sample < samples; ++sample) {
+        sum[sample] += buffer[sample] * gain;
     }
 }
 
 void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
     out_ = out;
-    // The children have higher indexes than their parents, so each bus has
-    // the sum of all its children when its turn comes.
+    // The children and the buses that send have higher indexes than the bus
+    // that they go to, so each bus has its whole sum when its turn comes.
     for (std::size_t index = buses_.size(); index-- > 1;) {
         BusState& bus = buses_[index];
-        // Silence in, silence out. A bus in a volume ramp works on, so that
-        // the ramp moves on.
-        if (!bus.has_input && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
-            bus.gain_ramp_left == 0) {
+        if (!bus.has_input && is_idle(bus)) {
             continue;
         }
         const auto bus_index = static_cast<std::uint32_t>(index);
         prepare(bus_index);
         float* buffer = buffer_of(bus_index);
         process(bus, buffer, frame_count);
-        prepare(bus.parent);
-        float* parent = buffer_of(bus.parent);
-        const std::size_t samples = std::size_t{frame_count} * channel_count_;
-        for (std::size_t sample = 0; sample < samples; ++sample) {
-            parent[sample] += buffer[sample];
+        add(buffer, 1.0F, bus.parent);
+        for (const BusSend& send : bus.sends) {
+            add(buffer, send.gain, send.target);
         }
     }
     process(buses_[0], out, frame_count);

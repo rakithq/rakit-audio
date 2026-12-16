@@ -64,6 +64,10 @@ void Mixer::apply(const Command& command) noexcept {
         graph_->set_paused(command.bus, command.paused);
         return;
     }
+    if (command.type == CommandType::set_bus_ducking) {
+        graph_->set_ducking(command.bus, command.ducking_gain, command.fade_frames);
+        return;
+    }
     VoiceSlot& slot = voices_[command.voice];
     Voice& voice = slot.voice;
     if (command.type == CommandType::set_values) {
