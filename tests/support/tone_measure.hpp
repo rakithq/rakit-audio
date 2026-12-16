@@ -2,6 +2,7 @@
 // and the expected gain of the bus filters.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,15 @@ inline double amplitude_of(std::span<const float> samples, double frequency,
         cosine_part += static_cast<double>(samples[index]) * std::cos(angle);
     }
     return 2.0 * std::hypot(sine_part, cosine_part) / static_cast<double>(samples.size());
+}
+
+// The largest difference of two samples in a row.
+inline float largest_step(std::span<const float> samples) {
+    float step = 0.0F;
+    for (std::size_t index = 1; index < samples.size(); ++index) {
+        step = std::max(step, std::abs(samples[index] - samples[index - 1]));
+    }
+    return step;
 }
 
 inline double decibels(double gain) {

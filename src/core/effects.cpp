@@ -78,6 +78,11 @@ double Filter::open_cutoff() const noexcept {
 
 void Filter::set_cutoff(double cutoff_hz, std::uint32_t frames) noexcept {
     closing_ = cutoff_hz == 0.0;
+    if (closing_ && wet_frames_ == 0) {
+        // No frame had the filter in it yet, so there is no change to make
+        // smooth.
+        on_ = false;
+    }
     if (!on_) {
         if (closing_) {
             return;

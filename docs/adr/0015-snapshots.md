@@ -55,7 +55,7 @@ ducking does (ADR 0014).
    0012, point 7), because their cutoffs move now. The response is the one
    of ADR 0010. A cutoff moves by at most one octave in each 5 ms.
 9. The reverb keeps its delay lines, and moves the gains and the filters of
-   its lines and its output gain in a straight line for each frame. Each
+   its lines and its input gain in a straight line for each frame. Each
    step between two settings that are stable is stable too.
 10. Each changed value goes to the audio thread as a command, with a ramp
     over the time that its snapshots moved, at least 5 ms. The commands share

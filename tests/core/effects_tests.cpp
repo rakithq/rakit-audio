@@ -18,6 +18,7 @@ using rakit::audio::LimiterSettings;
 using rakit::test::butterworth_gain;
 using rakit::test::decibels;
 using rakit::test::FilterShape;
+using rakit::test::largest_step;
 
 namespace {
 
@@ -234,11 +235,7 @@ TEST_CASE("effects filter turns on and off with no click, and is then exactly of
         CHECK(filter.is_silent());
         filter.process(samples.data() + 36000, 12000, 1);
         // The largest step of the tone itself is 0.0033.
-        float largest_step = 0.0F;
-        for (std::size_t frame = 1; frame < samples.size(); ++frame) {
-            largest_step = std::max(largest_step, std::abs(samples[frame] - samples[frame - 1]));
-        }
-        CHECK(largest_step < 0.006F);
+        CHECK(largest_step(samples) < 0.006F);
         // 100 ms of the move and 5 ms of the change to no filter.
         CHECK(std::ranges::equal(std::span(samples).first(12000), std::span(before).first(12000)));
         CHECK(!std::ranges::equal(std::span(samples).subspan(29000, 40),
@@ -259,11 +256,7 @@ TEST_CASE("effects filter that turns off comes back for a new cutoff with no cli
     filter.set_cutoff(20.0, 240);
     filter.process(samples.data() + 12360, 24000 - 12360, 1);
     CHECK(!filter.is_moving());
-    float largest_step = 0.0F;
-    for (std::size_t frame = 1; frame < samples.size(); ++frame) {
-        largest_step = std::max(largest_step, std::abs(samples[frame] - samples[frame - 1]));
-    }
-    CHECK(largest_step < 0.008F);
+    CHECK(largest_step(samples) < 0.008F);
     CHECK(std::abs(decibels(amplitude_at(samples, 100.0, 4800) / 0.5) -
                    decibels(butterworth_gain(FilterShape::high_pass, 100.0, 20.0, sample_rate))) <
           0.05);
@@ -275,7 +268,20 @@ TEST_CASE("effects filter that is off ignores a move to off") {
     CHECK(!filter.is_moving());
 }
 
-TEST_CASE("effects filter gives the same frames for each block size while it moves") {
+TEST_CASE("effects filter that turns on and off before any frame changes nothing") {
+    for (const FilterKind kind : {FilterKind::low_pass, FilterKind::high_pass}) {
+        std::vector<float> samples = sine(100.0, 0.5, 4800);
+        const std::vector<float> before = samples;
+        Filter filter(kind, 0.0, sample_rate, ramp_frames);
+        filter.set_cutoff(200.0, 240);
+        filter.set_cutoff(0.0, 240);
+        CHECK(!filter.is_moving());
+        filter.process(samples.data(), 4800, 1);
+        CHECK(samples == before);
+    }
+}
+
+TEST_CASE("effects filter gives the same frames for blocks of 16 and 480 frames while it moves") {
     const auto filtered = [](std::uint32_t block) {
         Filter filter(FilterKind::low_pass, 0.0, sample_rate, ramp_frames);
         std::vector<float> samples = sine(1000.0, 0.5, 9600);
