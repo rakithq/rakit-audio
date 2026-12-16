@@ -97,9 +97,11 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
    level moved, at least 5 ms. A fall takes the time of the rule that sets
    the volume, a rise the one of the slowest rule of the target. So the
    volume follows the attack with no steps between the updates, and an
-   attack of 0 does not click. An update with no change sends nothing. The ducking commands
-   come after the ones of the instances; when the command queue had no room
-   for all of them, the next update sends the ones that wait first, once.
+   attack of 0 does not click. An update with no change sends nothing.
+   The ducking commands come after the ones of the instances; when the
+   command queue had no room for all of them, the next update sends the
+   ones that wait first, once. A change that waits adds its time to the
+   ramp of the next one.
 
 ## Consequences
 
@@ -116,7 +118,8 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
 - The volume between two updates is a straight line in gain and not in dB.
   With 2 dB between two updates, the two lines differ by less than 0.1 dB.
 - After an update with a long game time, the ducking is late by the time
-  over 100 ms. In a game with less than 10 updates in a second, the attack
+  over 100 ms, and the next update can still jump by the part of those 100
+  ms that the output did not play yet: 2 dB for 12 dB in 500 ms. In a game with less than 10 updates in a second, the attack
   and the release take longer than their settings.
 - The reverb settings and the levels of the sends are constant for now.
   Snapshots and game parameters that change them are later tickets.

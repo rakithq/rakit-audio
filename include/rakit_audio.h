@@ -740,7 +740,7 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * host controls the time, so that it can pause the game logic. Fades in
  * game time give the volume that "stop_quietest" and the priority compare;
  * an instance on a paused bus counts as silent. The ducking rules of the mix
- * (rkau_mix_load) move by this time too.
+ * (rkau_mix_load) move by this time too, 100 ms at most in one update.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
  * notification callback, or a stream callback of an update or a destroy,
  * calls it).
