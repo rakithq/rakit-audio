@@ -163,7 +163,7 @@ class Mixer {
           std::uint32_t channel_count, std::uint32_t sample_rate,
           std::uint32_t ramp_frames) noexcept
         : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
-          sample_rate_(sample_rate), ramp_frames_(ramp_frames),
+          sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -192,8 +192,20 @@ class Mixer {
         return dropped_markers_.load(std::memory_order_relaxed);
     }
 
+    // The bus graphs that the mixer took from set_bus_graph commands, since
+    // the context was made. Any thread can read it. The mixer does not use the
+    // graph before the last one that it took any more.
+    [[nodiscard]] std::uint32_t graphs_taken() const noexcept {
+        return graphs_taken_.load(std::memory_order_acquire);
+    }
+
   private:
     void apply(const Command& command) noexcept;
+    // Uses the buses of `graph` from now on, with the state of the buses of
+    // now, and moves the voices to them.
+    void take_graph(BusGraph& graph) noexcept;
+    // Fades the output out while a graph waits for it, and else in.
+    void fade_output(float* block, std::uint32_t frame_count) noexcept;
     // The commands of one voice.
     void start(VoiceSlot& slot, const Command& command) noexcept;
     void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
@@ -291,6 +303,11 @@ class Mixer {
     std::uint32_t sample_rate_;
     // The length of the value ramps of the voices.
     std::uint32_t ramp_frames_;
+    // The volume of the output for a change of the graph, in frames of the
+    // ramp: all of them for the full volume.
+    std::uint32_t output_level_;
+    // The frames that the output stays silent before it fades in.
+    std::uint32_t silent_frames_ = 0;
     // The work buffer of a voice with a filter: one block of 2 channels.
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     // The frames of the voice that decodes now.
@@ -301,6 +318,10 @@ class Mixer {
     BusState default_master_;
     BusGraph default_graph_;
     BusGraph* graph_;
+    // A graph that waits until the output is silent. No command applies until
+    // then, as the later ones are for this graph.
+    BusGraph* next_graph_ = nullptr;
+    std::atomic<std::uint32_t> graphs_taken_{0};
 };
 
 } // namespace rakit::audio

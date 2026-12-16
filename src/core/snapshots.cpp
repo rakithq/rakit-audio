@@ -45,6 +45,18 @@ void Snapshots::step(double seconds) noexcept {
     if (!step_fades(seconds)) {
         return;
     }
+    blend();
+    values_wait_ = true;
+}
+
+void Snapshots::start_from_amounts() noexcept {
+    blend();
+    for (BlendedValue& value : values_) {
+        value.sent_value = value.value;
+    }
+}
+
+void Snapshots::blend() noexcept {
     for (BlendedValue& value : values_) {
         value.blend = value.fade_base;
         value.moved_seconds = 0.0;
@@ -67,7 +79,6 @@ void Snapshots::step(double seconds) noexcept {
         // With no effect, the exact value of the mix file.
         value.value = value.changed ? from_fade_scale(value.kind, value.blend) : value.base;
     }
-    values_wait_ = true;
 }
 
 void Snapshots::set_volumes(std::span<float> gains) const noexcept {

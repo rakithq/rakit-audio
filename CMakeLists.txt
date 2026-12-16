@@ -48,6 +48,8 @@ add_library(rakit_audio_core OBJECT
     src/core/param_names.cpp
     src/core/instance_pool.cpp
     src/core/mix.cpp
+    src/core/mix_data.cpp
+    src/core/mix_names.cpp
     src/core/mixer.cpp
     src/core/reverb.cpp
     src/core/snapshots.cpp

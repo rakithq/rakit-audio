@@ -1430,10 +1430,10 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active
  * snapshots and the ducking go on. The echoes of a reverb play on, but a new
  * `room_size` or `pre_delay_ms` starts them again. When the way of the sound
- * through the buses changes (a bus that is gone, another parent, another list
- * of sends, a reverb or the limiter that comes or goes, or a new room of a
- * reverb), the whole output fades out and in again over 5 ms each, so that it
- * does not click.
+ * through the buses changes (a bus or a send that is gone, another parent, a
+ * reverb or the limiter that comes or goes, or a new room of a reverb), the
+ * whole output fades out and in again over 5 ms each, so that it does not
+ * click.
  *
  * A sound file: the instances that play keep the old file until they end,
  * and the next play uses the new one. Each play of a stream opens its file
@@ -1457,7 +1457,8 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  * diagnostics callback gets each error with its file, line and column, and
  * for a sound file that cannot load, a warning with the line 0. The functions
  * that load a file the first time do not remember a file that failed, so the
- * game loads such a file again itself.
+ * game loads such a file again itself. An event name can be in only one event
+ * file: to move an event to another file, change the file that loses it first.
  *
  * @param context The context.
  * @param path The path of the file (UTF-8, `path_length` bytes, with no

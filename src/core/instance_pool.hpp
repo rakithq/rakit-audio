@@ -157,6 +157,9 @@ struct Instance {
     std::uint32_t leave_number = 0;
     // The number of the start command of the voice.
     std::uint32_t start_number = 0;
+    // The value of `sent_bus` after a reload of the mix, whose next change
+    // command always goes.
+    static constexpr std::uint32_t unknown_bus = 0xFFFFFFFFU;
     // The bus of the voice that the mixer knows, after the start command.
     std::uint32_t sent_bus = 0;
     // The decoder and stream slots of the sound.

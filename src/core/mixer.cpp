@@ -26,8 +26,13 @@ float ramp_value(float start, float end, std::uint32_t left, std::uint32_t frame
 } // namespace
 
 void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
+    if (next_graph_ != nullptr && output_level_ == 0) {
+        silent_frames_ = next_graph_->added_delay(*graph_);
+        take_graph(*next_graph_);
+        next_graph_ = nullptr;
+    }
     Command command;
-    while (commands_->pop(command)) {
+    while (next_graph_ == nullptr && commands_->pop(command)) {
         apply(command);
     }
     graph_->begin_block(block, frame_count);
@@ -37,6 +42,40 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
         }
     }
     graph_->end_block(block, frame_count);
+    if (next_graph_ != nullptr || output_level_ < ramp_frames_) {
+        fade_output(block, frame_count);
+    }
+}
+
+void Mixer::take_graph(BusGraph& graph) noexcept {
+    if (graph_ == &default_graph_) {
+        graph.take_master_state(*graph_);
+    } else {
+        graph.take_state(*graph_);
+    }
+    for (VoiceSlot& slot : voices_) {
+        slot.voice.bus = graph.moved_bus(slot.voice.bus);
+        slot.move.bus = graph.moved_bus(slot.move.bus);
+    }
+    graph_ = &graph;
+    graphs_taken_.fetch_add(1, std::memory_order_release);
+}
+
+void Mixer::fade_output(float* block, std::uint32_t frame_count) noexcept {
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        if (next_graph_ != nullptr) {
+            output_level_ -= std::min(output_level_, 1U);
+        } else if (silent_frames_ > 0) {
+            --silent_frames_;
+        } else if (output_level_ < ramp_frames_) {
+            ++output_level_;
+        }
+        const float gain = static_cast<float>(output_level_) / static_cast<float>(ramp_frames_);
+        float* samples = block + (std::size_t{frame} * channel_count_);
+        for (std::uint32_t channel = 0; channel < channel_count_; ++channel) {
+            samples[channel] *= gain;
+        }
+    }
 }
 
 void Mixer::play(VoiceSlot& slot) noexcept {
@@ -124,8 +163,11 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
 
 void Mixer::apply(const Command& command) noexcept {
     if (command.type == CommandType::set_bus_graph) {
-        command.graph->take_master_state(*graph_);
-        graph_ = command.graph;
+        if (command.graph->fades()) {
+            next_graph_ = command.graph;
+        } else {
+            take_graph(*command.graph);
+        }
         return;
     }
     if (command.type == CommandType::set_bus_paused) {

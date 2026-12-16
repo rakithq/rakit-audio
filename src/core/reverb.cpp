@@ -256,6 +256,14 @@ void Reverb::set_damping(double damping, std::uint32_t frames) noexcept {
     move_levels(frames);
 }
 
+void Reverb::set_levels(double decay_seconds, double damping, std::uint32_t frames) noexcept {
+    if (decay_seconds != decay_seconds_ || damping != damping_) {
+        decay_seconds_ = decay_seconds;
+        damping_ = damping;
+        move_levels(frames);
+    }
+}
+
 void Reverb::move_levels(std::uint32_t frames) noexcept {
     target_ = find_levels();
     frames_left_ = frames;

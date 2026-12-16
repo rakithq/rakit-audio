@@ -18,9 +18,34 @@ void RampedGain::move_to(float target, std::uint32_t frames) noexcept {
 }
 
 void RampedGain::take_over(const RampedGain& old, std::uint32_t frames) noexcept {
-    gain_ = old.gain_;
-    if (gain_ != target_) {
-        move_to(target_, frames);
+    const float target = target_;
+    *this = old;
+    if (target_ != target) {
+        move_to(target, frames);
+    }
+}
+
+void RampedGain::step() noexcept {
+    --left_;
+    // From the target, so that the rounding errors of a long ramp do not add
+    // up to a step at its end.
+    gain_ = target_ - (step_ * static_cast<float>(left_));
+}
+
+void RampedGain::add(const float* frames, float* sum, std::uint32_t frame_count,
+                     std::uint32_t channel_count) noexcept {
+    const std::size_t samples = std::size_t{frame_count} * channel_count;
+    std::size_t sample = 0;
+    while (sample < samples && left_ > 0) {
+        step();
+        for (std::uint32_t channel = 0; channel < channel_count; ++channel, ++sample) {
+            sum[sample] += frames[sample] * gain_;
+        }
+    }
+    // A local, so that the writes to the samples cannot change it.
+    const float gain = gain_;
+    for (; sample < samples; ++sample) {
+        sum[sample] += frames[sample] * gain;
     }
 }
 
@@ -28,10 +53,7 @@ void RampedGain::apply(float* frames, std::uint32_t frame_count,
                        std::uint32_t channel_count) noexcept {
     std::uint32_t frame = 0;
     for (; frame < frame_count && left_ > 0; ++frame) {
-        --left_;
-        // From the target, so that the rounding errors of a long ramp do not
-        // add up to a step at its end.
-        gain_ = target_ - (step_ * static_cast<float>(left_));
+        step();
         float* samples = frames + (std::size_t{frame} * channel_count);
         for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
             samples[channel] *= gain_;
@@ -100,7 +122,7 @@ void BusGraph::set_value(std::uint32_t bus, BusValue kind, double value,
 
 bool BusGraph::is_paused(std::uint32_t bus) const noexcept {
     // The parents of a bus have lower indexes, so the walk ends.
-    for (std::uint32_t index = bus < buses_.size() ? bus : 0; index != BusState::no_parent;
+    for (std::uint32_t index = bus < buses_.size() ? bus : 0; index != BusState::no_bus;
          index = buses_[index].parent) {
         if (buses_[index].paused) {
             return true;
@@ -125,6 +147,43 @@ void BusGraph::take_master_state(const BusGraph& old) noexcept {
     master.volume.take_over(old_master.volume, ramp_frames_);
 }
 
+void BusGraph::take_state(const BusGraph& old) noexcept {
+    for (BusState& bus : buses_) {
+        if (bus.previous != BusState::no_bus) {
+            take_bus_state(old, bus);
+        }
+    }
+    if (limiter_ != nullptr && old.limiter_ != nullptr) {
+        limiter_->take_over(*old.limiter_, ramp_frames_);
+    }
+}
+
+void BusGraph::take_bus_state(const BusGraph& old, BusState& bus) const noexcept {
+    const BusState& old_bus = old.buses_[bus.previous];
+    bus.paused = old_bus.paused;
+    bus.block_paused = old_bus.block_paused;
+    bus.pause_level = old_bus.pause_level;
+    bus.high_pass.take_over(old_bus.high_pass, ramp_frames_);
+    bus.low_pass.take_over(old_bus.low_pass, ramp_frames_);
+    bus.volume.take_over(old_bus.volume, ramp_frames_);
+    bus.ducking.take_over(old_bus.ducking, ramp_frames_);
+    take_send_levels(old_bus.sends, bus.sends);
+    if (bus.reverb != nullptr && bus.reverb == old_bus.reverb) {
+        bus.reverb->set_levels(bus.reverb_decay_seconds, bus.reverb_damping, ramp_frames_);
+    }
+}
+
+void BusGraph::take_send_levels(std::span<const BusSend> old,
+                                std::span<BusSend> sends) const noexcept {
+    for (BusSend& send : sends) {
+        const auto before = std::ranges::find_if(old, [&](const BusSend& old_send) noexcept {
+            return moved_bus(old_send.target) == send.target;
+        });
+        // A new send comes in from silence.
+        send.level.take_over(before == old.end() ? RampedGain(0.0F) : before->level, ramp_frames_);
+    }
+}
+
 float* BusGraph::buffer_of(std::uint32_t bus) const noexcept {
     if (bus == 0) {
         return out_;
@@ -141,7 +200,7 @@ void BusGraph::begin_block(float* out, std::uint32_t frame_count) noexcept {
         // A pause of a parent pauses its children. The parents come first,
         // so their state of this block is known.
         const bool paused =
-            bus.paused || (bus.parent != BusState::no_parent && buses_[bus.parent].block_paused);
+            bus.paused || (bus.parent != BusState::no_bus && buses_[bus.parent].block_paused);
         bus.block_paused = paused;
         bus.has_input = false;
         VoiceTarget& target = bus.block_target;
@@ -204,12 +263,12 @@ bool BusGraph::is_idle(const BusState& bus) noexcept {
            (bus.reverb == nullptr || bus.reverb->is_silent());
 }
 
-void BusGraph::add(const float* buffer, float gain, std::uint32_t target) noexcept {
+void BusGraph::add(const float* buffer, std::uint32_t target) noexcept {
     prepare(target);
     float* sum = buffer_of(target);
     const std::size_t samples = std::size_t{frame_count_} * channel_count_;
     for (std::size_t sample = 0; sample < samples; ++sample) {
-        sum[sample] += buffer[sample] * gain;
+        sum[sample] += buffer[sample];
     }
 }
 
@@ -226,9 +285,10 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
         prepare(bus_index);
         float* buffer = buffer_of(bus_index);
         process(bus, buffer, frame_count);
-        add(buffer, 1.0F, bus.parent);
-        for (const BusSend& send : bus.sends) {
-            add(buffer, send.gain, send.target);
+        add(buffer, bus.parent);
+        for (BusSend& send : bus.sends) {
+            prepare(send.target);
+            send.level.add(buffer, buffer_of(send.target), frame_count, channel_count_);
         }
     }
     process(buses_[0], out, frame_count);

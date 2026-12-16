@@ -220,6 +220,9 @@ class Context {
     // Loads the event file with the index `file` again, and gives the
     // instances of its events the new values.
     [[nodiscard]] std::expected<void, Error> reload_event_file(std::uint32_t file) noexcept;
+    // Loads the mix file again, and moves the events and the instances to
+    // their buses in it.
+    [[nodiscard]] std::expected<void, Error> reload_mix() noexcept;
     // Gives `instance` the new values of `event`, its event.
     void refresh(Instance& instance, const Event& event) noexcept;
     // Sets the bus of each event of the event file with the index `file`, or

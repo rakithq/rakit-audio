@@ -87,6 +87,13 @@ template <class T> class Array {
     // not smaller than the size.
     void truncate(std::size_t size) noexcept { size_ = std::min(size, size_); }
 
+    // Removes all items and gives their memory back.
+    void reset() noexcept {
+        release();
+        size_ = 0;
+        capacity_ = 0;
+    }
+
     // Exchanges the items and the memory of two arrays with the same memory
     // tag.
     void swap(Array& other) noexcept {

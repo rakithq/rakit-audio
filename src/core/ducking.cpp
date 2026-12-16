@@ -47,6 +47,24 @@ void Ducking::step(std::span<const bool> playing, double seconds) noexcept {
     }
 }
 
+void Ducking::start_from_levels() noexcept {
+    for (std::uint32_t index = 0; index < buses_.size(); ++index) {
+        double amount_db = 0.0;
+        for (const DuckingRule& rule : rules_) {
+            if (rule.ducked == index) {
+                amount_db = std::max(amount_db, rule.level * rule.amount_db);
+            }
+        }
+        buses_[index].gain = gain_of_db(-amount_db);
+        buses_[index].sent_gain = buses_[index].gain;
+    }
+}
+
+float Ducking::gain_of(std::uint32_t bus) const noexcept {
+    const auto found = std::ranges::find(buses_, bus, &DuckedBus::bus);
+    return found == buses_.end() ? 1.0F : found->gain;
+}
+
 void Ducking::apply(std::span<float> gains) const noexcept {
     for (const DuckedBus& bus : buses_) {
         gains[bus.bus] *= bus.gain;

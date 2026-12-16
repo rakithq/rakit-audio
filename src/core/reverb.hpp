@@ -62,6 +62,8 @@ class Reverb {
     // line, so the tail stays stable and does not click.
     void set_decay_seconds(double decay_seconds, std::uint32_t frames) noexcept;
     void set_damping(double damping, std::uint32_t frames) noexcept;
+    // Moves both. A move that goes to the same values goes on.
+    void set_levels(double decay_seconds, double damping, std::uint32_t frames) noexcept;
 
     // True while a change of a setting needs more frames.
     [[nodiscard]] bool is_moving() const noexcept { return frames_left_ > 0; }

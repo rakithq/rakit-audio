@@ -50,7 +50,9 @@ enum class CommandType : std::uint8_t {
     start,
     // Fade `voice` out over `fade_frames` frames, then stop it.
     stop,
-    // Use the buses of `graph` from now on, in place of the buses before.
+    // Use the buses of `graph` from now on, in place of the buses before: at
+    // once, or when the output faded out for a graph with fades(). The
+    // commands after it wait for that, and name the buses of `graph`.
     set_bus_graph,
     // Pause or resume the bus with the index `bus`.
     set_bus_paused,
@@ -91,7 +93,8 @@ struct Command {
     // Stop: the frames of the fade out. Set bus ducking and set bus value:
     // the frames of the ramp.
     std::uint32_t fade_frames = 0;
-    // Set bus graph: the new graph. The audio thread owns it from now on.
+    // Set bus graph: the new graph. The audio thread owns it until it took
+    // the next one (Mixer::graphs_taken()).
     BusGraph* graph = nullptr;
     // Set bus paused: the bus and its new pause.
     std::uint32_t bus = 0;

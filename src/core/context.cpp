@@ -427,6 +427,9 @@ std::expected<void, Error> Context::reload_file(std::string_view path) noexcept 
             result = reloaded;
         }
     };
+    if (mix_.is_file(path)) {
+        check(reload_mix());
+    }
     if (const std::uint32_t file = events_.find_file(path); file != EventStore::no_file) {
         check(reload_event_file(file));
     }
@@ -441,6 +444,23 @@ std::expected<void, Error> Context::reload_file(std::string_view path) noexcept 
     diagnostics_file_ = {};
     loading_ = false;
     return result;
+}
+
+std::expected<void, Error> Context::reload_mix() noexcept {
+    diagnostics_file_ = mix_.path();
+    const std::expected<void, Error> reloaded =
+        mix_.reload(settings_.files, DiagnosticSink(&Context::report, this));
+    if (!reloaded) {
+        return reloaded;
+    }
+    find_event_buses(EventStore::no_file);
+    instances_.refresh_instances([this](Instance& instance) noexcept {
+        const Event& event = events_.found_event(instance.start.rules.event);
+        VoicePlan& plan = instance.start.voice;
+        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
+        instance.sent_bus = Instance::unknown_bus;
+    });
+    return reloaded;
 }
 
 std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexcept {
@@ -742,6 +762,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     updating_ = true;
     game_time_ += delta_seconds;
     sources_.update();
+    mix_.release_unused(mixer_.graphs_taken());
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
