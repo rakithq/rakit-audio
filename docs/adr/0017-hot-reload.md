@@ -22,7 +22,10 @@ has no way to get it back.
    The library compares it, byte for byte, with the paths of its mix file, its
    event files and its sound files, and loads the file again in that call. The
    next `rkau_context_update` sends the changes to the audio thread. A path
-   that names no file of the context does nothing.
+   that names no file of the context does nothing. The name of the function
+   says what the game tells, not what the library does, and it is the same as
+   in Rakit UI (`rkui_file_changed`): the one exception to the name pattern of
+   c-api-rules.md, rule 2.3.
 2. A load makes all its new data first, and replaces the old data only when
    nothing can fail any more. So a file with an error, a file that the host
    cannot give, or no memory changes nothing. The diagnostics callback gets
@@ -43,7 +46,9 @@ has no way to get it back.
    a new range moves each sound to a value inside it.
 6. A changed sound file is a new sound beside the old one. The next play uses
    the new one, and the old one stays in memory until the last instance that
-   plays it ends. A stream opens its file at each play, so it needs nothing.
+   plays it ends. A stream opens its file at each play, so it needs nothing. A
+   sound file that was missing or broken has no place in its events. When the
+   game gives its path, all event files that name it load again.
 7. A changed mix file makes a new bus graph. The audio thread moves the state
    of each bus with the same name from the old graph to the new one when it
    takes the new one: volumes, filters, sends, limiter, pause. Each value then
@@ -51,7 +56,8 @@ has no way to get it back.
    bus that is gone moves to the master bus.
 8. The old and the new graph share the memory of a reverb, so its echoes play
    on. A new `room_size` or `pre_delay_ms` needs new memory, and its echo
-   starts again.
+   starts again. The input of the new reverb fades in over 5 ms, because its
+   first echoes come after the fade of point 9.
 9. When the way of the sound through the buses changes, the sound can jump:
    a bus or a send that is gone, another parent, and a reverb or a limiter
    that comes or goes. Then the mixer fades the whole output out over 5 ms,
@@ -62,10 +68,12 @@ has no way to get it back.
     thread releases an old graph at an update when the count says that the
     audio thread has a later one. The audio thread never releases memory.
 11. The desktop helpers have an optional watch (`rkau_desktop_watch`). Its file
-    interface records the time of change and the size of each file before it
-    reads it, and `rkau_desktop_watch_poll` gives the paths whose state is new
+    interface records the time of change and the size of each file before its
+    first read, and `rkau_desktop_watch_poll` gives the paths whose state is new
     and stayed the same for 100 ms, because an editor can write a file in more
-    than one step. The watch knows no context: the game gives each path to
+    than one step. A later read does not take the report back, because the
+    library can read a sound file for one event while another one still has the
+    old sound. The watch knows no context: the game gives each path to
     `rkau_file_changed`. So a game can use its own watch, and the watch can
     serve other files.
 
@@ -77,8 +85,9 @@ has no way to get it back.
   operating system for the state of each recorded file.
 - The fade of point 9 is a short gap of about 10 ms in all sounds. The change
   of a volume, a filter or an effect setting has no gap.
-- Memory grows by the old sounds that still play, and by each new name that a
-  file had once, until the context is destroyed.
+- Memory grows by the old sounds that still play. The names that a file had
+  once, and the decoder tables of each different Vorbis encoder setup, stay
+  until the context is destroyed.
 - A first load that fails leaves nothing to load again: the game loads that
   file again itself.
 - An event name is in one event file at a time. To move an event to another

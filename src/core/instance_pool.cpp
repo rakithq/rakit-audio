@@ -246,7 +246,7 @@ void InstancePool::set_place_values(std::uint32_t index, const SpatialValues& va
     send_values(index);
 }
 
-void InstancePool::finish_refresh(std::uint32_t index, const VoicePlan& before) noexcept {
+void InstancePool::finish_change(std::uint32_t index, const VoicePlan& before) noexcept {
     Instance& instance = instances_[index];
     VoicePlan& plan = instance.start.voice;
     apply_curve_values(plan, instance.curve);

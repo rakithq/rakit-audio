@@ -26,14 +26,9 @@ using rakit::test::game_frame;
 using rakit::test::largest_step;
 using rakit::test::level_after_frame;
 using rakit::test::MixContext;
+using rakit::test::near;
 
 namespace {
-
-constexpr double tolerance = 1e-4;
-
-bool near(double actual, double expected) {
-    return std::abs(actual - expected) <= tolerance;
-}
 
 rkau_snapshot_id find_snapshot(const MixContext& context, std::string_view name) {
     rkau_snapshot_id snapshot = 0;
@@ -299,6 +294,30 @@ TEST_CASE("a changed decay time keeps the echoes, and a new room starts them aga
     CHECK(level(context.render_left(2400)) == 0.0);
 }
 
+TEST_CASE("a new room of a reverb does not click") {
+    const auto mix = [](std::string_view reverb) {
+        return "[bus.sfx]\n" + std::string(reverb) + "[bus.voice]\n";
+    };
+    Mixed mixed(mix("reverb = { decay_seconds = 0.3 }\n"));
+    const MixContext& context = mixed.context;
+    REQUIRE(context.play("one") != 0);
+    context.update();
+    context.skip(48000);
+    const double level = level_after_frame(context);
+    CHECK(level > 0.05);
+    for (const std::string_view reverb : {
+             "reverb = { decay_seconds = 0.3, room_size = 0.8 }\n",
+             "reverb = { decay_seconds = 0.3, room_size = 0.8, pre_delay_ms = 20 }\n",
+             "",
+             "reverb = { decay_seconds = 0.3 }\n",
+         }) {
+        REQUIRE(mixed.change(mix(reverb)) == RKAU_OK);
+        context.update();
+        // The fades of the output move by at most 1 / 240 for each frame.
+        CHECK(largest_step(context.render_left(48000)) < 0.006F);
+    }
+}
+
 TEST_CASE("the sounds of a bus that is gone play on the master bus until it is back") {
     constexpr std::string_view whole = "[bus.sfx]\nvolume_db = -20\n[bus.voice]\n";
     Mixed mixed(whole);
@@ -410,6 +429,21 @@ TEST_CASE("the ducking goes on with its changed amount") {
     CHECK(near(level_after_frame(mixed.context), gain_of(-6.0)));
     REQUIRE(mixed.change(mix("")) == RKAU_OK);
     CHECK(near(level_after_frame(mixed.context), 1.0));
+}
+
+TEST_CASE("two ducking rules between the same buses each go on with their own level") {
+    constexpr std::string_view mix = "[bus.sfx]\n[bus.voice]\n"
+                                     "[[ducking]]\nwhen = 'voice'\ntarget = 'sfx'\n"
+                                     "amount_db = 6\nattack_ms = 0\n"
+                                     "[[ducking]]\nwhen = 'voice'\ntarget = 'sfx'\n"
+                                     "amount_db = 20\nattack_ms = 10000\n";
+    Mixed mixed(mix);
+    static_cast<void>(mixed.start("one"));
+    REQUIRE(mixed.context.play("quiet") != 0);
+    const double before = mixed.settled_level();
+    CHECK(before > 0.45);
+    REQUIRE(mixed.change(mix) == RKAU_OK);
+    CHECK(std::abs(mixed.settled_level() - before) < 0.01);
 }
 
 TEST_CASE("a changed ceiling of the limiter applies with no click") {

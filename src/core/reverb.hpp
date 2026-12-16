@@ -65,6 +65,10 @@ class Reverb {
     // Moves both. A move that goes to the same values goes on.
     void set_levels(double decay_seconds, double damping, std::uint32_t frames) noexcept;
 
+    // Fades the input in over `frames` frames, 1 or more, for a reverb that
+    // starts while its bus plays: the first echoes do not click.
+    void fade_in(std::uint32_t frames) noexcept;
+
     // True while a change of a setting needs more frames.
     [[nodiscard]] bool is_moving() const noexcept { return frames_left_ > 0; }
 
@@ -106,6 +110,8 @@ class Reverb {
         // The gain of each line.
         std::array<float, line_count> gains{};
         float input_gain = 0.0F;
+        // The gain of the samples before all delays: 1, or less in fade_in().
+        float fade = 1.0F;
     };
 
     // The levels of the settings of now.

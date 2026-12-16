@@ -31,7 +31,7 @@ class MixNames {
         std::uint32_t index = none;
         // What the game set: the pause of the bus, or that the snapshot is
         // active.
-        bool on = false;
+        bool paused_or_active = false;
 
         [[nodiscard]] std::string_view view() const noexcept { return {text, size}; }
     };

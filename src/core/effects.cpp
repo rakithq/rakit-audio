@@ -258,7 +258,8 @@ void VoiceFilter::set(double low_pass_hz, double high_pass_hz) noexcept {
 
 bool VoiceFilter::has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept {
     const auto has = [this](const Stage& stage, double cutoff_hz) noexcept {
-        return stage.on ? stage.target == clamp_cutoff(cutoff_hz) : cutoff_hz <= 0.0;
+        return stage.on ? cutoff_hz > 0.0 && stage.target == clamp_cutoff(cutoff_hz)
+                        : cutoff_hz <= 0.0;
     };
     return has(low_, low_pass_hz) && has(high_, high_pass_hz);
 }

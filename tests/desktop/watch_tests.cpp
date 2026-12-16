@@ -180,7 +180,7 @@ TEST_CASE("a watch reports a file that goes away and that comes") {
     CHECK(watch.stays_quiet());
 }
 
-TEST_CASE("a load after a change takes the report back") {
+TEST_CASE("a watch reports a change that a load already read") {
     const TemporaryFolder folder("watch_load");
     std::ignore = folder.write(u8"a", "1");
     const Watch watch(folder);
@@ -188,6 +188,9 @@ TEST_CASE("a load after a change takes the report back") {
     std::ignore = watch.load("a");
     std::ignore = folder.write(u8"a", "22");
     CHECK(watch.poll().empty());
+    // A part of the context read the new file, for example one event of two.
+    CHECK(watch.load("a") == "22");
+    CHECK(watch.wait() == Paths{"a"});
     CHECK(watch.load("a") == "22");
     CHECK(watch.stays_quiet());
 }

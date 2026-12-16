@@ -292,8 +292,8 @@ double smoothing_speed(const EventParam& param) noexcept {
 // The state of `param` in an instance after a reload of its event. `old` are
 // the states before it. The value that the game set stays, inside the new
 // range. A value that it did not set moves to the new default.
-ParamState refreshed_param(const EventParam& param, std::span<const ParamState> old,
-                           bool started) noexcept {
+ParamState reloaded_param(const EventParam& param, std::span<const ParamState> old,
+                          bool started) noexcept {
     ParamState state{
         .name_index = param.name_index,
         .kind = param.kind,
@@ -388,7 +388,8 @@ std::expected<void, Error> Context::load_event_file(std::string_view path) noexc
     const std::expected<void, Error> loaded =
         events_.load(path, DiagnosticSink(&Context::report, this));
     if (loaded) {
-        find_event_buses(file);
+        // The file can bring a removed event back that still has instances.
+        use_events(file);
     }
     diagnostics_file_ = {};
     loading_ = false;
@@ -454,7 +455,7 @@ std::expected<void, Error> Context::reload_mix() noexcept {
         return reloaded;
     }
     find_event_buses(EventStore::no_file);
-    instances_.refresh_instances([this](Instance& instance) noexcept {
+    instances_.change_instances([this](Instance& instance) noexcept {
         const Event& event = events_.found_event(instance.start.rules.event);
         VoicePlan& plan = instance.start.voice;
         plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
@@ -467,20 +468,23 @@ std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexce
     diagnostics_file_ = events_.file_path(file);
     const std::expected<void, Error> reloaded =
         events_.reload(file, DiagnosticSink(&Context::report, this));
-    if (!reloaded) {
-        return reloaded;
+    if (reloaded) {
+        use_events(file);
     }
-    find_event_buses(file);
-    instances_.refresh_instances([&](Instance& instance) noexcept {
-        const Event& event = events_.found_event(instance.start.rules.event);
-        if (event.file == file && !event.removed) {
-            refresh(instance, event);
-        }
-    });
     return reloaded;
 }
 
-void Context::refresh(Instance& instance, const Event& event) noexcept {
+void Context::use_events(std::uint32_t file) noexcept {
+    find_event_buses(file);
+    instances_.change_instances([&](Instance& instance) noexcept {
+        const Event& event = events_.found_event(instance.start.rules.event);
+        if (event.file == file && !event.removed) {
+            take_values(instance, event);
+        }
+    });
+}
+
+void Context::take_values(Instance& instance, const Event& event) noexcept {
     const EventSettings& event_settings = event.settings;
     instance.start.rules.priority = event_settings.priority;
     instance.start.fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds);
@@ -488,7 +492,7 @@ void Context::refresh(Instance& instance, const Event& event) noexcept {
     instance.params = InstanceParams();
     for (const EventParam& param : events_.params(event)) {
         std::span(instance.params.values)[instance.params.count++] =
-            refreshed_param(param, std::span(old.values).first(old.count), instance.start_sent);
+            reloaded_param(param, std::span(old.values).first(old.count), instance.start_sent);
     }
     instance.curve = evaluate_curves(instance.start.rules.event, instance.params);
     VoicePlan& plan = instance.start.voice;
@@ -665,7 +669,7 @@ CurveValues Context::evaluate_for(void* user_data, std::uint32_t event,
 
 std::expected<std::uint32_t, Error> Context::find_param(std::string_view name) const noexcept {
     const std::uint32_t index = events_.param_names().find(name);
-    if (index == ParamNames::not_found) {
+    if (index == ParamNames::not_found || !events_.has_param(index)) {
         return std::unexpected(Error::not_found);
     }
     return index + 1;
@@ -678,7 +682,7 @@ Context::find_param_value(std::uint32_t param, std::string_view name) const noex
         return std::unexpected(Error::invalid_argument);
     }
     const std::uint32_t value = names.find_value(param - 1, name);
-    if (value == ParamNames::not_found) {
+    if (value == ParamNames::not_found || !events_.has_param_value(param - 1, value)) {
         return std::unexpected(Error::not_found);
     }
     // Value numbers start at 1, as ids do, so that 0 is never one.

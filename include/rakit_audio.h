@@ -229,13 +229,12 @@ typedef struct rkau_stream_request rkau_stream_request;
  * they play.
  *
  * The library calls these functions only on the game thread, during
- * rkau_event_file_load, rkau_context_update and rkau_context_destroy. They
- * can call the game thread functions of the context that only read, such
- * as rkau_event_find and rkau_instance_get_state, and rkau_bus_set_paused
- * and rkau_snapshot_set_active (the change goes to the audio thread at the
- * next rkau_context_update).
- * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
- * rkau_mix_load, rkau_event_play and rkau_instance_stop give
+ * rkau_event_file_load, rkau_file_changed, rkau_context_update and
+ * rkau_context_destroy. They can call the game thread functions of the
+ * context that only read, such as rkau_event_find and rkau_instance_get_state, and
+ * rkau_bus_set_paused and rkau_snapshot_set_active (the change goes to the audio thread at the next
+ * rkau_context_update). rkau_context_destroy, rkau_context_update, rkau_event_file_load,
+ * rkau_mix_load, rkau_file_changed, rkau_event_play and rkau_instance_stop give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
  * of a change of the instances and their streams.
  * The host does each read on
@@ -343,14 +342,14 @@ typedef struct rkau_diagnostic {
 
 /**
  * @brief The host callback for warnings and errors in files. The library
- * calls it only on the game thread, during rkau_event_file_load and
- * rkau_mix_load, and during rkau_context_update for the markers of a stream
- * that opens (rkau_context_desc.max_stream_markers); such a warning has line
- * and column 0.
+ * calls it only on the game thread, during rkau_event_file_load,
+ * rkau_mix_load and rkau_file_changed, and during rkau_context_update for
+ * the markers of a stream that opens (rkau_context_desc.max_stream_markers);
+ * such a warning has line and column 0.
  *
  * The callback can call the game thread functions of the context, except
- * rkau_event_file_load, rkau_mix_load and rkau_context_destroy (and
- * rkau_context_update during an update): these give
+ * rkau_event_file_load, rkau_mix_load, rkau_file_changed and
+ * rkau_context_destroy (and rkau_context_update during an update): these give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
@@ -448,9 +447,10 @@ typedef struct rkau_notification {
  *
  * The callback can call rkau_event_play, rkau_instance_stop,
  * rkau_instance_get_state and the other game thread functions of the
- * context, except rkau_context_update, rkau_event_file_load, rkau_mix_load
- * and rkau_context_destroy: these give RKAU_ERROR_INVALID_ARGUMENT and do
- * nothing. A play in the callback starts at the next rkau_context_update.
+ * context, except rkau_context_update, rkau_event_file_load, rkau_mix_load,
+ * rkau_file_changed and rkau_context_destroy: these give
+ * RKAU_ERROR_INVALID_ARGUMENT and do nothing. A play in the callback starts
+ * at the next rkau_context_update.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
  */
@@ -1440,7 +1440,7 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  * again, so a stream needs no call for a new file. How a stream that plays
  * keeps its old file is up to the stream interface. A sound file that was
  * missing or broken at the load joins its events when it changes: their
- * event files load again.
+ * event files load again, with their warnings when it is still broken.
  *
  * Ids and handles stay valid. When the new file does not have a name any
  * more, its find function gives RKAU_ERROR_NOT_FOUND, and its id works again

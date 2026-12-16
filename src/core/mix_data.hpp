@@ -97,6 +97,9 @@ class MixData {
     }
     // The index here of the bus with the number `number`, or BusState::no_bus.
     [[nodiscard]] std::uint32_t find_bus(std::uint32_t number) const noexcept;
+    // Writes for each bus index of `old` the index of the bus here, or 0 (the
+    // master bus) for a bus that is gone.
+    void map_buses(const MixData& old, std::span<std::uint16_t> moved_buses) const noexcept;
 
     // The graph. After the command that gives it to the audio thread, only
     // that thread uses it.
@@ -123,18 +126,16 @@ class MixData {
                                                           const MixFormat& format) noexcept;
     [[nodiscard]] std::expected<void, Error> make_snapshots(const Source& source,
                                                             const MixFormat& format) noexcept;
-    [[nodiscard]] std::expected<void, Error> make_buses(const Source& source,
-                                                        const MixFormat& format) noexcept;
+    void make_buses(const Source& source, const MixFormat& format) noexcept;
     [[nodiscard]] std::expected<void, Error> make_sends(const Source& source) noexcept;
     [[nodiscard]] std::expected<void, Error> make_reverbs(const Source& source,
                                                           const MixFormat& format) noexcept;
     [[nodiscard]] std::expected<SharedReverb*, Error>
     make_reverb(const ReverbSettings& settings, const MixFormat& format) const noexcept;
     // The level of the rule between the buses with the numbers `when` and
-    // `target`, or 0 with no such rule.
-    [[nodiscard]] double ducking_level(std::uint32_t when, std::uint32_t target) const noexcept;
-    // Sets `previous` of each bus and moved_buses_ from the graph of `sent`.
-    void find_moved_buses(const MixData& sent) noexcept;
+    // `target` after `earlier` other ones, or 0 with no such rule.
+    [[nodiscard]] double ducking_level(std::uint32_t when, std::uint32_t target,
+                                       std::ptrdiff_t earlier) const noexcept;
     // True when the way of the sound through the buses of `sent` is not here
     // any more, so that the change clicks without a fade of the output.
     [[nodiscard]] bool changes_way(const MixData& sent) const noexcept;

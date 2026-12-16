@@ -180,8 +180,10 @@ std::expected<void, Error> MixData::make(const MixFormat& format, const Source& 
         make_array(allocator_, buses.size(), buses_)
             .and_then([&] noexcept { return make_ducking(source, format); })
             .and_then([&] noexcept { return make_snapshots(source, format); })
-            .and_then([&] noexcept { return make_buses(source, format); })
-            .and_then([&] noexcept { return make_sends(source); })
+            .and_then([&] noexcept {
+                make_buses(source, format);
+                return make_sends(source);
+            })
             .and_then([&] noexcept { return make_reverbs(source, format); });
     if (!made) {
         return made;
@@ -194,7 +196,10 @@ std::expected<void, Error> MixData::make(const MixFormat& format, const Source& 
     }
     bool fades = false;
     if (source.sent != nullptr) {
-        find_moved_buses(*source.sent);
+        map_buses(*source.sent, moved_buses_);
+        for (std::uint32_t bus = 0; bus < bus_count(); ++bus) {
+            buses_[bus].previous = source.sent->find_bus(bus_numbers()[bus]);
+        }
         fades = changes_way(*source.sent);
     }
     graph_ = BusGraph(buses_, buffers_, limiter_, format.channel_count, format.ramp_frames);
@@ -224,17 +229,22 @@ std::expected<void, Error> MixData::make_ducking(const Source& source,
             ducked_memory_[place].bus = rule.target;
             ++ducked_count;
         }
+        // The rule between the same two buses goes on. With more than one, they
+        // go on in their order.
+        const auto earlier =
+            std::ranges::count_if(rules.first(index), [&](const auto& other) noexcept {
+                return other.when == rule.when && other.target == rule.target;
+            });
         rules_[index] = DuckingRule{
             .when = rule.when,
             .ducked = place,
             .amount_db = rule.amount_db,
             .attack_seconds = rule.attack_ms / milliseconds_per_second,
             .release_seconds = rule.release_ms / milliseconds_per_second,
-            // The rule between the same two buses goes on.
             .level = source.last == nullptr
                          ? 0.0
                          : source.last->ducking_level(bus_numbers()[rule.when],
-                                                      bus_numbers()[rule.target]),
+                                                      bus_numbers()[rule.target], earlier),
         };
     }
     ducking_ =
@@ -284,7 +294,7 @@ std::expected<void, Error> MixData::make_snapshots(const Source& source,
                               .subspan(definition_of.first_value, definition_of.value_count);
         snapshot.fade_seconds = definition_of.fade_ms / milliseconds_per_second;
         const std::uint32_t number = std::span(snapshot_numbers_)[index];
-        snapshot.active = (*source.snapshot_names)[number].on;
+        snapshot.active = (*source.snapshot_names)[number].paused_or_active;
         if (source.last != nullptr) {
             const std::span<const std::uint32_t> old = source.last->snapshot_numbers();
             const auto found = std::ranges::find(old, number);
@@ -301,8 +311,7 @@ std::expected<void, Error> MixData::make_snapshots(const Source& source,
     return {};
 }
 
-std::expected<void, Error> MixData::make_buses(const Source& source,
-                                               const MixFormat& format) noexcept {
+void MixData::make_buses(const Source& source, const MixFormat& format) noexcept {
     const std::span<const data::BusDefinition> buses = source.definition->buses.span();
     const std::span<const BlendedValue> blended = blended_memory_.first(blended_count_);
     for (std::uint32_t index = 0; index < buses.size(); ++index) {
@@ -323,7 +332,6 @@ std::expected<void, Error> MixData::make_buses(const Source& source,
         state.reverb_decay_seconds = value(BusValue::reverb_decay, bus.reverb.decay_seconds);
         state.reverb_damping = value(BusValue::reverb_damping, bus.reverb.damping);
     }
-    return {};
 }
 
 std::expected<void, Error> MixData::make_sends(const Source& source) noexcept {
@@ -369,6 +377,9 @@ std::expected<void, Error> MixData::make_reverbs(const Source& source,
                 return std::unexpected(made.error());
             }
             reverb = *made;
+            if (source.sent != nullptr) {
+                reverb->reverb.fade_in(format.ramp_frames);
+            }
         }
         reverbs[index] = reverb;
         state.reverb = &reverb->reverb;
@@ -401,14 +412,10 @@ std::uint32_t MixData::find_bus(std::uint32_t number) const noexcept {
                                   : static_cast<std::uint32_t>(found - numbers.begin());
 }
 
-void MixData::find_moved_buses(const MixData& sent) noexcept {
-    const std::span<std::uint16_t> moved(moved_buses_);
-    for (std::uint32_t old = 0; old < sent.bus_count(); ++old) {
-        const std::uint32_t bus = find_bus(sent.bus_numbers()[old]);
-        if (bus != BusState::no_bus) {
-            moved[old] = static_cast<std::uint16_t>(bus);
-            buses_[bus].previous = old;
-        }
+void MixData::map_buses(const MixData& old, std::span<std::uint16_t> moved_buses) const noexcept {
+    for (std::uint32_t bus = 0; bus < old.bus_count(); ++bus) {
+        const std::uint32_t moved = find_bus(old.bus_numbers()[bus]);
+        moved_buses[bus] = static_cast<std::uint16_t>(moved == BusState::no_bus ? 0 : moved);
     }
 }
 
@@ -424,12 +431,17 @@ bool MixData::changes_way(const MixData& sent) const noexcept {
     return false;
 }
 
-double MixData::ducking_level(std::uint32_t when, std::uint32_t target) const noexcept {
+double MixData::ducking_level(std::uint32_t when, std::uint32_t target,
+                              std::ptrdiff_t earlier) const noexcept {
     for (const DuckingRule& rule : rules_) {
-        if (bus_numbers()[rule.when] == when &&
-            bus_numbers()[ducked_memory_[rule.ducked].bus] == target) {
+        if (bus_numbers()[rule.when] != when ||
+            bus_numbers()[ducked_memory_[rule.ducked].bus] != target) {
+            continue;
+        }
+        if (earlier == 0) {
             return rule.level;
         }
+        --earlier;
     }
     return 0.0;
 }

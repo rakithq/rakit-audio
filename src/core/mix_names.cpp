@@ -27,7 +27,7 @@ std::expected<void, Error> MixNames::add_new(std::string_view name) noexcept {
     name.copy(*text, name.size());
     const auto position = static_cast<std::uint32_t>(names_.size());
     names_.push_back_within_capacity(
-        Name{.text = *text, .size = name.size(), .index = none, .on = false});
+        Name{.text = *text, .size = name.size(), .index = none, .paused_or_active = false});
     index_.insert(position);
     return {};
 }

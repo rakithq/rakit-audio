@@ -6,7 +6,6 @@
 #include "reload_support.hpp"
 #include "test_host.hpp"
 
-#include <cmath>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -18,12 +17,9 @@ using rakit::test::file_changed;
 using rakit::test::golden_bytes;
 using rakit::test::level_after_frame;
 using rakit::test::MixContext;
+using rakit::test::near;
 
 namespace {
-
-bool near(double actual, double expected) {
-    return std::abs(actual - expected) <= 1e-4;
-}
 
 // A context with the event "one", which loops the value 1 of one.wav.
 void load_one(MixContext& context, std::string_view keys = "") {
@@ -117,6 +113,39 @@ TEST_CASE("a sound file that was missing or broken joins its events when it chan
     CHECK(near(level_after_frame(context), 0.5));
     REQUIRE(context.play("a") != 0);
     CHECK(near(level_after_frame(context), 1.0));
+}
+
+TEST_CASE("a missing sound that another event file found joins all its events at its report") {
+    MixContext context;
+    context.host.files.add("one.wav", constant_wav(0.5, 480));
+    const std::string second = "[events.b]\nsounds = ['late.wav']\n";
+    REQUIRE(context.load_events("[events.a]\nsounds = ['late.wav']\n") == RKAU_OK);
+    REQUIRE(context.load_events(second, "more.toml") == RKAU_OK);
+    context.host.files.add("late.wav", constant_wav(1.0, 480));
+    // The first event file reads the sound, and then the report of the sound
+    // comes.
+    REQUIRE(change_file(context, "events.toml", "[events.a]\nsounds = ['late.wav']\n") == RKAU_OK);
+    REQUIRE(file_changed(context, "late.wav") == RKAU_OK);
+    REQUIRE(context.play("b") != 0);
+    CHECK(near(level_after_frame(context), 1.0));
+}
+
+TEST_CASE("a broken event file keeps its missing sound while the sound changes") {
+    MixContext context;
+    const std::string second = "[events.b]\nsounds = ['late.wav']\n";
+    REQUIRE(context.load_events("[events.a]\nsounds = ['late.wav']\n") == RKAU_OK);
+    REQUIRE(context.load_events(second, "more.toml") == RKAU_OK);
+    context.host.files.add("more.toml", "[events.b\n");
+    context.host.files.add("late.wav", constant_wav(1.0, 480));
+    CHECK(file_changed(context, "late.wav") == RKAU_ERROR_INVALID_FILE);
+    CHECK(context.host.diagnostics.text().contains("error more.toml:1:"));
+    REQUIRE(context.play("a") != 0);
+    CHECK(near(level_after_frame(context), 1.0));
+    // The sound changes again before the event file is good.
+    static_cast<void>(change_file(context, "late.wav", constant_wav(0.25, 480)));
+    REQUIRE(change_file(context, "more.toml", second) == RKAU_OK);
+    REQUIRE(context.play("b") != 0);
+    CHECK(near(level_after_frame(context), 0.25));
 }
 
 TEST_CASE("one changed sound file changes the sounds of all load modes") {

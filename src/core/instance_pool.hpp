@@ -277,18 +277,18 @@ class InstancePool {
     // command for each instance whose values change.
     void update_places(bool listener_changed, const SpatialSource& spatial) noexcept;
 
-    // Calls `refresh(instance)` for each live instance with a sound, which
+    // Calls `change(instance)` for each live instance with a sound, which
     // can give its `start`, `params` and `curve` new values. Then plans a
     // change command when what its voice plays changed.
-    template <class Refresh> void refresh_instances(const Refresh& refresh) noexcept {
+    template <class Change> void change_instances(const Change& change) noexcept {
         for (std::size_t index = 0; index < instances_.size(); ++index) {
             Instance& instance = instances_[index];
             if (!is_live(instance) || instance.start.voice.sound == nullptr) {
                 continue;
             }
             const VoicePlan before = instance.start.voice;
-            refresh(instance);
-            finish_refresh(static_cast<std::uint32_t>(index), before);
+            change(instance);
+            finish_change(static_cast<std::uint32_t>(index), before);
         }
     }
 
@@ -426,7 +426,7 @@ class InstancePool {
     void set_place_values(std::uint32_t index, const SpatialValues& values) noexcept;
     // Plans a change command for an instance whose voice plays other values
     // than those of `before`.
-    void finish_refresh(std::uint32_t index, const VoicePlan& before) noexcept;
+    void finish_change(std::uint32_t index, const VoicePlan& before) noexcept;
     // Marks a started instance to send its voice values at the next update.
     void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.

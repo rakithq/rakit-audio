@@ -26,15 +26,10 @@ using rakit::test::largest_step;
 using rakit::test::level_after_frame;
 using rakit::test::matches_golden_wav;
 using rakit::test::MixContext;
+using rakit::test::near;
 using rakit::test::WavAudio;
 
 namespace {
-
-constexpr double tolerance = 1e-4;
-
-bool near(double actual, double expected) {
-    return std::abs(actual - expected) <= tolerance;
-}
 
 rkau_event_id find_event(const MixContext& context, std::string_view name) {
     rkau_event_id event = 0;
@@ -447,6 +442,32 @@ TEST_CASE("an event that is gone plays no new sound and keeps its id") {
     CHECK(near(level_after_frame(context), 2.0 * gain_of(-20.0)));
 }
 
+TEST_CASE("a play of an event that is gone stops no instance of it") {
+    Playing playing("max_instances = 1\nat_limit = 'stop_oldest'\n");
+    const MixContext& context = playing.context;
+    const rkau_event_id event = find_event(context, "one");
+    CHECK(near(level_after_frame(context), 1.0));
+    REQUIRE(change_file(playing.context, "events.toml", "") == RKAU_OK);
+    CHECK(rkau_event_play(context.get(), event, nullptr) == RKAU_OK);
+    static_cast<void>(level_after_frame(context));
+    CHECK(near(level_after_frame(context), 1.0));
+}
+
+TEST_CASE("an event that is back in a new file gives its instances its values") {
+    Playing playing("");
+    MixContext& context = playing.context;
+    REQUIRE(change_file(context, "events.toml", "") == RKAU_OK);
+    CHECK(near(level_after_frame(context), 1.0));
+    REQUIRE(context.load_events(one_event("params.speed = { range = [0, 10], default = 10 }\n"
+                                          "[[events.one.curves]]\nparam = 'speed'\n"
+                                          "target = 'volume_db'\npoints = [[0, -20], [10, 0]]\n"),
+                                "more.toml") == RKAU_OK);
+    REQUIRE(rkau_instance_set_param(context.get(), playing.instance, find_param(context, "speed"),
+                                    0.0F) == RKAU_OK);
+    static_cast<void>(level_after_frame(context));
+    CHECK(near(level_after_frame(context), 0.1));
+}
+
 TEST_CASE("an event can move to another file") {
     Playing playing("");
     MixContext& context = playing.context;
@@ -485,6 +506,98 @@ TEST_CASE("a parameter can change its kind when no other event has it") {
     context.host.files.add(
         "last.toml", "[events.c]\nsounds = ['tone.wav']\nparams.surface = { values = ['ice'] }\n");
     CHECK(rkau_event_file_load(context.get(), "last.toml", 9) == RKAU_OK);
+}
+
+TEST_CASE("a broken event file keeps the kinds of its parameters") {
+    MixContext context;
+    REQUIRE(context.load_events("[events.a]\nsounds = ['tone.wav']\n"
+                                "params.surface = { range = [0, 1] }\n") == RKAU_OK);
+    REQUIRE(context.load_events("[events.b]\nsounds = ['tone.wav']\n"
+                                "params.speed = { range = [0, 1] }\n",
+                                "more.toml") == RKAU_OK);
+    // The first parameter could change its kind, but the second one cannot.
+    CHECK(change_file(context, "events.toml",
+                      "[events.a]\nsounds = ['tone.wav']\n"
+                      "params.surface = { values = ['grass'] }\n"
+                      "params.speed = { values = ['slow'] }\n") == RKAU_ERROR_INVALID_FILE);
+    CHECK(context.load_events("[events.c]\nsounds = ['tone.wav']\n"
+                              "params.surface = { range = [0, 1] }\n",
+                              "last.toml") == RKAU_OK);
+}
+
+TEST_CASE("a filter that is gone during a pause is gone after it") {
+    MixContext context;
+    context.host.files.add("one.wav", constant_wav(1.0, 4800));
+    REQUIRE(context.load_mix("[bus.sfx]\n") == RKAU_OK);
+    const std::string params = "bus = 'sfx'\nparams.open = { range = [0, 1] }\n";
+    // 10 Hz is the lowest cutoff.
+    REQUIRE(context.load_events(one_event(params + "[[events.one.curves]]\nparam = 'open'\n"
+                                                   "target = 'low_pass_hz'\n"
+                                                   "points = [[0, 10], [1, 10]]\n")) == RKAU_OK);
+    REQUIRE(context.play("one") != 0);
+    static_cast<void>(level_after_frame(context));
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("sfx"), 1) == RKAU_OK);
+    context.update();
+    context.skip(4800);
+    context.update();
+    REQUIRE(change_file(context, "events.toml", one_event(params)) == RKAU_OK);
+    context.update();
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("sfx"), 0) == RKAU_OK);
+    static_cast<void>(level_after_frame(context));
+    CHECK(near(level_after_frame(context), 1.0));
+}
+
+TEST_CASE("the game finds only the parameters and values that the event files have") {
+    MixContext context;
+    const auto event = [](std::string_view params) {
+        return "[events.a]\nsounds = ['tone.wav']\n" + std::string(params);
+    };
+    const std::string both = event("params.speed = { range = [0, 1] }\n"
+                                   "params.surface = { values = ['grass', 'snow'] }\n");
+    REQUIRE(context.load_events(both) == RKAU_OK);
+    const rkau_param_id speed = find_param(context, "speed");
+    const rkau_param_id surface = find_param(context, "surface");
+    const auto find_value = [&](std::string_view name) {
+        std::uint32_t value = 0;
+        rkau_param_find_value(context.get(), surface, name.data(), name.size(), &value);
+        return value;
+    };
+    const std::uint32_t snow = find_value("snow");
+    CHECK(snow != 0);
+    REQUIRE(change_file(context, "events.toml",
+                        event("params.surface = { values = ['grass'] }\n")) == RKAU_OK);
+    CHECK(find_param(context, "speed") == 0);
+    CHECK(find_param(context, "surface") == surface);
+    CHECK(find_value("snow") == 0);
+    CHECK(find_value("grass") != 0);
+    // The names are back with the same ids.
+    REQUIRE(change_file(context, "events.toml", both) == RKAU_OK);
+    CHECK(find_param(context, "speed") == speed);
+    CHECK(find_value("snow") == snow);
+}
+
+TEST_CASE("the sound set that the game chose and its sequence go on after a reload") {
+    MixContext context;
+    context.host.files.add("one.wav", constant_wav(1.0, 480));
+    context.host.files.add("half.wav", constant_wav(0.5, 480));
+    const auto event = [](std::string_view values) {
+        return "[events.one]\npick = 'sequence'\nparams.surface = { values = " +
+               std::string(values) +
+               ", default = 'grass' }\n"
+               "sound_sets = { param = 'surface', grass = ['tone.wav'], "
+               "snow = ['one.wav', 'half.wav'] }\n";
+    };
+    REQUIRE(context.load_events(event("['grass', 'snow']")) == RKAU_OK);
+    const rkau_param_id surface = find_param(context, "surface");
+    std::uint32_t snow = 0;
+    REQUIRE(rkau_param_find_value(context.get(), surface, "snow", 4, &snow) == RKAU_OK);
+    REQUIRE(rkau_event_set_param(context.get(), find_event(context, "one"), surface,
+                                 static_cast<float>(snow)) == RKAU_OK);
+    REQUIRE(context.play("one") != 0);
+    CHECK(near(level_after_frame(context), 1.0));
+    REQUIRE(change_file(context, "events.toml", event("['snow', 'grass']")) == RKAU_OK);
+    REQUIRE(context.play("one") != 0);
+    CHECK(near(level_after_frame(context), 0.5));
 }
 
 TEST_CASE("a path that is not a file of the context does nothing") {

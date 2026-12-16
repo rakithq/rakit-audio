@@ -90,8 +90,8 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_files_get_interface(rkau_desktop_files
  * @brief A watch of the files of a context, for hot reload.
  *
  * Its file interface reads files through a desktop file interface, and
- * records the time of the last change and the size of each file that it reads
- * or cannot read. A poll gives the recorded files that changed. The watch
+ * records the time of the last change and the size of each file before it
+ * reads it for the first time. A poll gives the recorded files that changed. The watch
  * does not know the context: give the paths to rkau_file_changed. It does not
  * watch the files of a stream interface.
  *
@@ -153,7 +153,7 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_watch_get_interface(rkau_desktop_watch
  * A file counts as changed when its time of change or its size is not the
  * recorded one, or when it is gone or back, and it stays the same for 100 ms
  * after that: an editor can write a file in more than one step. Each change
- * comes once.
+ * comes once, also when a load read the changed file before the report.
  *
  * @param watch The watch.
  * @param out_path Gets the path of the file, the same text that the load got

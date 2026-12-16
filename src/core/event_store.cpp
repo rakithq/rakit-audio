@@ -590,6 +590,8 @@ Event EventStore::without_sounds(const Event& event) noexcept {
     Event rest = event;
     rest.removed = true;
     rest.sounds = SoundSet();
+    // A play of the event must not stop the instances that go on.
+    rest.settings.max_instances = 0;
     rest.set_param = Event::no_param;
     rest.first_set = 0;
     return rest;
@@ -687,6 +689,22 @@ void EventStore::drop_sounds() noexcept {
 bool EventStore::misses_sound(std::uint32_t file, std::string_view path) const noexcept {
     return std::ranges::any_of(lists_.missing.span(), [&](const MissingSound& missing) noexcept {
         return missing.file == file && missing.sound->path() == path;
+    });
+}
+
+bool EventStore::has_param(std::uint32_t param) const noexcept {
+    return std::ranges::any_of(events_.span(), [&](const Event& event) noexcept {
+        return !event.removed &&
+               std::ranges::contains(params(event), param, &EventParam::name_index);
+    });
+}
+
+bool EventStore::has_param_value(std::uint32_t param, std::uint32_t value) const noexcept {
+    return std::ranges::any_of(events_.span(), [&](const Event& event) noexcept {
+        return !event.removed &&
+               std::ranges::any_of(params(event), [&](const EventParam& item) noexcept {
+                   return item.name_index == param && std::ranges::contains(values(item), value);
+               });
     });
 }
 

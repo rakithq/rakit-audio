@@ -255,6 +255,11 @@ class EventStore {
     // `path`, which could not load.
     [[nodiscard]] bool misses_sound(std::uint32_t file, std::string_view path) const noexcept;
 
+    // Whether an event that is not removed has the parameter `param` (an
+    // index in param_names()), and the value with the number `value` of it.
+    [[nodiscard]] bool has_param(std::uint32_t param) const noexcept;
+    [[nodiscard]] bool has_param_value(std::uint32_t param, std::uint32_t value) const noexcept;
+
     // Releases the sounds that no event has any more and for which
     // `in_use(data)` is false.
     template <class InUse> void release_unused_sounds(const InUse& in_use) noexcept {
@@ -302,6 +307,9 @@ class EventStore {
     [[nodiscard]] SoundSet& play_set(Event& event) noexcept;
 
     [[nodiscard]] std::span<EventParam> params(const Event& event) noexcept {
+        return lists_.params.span().subspan(event.first_param, event.param_count);
+    }
+    [[nodiscard]] std::span<const EventParam> params(const Event& event) const noexcept {
         return lists_.params.span().subspan(event.first_param, event.param_count);
     }
     // The value numbers of the named parameter `param`.

@@ -22,7 +22,7 @@ struct WatchedFile {
     // The path as the load got it, from malloc, with no terminating zero.
     char* path = nullptr;
     std::size_t path_size = 0;
-    // The state of the file at its last read or reported change.
+    // The state of the file at its first read or its last reported change.
     FileStamp base;
     // A new state that must stay the same for settle_time.
     FileStamp pending;
@@ -46,15 +46,14 @@ struct rkau_desktop_watch {
 
 namespace {
 
-// Records the state of the file at `path` before a read. Gives false when
-// there is no memory for a new record.
+// Records the state of the file at `path` before its first read. Gives false
+// when there is no memory for a new record.
 bool record(rkau_desktop_watch& watch, std::string_view path) noexcept {
-    const FileStamp stamp = stamp_file(watch.files, path);
     for (std::size_t index = 0; index < watch.count; ++index) {
-        WatchedFile& file = watch.watched[index];
-        if (file.name() == path) {
-            file.base = stamp;
-            file.has_pending = false;
+        if (watch.watched[index].name() == path) {
+            // A change since the state of the record still gets its report:
+            // the load can be for a part of the context only, such as one of
+            // two events that use the file.
             return true;
         }
     }
@@ -77,7 +76,7 @@ bool record(rkau_desktop_watch& watch, std::string_view path) noexcept {
     file = WatchedFile();
     file.path = name;
     file.path_size = path.size();
-    file.base = stamp;
+    file.base = stamp_file(watch.files, path);
     ++watch.count;
     return true;
 }

@@ -160,7 +160,7 @@ class Mix {
     }
     // Whether the game paused the bus with the index `bus` itself.
     [[nodiscard]] bool wanted_pause(std::uint32_t bus) const noexcept {
-        return loaded() ? bus_names_[data_->bus_numbers()[bus]].on : master_paused_;
+        return loaded() ? bus_names_[data_->bus_numbers()[bus]].paused_or_active : master_paused_;
     }
     // Sets paused_buses_ from the pauses of the buses and their parents.
     void find_paused_buses() noexcept;

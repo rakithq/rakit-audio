@@ -40,6 +40,11 @@ inline double level_after_frame(const MixContext& context) {
     return static_cast<double>(context.render_left(game_frame).back());
 }
 
+// Whether a level or a sample has the expected value.
+inline bool near(double actual, double expected) {
+    return std::abs(actual - expected) <= 1e-4;
+}
+
 inline double gain_of(double decibels) {
     return std::pow(10.0, decibels / 20.0);
 }

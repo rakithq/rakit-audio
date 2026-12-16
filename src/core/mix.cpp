@@ -111,13 +111,10 @@ void Mix::use(MixData& data) noexcept {
     MixData* const old = data_;
     if (old == nullptr) {
         // The master bus is the first one of each mix.
-        bus_names_[data.bus_numbers()[0]].on = master_paused_;
+        bus_names_[data.bus_numbers()[0]].paused_or_active = master_paused_;
     } else {
-        const std::span<std::uint16_t> moved_buses(moved_buses_);
-        for (std::uint32_t bus = 0; bus < old->bus_count(); ++bus) {
-            const std::uint32_t number = old->bus_numbers()[bus];
-            const std::uint32_t moved = data.find_bus(number);
-            moved_buses[bus] = static_cast<std::uint16_t>(moved == BusState::no_bus ? 0 : moved);
+        data.map_buses(*old, moved_buses_);
+        for (const std::uint32_t number : old->bus_numbers()) {
             bus_names_[number].index = MixNames::none;
         }
         for (const std::uint32_t number : old->snapshot_numbers()) {
@@ -158,7 +155,7 @@ std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) no
     if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
         return std::unexpected(Error::invalid_argument);
     }
-    (loaded() ? bus_names_[bus_id - 1].on : master_paused_) = paused;
+    (loaded() ? bus_names_[bus_id - 1].paused_or_active : master_paused_) = paused;
     pauses_changed_ = true;
     find_paused_buses();
     return {};
@@ -178,7 +175,7 @@ std::expected<void, Error> Mix::set_snapshot_active(std::uint32_t snapshot_id,
         return std::unexpected(Error::invalid_argument);
     }
     MixNames::Name& name = snapshot_names_[snapshot_id - 1];
-    name.on = active;
+    name.paused_or_active = active;
     if (name.index != MixNames::none) {
         data_->snapshots().set_active(name.index, active);
     }
