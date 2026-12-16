@@ -89,6 +89,11 @@ class Filter {
     template <bool LowPass, bool Mixed>
     void run(float* frames, std::uint32_t frame_count, std::uint32_t channel_count,
              double wet_step) noexcept;
+    // run() for `Channels` channels next to each other, from `first_channel`
+    // on.
+    template <bool LowPass, bool Mixed, std::uint32_t Channels>
+    void run_channels(float* frames, std::uint32_t first_channel, std::uint32_t frame_count,
+                      std::uint32_t channel_count, double wet_step) noexcept;
 
     FilterKind kind_ = FilterKind::low_pass;
     bool on_ = false;

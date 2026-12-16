@@ -152,26 +152,47 @@ void Filter::process(float* frames, std::uint32_t frame_count,
 template <bool LowPass, bool Mixed>
 void Filter::run(float* frames, std::uint32_t frame_count, std::uint32_t channel_count,
                  double wet_step) noexcept {
+    // Two channels at a time: the processor works on both at once.
+    std::uint32_t channel = 0;
+    for (; channel + 2 <= channel_count; channel += 2) {
+        run_channels<LowPass, Mixed, 2>(frames, channel, frame_count, channel_count, wet_step);
+    }
+    if (channel < channel_count) {
+        run_channels<LowPass, Mixed, 1>(frames, channel, frame_count, channel_count, wet_step);
+    }
+}
+
+template <bool LowPass, bool Mixed, std::uint32_t Channels>
+void Filter::run_channels(float* frames, std::uint32_t first_channel, std::uint32_t frame_count,
+                          std::uint32_t channel_count, double wet_step) noexcept {
     const double damping = butterworth_damping();
     // Copies, so that the writes to the frames cannot change them.
     const FilterCoefficients coefficients = coefficients_;
     const double ramp = ramp_frames_;
-    const std::span<std::array<double, 2>> states(state_);
-    for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
-        std::array<double, 2> state = states[channel];
-        float* sample = frames + channel;
-        for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
-            const auto input = static_cast<double>(*sample);
-            const double out = filter_sample<LowPass>(coefficients, damping, state, input);
+    const double wet_frames = wet_frames_;
+    const std::span<std::array<double, 2>> all_states(state_);
+    std::array<std::array<double, 2>, Channels> states{};
+    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+        states.at(channel) = all_states[first_channel + channel];
+    }
+    float* sample = frames + first_channel;
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+            float& value = std::span(sample, Channels)[channel];
+            const auto input = static_cast<double>(value);
+            const double out =
+                filter_sample<LowPass>(coefficients, damping, states.at(channel), input);
             if constexpr (Mixed) {
-                const double wet = wet_frames_ + (wet_step * (frame + 1));
-                *sample = static_cast<float>(input + ((out - input) * wet / ramp));
+                const double wet = wet_frames + (wet_step * (frame + 1));
+                value = static_cast<float>(input + ((out - input) * wet / ramp));
             } else {
-                *sample = static_cast<float>(out);
+                value = static_cast<float>(out);
             }
-            sample += channel_count;
         }
-        states[channel] = without_tail(state);
+        sample += channel_count;
+    }
+    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+        all_states[first_channel + channel] = without_tail(states.at(channel));
     }
 }
 
