@@ -24,10 +24,8 @@ TEXT.
 | `render_64_voices_buses` | the voices of `render_64_voices` on four buses of a mix file (two below a parent bus with a high-pass filter, low-pass filters and volumes) and the limiter of the master bus | no allocation |
 | `render_64_voices_reverb` | the mix of `render_64_voices_buses`, where each of the four buses also sends to a bus with a reverb | no allocation |
 | `render_64_voices_3d` | the voices of `render_64_voices_pitched` as 3D events on a circle around the listener, at distances from 1 to 8: each voice mixes to mono and pans to the output | no allocation |
-
-The milestone target (128 voices of Vorbis files with 3D panning and a
-filter, in less than 0.5 ms for each block of 512 frames) needs later
-work. `render_64_voices` is the first step to it.
+| `render_128_voices_1024_virtual` | 20 render blocks of the full scene: 128 real voices of a looped 44.1 kHz mono Vorbis file as 3D events, each with a low-pass filter of its own, and 1,024 virtual voices farther away | no allocation; 10 ms (0.5 ms for each block) |
+| `update_1152_instances` | 20 calls of `rkau_context_update` for the full scene, where each sound moved before the call: the choice of the real voices and the new pans | no allocation |
 
 ## Resampler choice
 
@@ -81,6 +79,41 @@ machine in its performance power profile (2026-12-16), against 1.00 ms for
 `render_64_voices_buses` in the same runs: a stereo reverb with four sends
 adds about 0.02 ms to each block of 512 frames. When the tail has ended, the
 reverb does no work.
+
+## Full scene
+
+The milestone target is the scene of `render_128_voices_1024_virtual` in less
+than 0.5 ms for each block of 512 frames. On the reference machine in its
+performance power profile (GCC release build, 2026-12-16), the benchmark
+takes 15.5 ms for 20 blocks: **0.78 ms for each block, so the target is not
+met yet; 0.28 ms are missing**. One block is 10.7 ms of sound, so the scene
+takes 7% of one processor core. No block allocates.
+
+| Part | Share | Time for each block |
+| --- | --- | --- |
+| Vorbis decode (the inverse MDCT, the codebooks, the floor) | 54% | 0.42 ms |
+| Low-pass filters of the voices | 21% | 0.17 ms |
+| Resampler, volumes and pans | 16% | 0.12 ms |
+| 1,024 virtual voices | 1% | 0.01 ms |
+| Output, commands, the rest | 8% | 0.06 ms |
+
+The shares come from a sampling profile of the benchmark (one sample for each
+millisecond of processor time, 2,296 samples). The same scene without the
+virtual voices takes the same time within the noise, and without the filters
+0.6 ms.
+
+Before this scene had a benchmark, 128 voices of this kind took 1.65 ms:
+each voice had decoder tables of its own, which did not fit in the cache
+together, and the mixer asked the decoder for each frame. Files with the same
+encoder settings now share their tables, and the mixer reads whole runs of
+frames (ADR 0016).
+
+All code of the hot loops is scalar. The inverse MDCT, the filters (four
+voices at a time) and the pans can use SIMD instructions; that is the way to
+the target, and a later change.
+
+`update_1152_instances` takes 1.4 ms for 20 updates: 0.07 ms for each update
+on the game thread.
 
 ## Compare with the base in CI
 
