@@ -137,6 +137,14 @@ class Context {
                                                             bool paused) noexcept {
         return mix_.set_paused(bus, paused);
     }
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_snapshot(std::string_view name) const noexcept {
+        return mix_.find_snapshot(name);
+    }
+    [[nodiscard]] std::expected<void, Error> set_snapshot_active(std::uint32_t snapshot,
+                                                                 bool active) noexcept {
+        return mix_.set_snapshot_active(snapshot, active);
+    }
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
     // Game thread: sets the listener for the next update
@@ -219,8 +227,8 @@ class Context {
     // For each bus index, whether a sound plays on it: work memory of the
     // ducking in update().
     std::array<bool, data::max_buses> playing_buses_{};
-    // True when the next update sends the ducking before the instances.
-    bool ducking_waits_ = false;
+    // True when the next update sends the bus values before the instances.
+    bool values_wait_ = false;
     Mixer mixer_;
     StreamCalls streams_;
     SourcePool sources_;

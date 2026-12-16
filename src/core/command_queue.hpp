@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/bus_value.hpp"
 #include "core/markers.hpp"
 #include "core/panner.hpp"
 #include "core/spsc_queue.hpp"
@@ -51,6 +52,9 @@ enum class CommandType : std::uint8_t {
     // Move the ducking volume of the bus with the index `bus` to
     // `ducking_gain` over `fade_frames` frames.
     set_bus_ducking,
+    // Move the value `value_kind` of the bus with the index `bus` to `value`
+    // over `fade_frames` frames.
+    set_bus_value,
     // Move the volume of `voice` to the gain of `start`, and the shares of
     // the channels of a 3D voice to its pans, over the ramp of the mixer, and play with the step
     // and the cutoffs of `start` from now on.
@@ -67,8 +71,8 @@ struct Command {
     // "finished" value of the voice when the voice stops.
     std::uint32_t start_number = 0;
     VoiceStart start;
-    // Stop: the frames of the fade out. Set bus ducking: the frames of the
-    // ramp.
+    // Stop: the frames of the fade out. Set bus ducking and set bus value:
+    // the frames of the ramp.
     std::uint32_t fade_frames = 0;
     // Set bus graph: the new graph. The audio thread owns it from now on.
     BusGraph* graph = nullptr;
@@ -77,6 +81,9 @@ struct Command {
     bool paused = false;
     // Set bus ducking: the new volume from the ducking rules.
     float ducking_gain = 1.0F;
+    // Set bus value: the value from the snapshots, in the unit of its kind.
+    BusValue value_kind = BusValue::volume;
+    double value = 0.0;
 };
 
 // The queue of commands from the game thread to the audio thread.

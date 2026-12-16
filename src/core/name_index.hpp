@@ -113,6 +113,14 @@ template <class NameOf> class NameIndex {
         }
     }
 
+    // Gives the memory of the index back: it then has no positions.
+    void release() noexcept {
+        if (!slots_.empty()) {
+            allocator_.deallocate_array(slots_.data(), slots_.size(), tag_);
+            slots_ = {};
+        }
+    }
+
   private:
     // A slot holds a position plus 1, so that 0 is an empty slot.
     static constexpr std::uint32_t empty_slot = 0;
@@ -124,13 +132,6 @@ template <class NameOf> class NameIndex {
             return name_of_.seed(position);
         } else {
             return 0;
-        }
-    }
-
-    void release() noexcept {
-        if (!slots_.empty()) {
-            allocator_.deallocate_array(slots_.data(), slots_.size(), tag_);
-            slots_ = {};
         }
     }
 

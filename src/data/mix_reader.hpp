@@ -3,9 +3,11 @@
 #pragma once
 
 #include "core/array.hpp"
+#include "core/bus_value.hpp"
 #include "core/diagnostics.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
 #include "core/reverb.hpp"
 #include "data/toml.hpp"
@@ -25,6 +27,9 @@ constexpr std::uint32_t max_bus_depth = 16;
 constexpr std::uint32_t max_ducking_rules = 64;
 constexpr double default_attack_ms = 100.0;
 constexpr double default_release_ms = 500.0;
+// The most snapshots of a mix.
+constexpr std::uint32_t max_snapshots = 64;
+constexpr double default_fade_ms = 500.0;
 // The name of the root bus, which each mix has.
 constexpr std::string_view master_bus_name = "master";
 
@@ -74,10 +79,34 @@ struct DuckingDefinition {
     double release_ms = default_release_ms;
 };
 
+// A value that a snapshot sets on a bus.
+struct SnapshotValueDefinition {
+    // The index of the bus in MixDefinition::buses.
+    std::uint32_t bus = 0;
+    BusValue kind = BusValue::volume;
+    // In the unit of the key of the bus: dB, Hz, seconds or a part.
+    double value = 0.0;
+};
+
+// A snapshot: values of buses that apply while the game has it active. The
+// name points into the TOML document.
+struct SnapshotDefinition {
+    std::string_view name;
+    // The time from no effect to the full one, and back.
+    double fade_ms = default_fade_ms;
+    std::uint32_t priority = default_priority;
+    // The values of the snapshot: `value_count` entries of
+    // MixDefinition::snapshot_values from `first_value` on, each one for
+    // another value of a bus.
+    std::uint32_t first_value = 0;
+    std::uint32_t value_count = 0;
+};
+
 // The bus tree of a mix file.
 struct MixDefinition {
     MixDefinition(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
-        : buses(allocator, tag), sends(allocator, tag), ducking(allocator, tag) {}
+        : buses(allocator, tag), sends(allocator, tag), ducking(allocator, tag),
+          snapshots(allocator, tag), snapshot_values(allocator, tag) {}
 
     // The master bus first, then each bus after its parent and after the
     // targets of its sends: by the most steps to the master bus, and in file
@@ -88,15 +117,22 @@ struct MixDefinition {
     Array<SendDefinition> sends;
     // The ducking rules, in file order.
     Array<DuckingDefinition> ducking;
+    // The snapshots in the order in which they apply: by rising priority,
+    // and in file order for the same priority. A later one sets its values
+    // over an earlier one.
+    Array<SnapshotDefinition> snapshots;
+    Array<SnapshotValueDefinition> snapshot_values;
     // The limiter of the master bus.
     bool has_limiter = false;
     LimiterSettings limiter;
 };
 
-// Reads the [bus.NAME] tables and the [[ducking]] rules of a mix file into `out`. `sample_rate` is
-// the output rate, which limits the filter cutoffs. It gives each warning and error to `sink` and
-// continues after an error, so that the author sees all problems at once. Gives Error::invalid_file
-// when it found an error, and Error::out_of_memory.
+// Reads the [bus.NAME] tables, the [[ducking]] rules and the [snapshot.NAME]
+// tables of a mix file into `out`. `sample_rate` is the output rate, which
+// limits the filter cutoffs. It gives each warning and error to `sink` and
+// continues after an error, so that the author sees all problems at once.
+// Gives Error::invalid_file when it found an error, and
+// Error::out_of_memory.
 [[nodiscard]] std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_rate,
                                                        const DiagnosticSink& sink,
                                                        MixDefinition& out) noexcept;

@@ -41,20 +41,22 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
      0.7, 0.6, 0.6).
    - The delays are 59.7 to 116.5 ms at room size 1, times 0.125^(1 -
      room_size), each made longer to the next prime number of frames.
-   - The output of a line goes through a one-pole low-pass filter and the
-     gain 10^(-3 × delay / decay), so that each way through the network
-     falls by 60 dB in `decay_seconds`. The filter makes the decay time at
-     5 kHz (1 - 0.9 × damping) × `decay_seconds`, but a line keeps at
-     least 5% of its 5 kHz sound for each pass.
+   - The input of a line goes through a one-pole low-pass filter, and its
+     output through the gain 10^(-3 × delay / decay), so that each way
+     through the network falls by 60 dB in `decay_seconds`. The filter makes
+     the decay time at 5 kHz (1 - 0.9 × damping) × `decay_seconds`, but a
+     line keeps at least 5% of its 5 kHz sound for each pass.
    - A Hadamard matrix with the energy gain 1 mixes the lines, so the
      network is stable for each setting.
    - The lines 0, 2, 4, 6 get the left input and play on the left, the
      others on the right. Each channel adds its four lines with the signs
      of another row of a Hadamard matrix. The center and the low frequency
      channel stay silent, as for 3D sounds (ADR 0013).
-   - The output gain gives the echoes of an impulse on both sides the
-     energy of the impulse with no damping, so a longer decay is not
-     louder.
+   - A gain at the input of the lines gives the echoes of an impulse on
+     both sides the energy of the impulse with no damping, so a longer
+     decay is not louder. This gain and the filters are before the lines and
+     not after them, so that a change of the settings (ADR 0015) keeps the
+     level of the tail that plays.
 3. A value below 1e-9 (-180 dB) that would stay in the reverb becomes 0.
    So no value is subnormal, which would make the math slow, and a tail
    ends in exact silence: the bus then does no work. An input that is not a
@@ -122,7 +124,8 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
   ms that the output did not play yet: 2 dB for 12 dB in 500 ms. In a game
   with less than 10 updates in a second, the attack and the release take
   longer than their settings.
-- The reverb settings and the levels of the sends are constant for now.
-  Snapshots and game parameters that change them are later tickets.
+- The room size, the pre-delay and the levels of the sends are constant for
+  now (amended 2026-12-16: snapshots change the decay and the damping, ADR
+  0015).
 - Reverb from the level geometry, and impulse response files, are not part
   of this decision.

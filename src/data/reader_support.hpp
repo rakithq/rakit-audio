@@ -5,6 +5,10 @@
 #include "core/diagnostics.hpp"
 #include "data/toml.hpp"
 
+#include <cstdint>
+#include <string_view>
+#include <utility>
+
 namespace rakit::audio::data {
 
 // Reports to a sink and remembers whether an error came.
@@ -42,6 +46,24 @@ inline bool number_value(const TomlValue& value, double& out) noexcept {
         return true;
     }
     return false;
+}
+
+// Reads a whole number from 0 to `highest`. On another value, gives the
+// error "'KEY' must be a whole number from RANGE_TEXT" and false.
+inline bool read_whole_number(const TomlValue& value, std::uint32_t highest,
+                              std::string_view range_text, std::uint32_t& out,
+                              Reporter& reporter) noexcept {
+    if (value.type != TomlType::integer || value.integer < 0 ||
+        std::cmp_greater(value.integer, highest)) {
+        reporter.error(value.position, MessageBuilder()
+                                           .append("'")
+                                           .append(value.key)
+                                           .append("' must be a whole number from ")
+                                           .append(range_text));
+        return false;
+    }
+    out = static_cast<std::uint32_t>(value.integer);
+    return true;
 }
 
 } // namespace rakit::audio::data

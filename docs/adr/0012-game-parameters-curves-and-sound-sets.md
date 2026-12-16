@@ -61,7 +61,7 @@ are part of the data format and of the C API that hosts build on.
    low-pass or high-pass filter, with the response of the bus filters
    (docs/adr/0010-bus-graph-filters-and-limiter.md), on its two channels.
    Its form is the state-variable filter of the topology-preserving
-   transform, not the biquad of the buses: a biquad whose coefficients
+   transform, not the biquad that the buses had then: a biquad whose coefficients
    jump rings far above its input (QA measured +27 dB), and this form does
    not. A cutoff change moves in octaves over the same 5 ms, but at most
    one octave in each 5 ms (a jump of 11 octaves takes 55 ms), with new

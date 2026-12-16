@@ -18,69 +18,186 @@ constexpr double silent_state = 1e-20;
 
 constexpr double milliseconds_per_second = 1000.0;
 
-// The coefficients of the 2-pole Butterworth filter of `kind` with its
-// cutoff at `cutoff_hz` (see Filter).
-BiquadCoefficients butterworth(FilterKind kind, double cutoff_hz, double sample_rate) noexcept {
-    // The bilinear transform of the 2-pole Butterworth filter with its
-    // cutoff prewarped: the biquad of the Audio EQ Cookbook (Robert
-    // Bristow-Johnson) with Q = 1 / sqrt(2). 1 - cos(w) is written as
-    // 2 sin(w / 2)^2, which keeps its precision at a low cutoff.
-    constexpr double half = 0.5;
-    // The core does not use <numbers> (coding-conventions.md, section 3.2).
-    const double half_turn = std::acos(-1.0);
-    const double angle = 2.0 * half_turn * cutoff_hz / sample_rate;
-    const double half_sine = std::sin(angle * half);
-    const double one_minus_cosine = 2.0 * half_sine * half_sine;
-    const double cosine = 1.0 - one_minus_cosine;
+// The damping 1 / Q of a Butterworth filter.
+double butterworth_damping() noexcept {
     // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
-    const double alpha = std::sin(angle) / std::sqrt(2.0);
-    // All coefficients are divided by the first feedback coefficient.
-    const double scale = 1.0 / (1.0 + alpha);
-    BiquadCoefficients coefficients;
-    if (kind == FilterKind::low_pass) {
-        coefficients.b0 = one_minus_cosine * half * scale;
-        coefficients.b1 = one_minus_cosine * scale;
-    } else {
-        const double one_plus_cosine = 1.0 + cosine;
-        coefficients.b0 = one_plus_cosine * half * scale;
-        coefficients.b1 = -one_plus_cosine * scale;
-    }
-    coefficients.b2 = coefficients.b0;
-    coefficients.a1 = -(cosine + cosine) * scale;
-    coefficients.a2 = (1.0 - alpha) * scale;
+    const double damping = std::sqrt(2.0);
+    return damping;
+}
+
+// The coefficients of the filter with its cutoff at `cutoff_hz` (see
+// Filter).
+FilterCoefficients coefficients_of(double cutoff_hz, double sample_rate) noexcept {
+    // The prewarped cutoff of the bilinear transform. The core does not use
+    // <numbers> (coding-conventions.md, section 3.2).
+    const double half_turn = std::acos(-1.0);
+    const double prewarp = std::tan(half_turn * cutoff_hz / sample_rate);
+    FilterCoefficients coefficients;
+    coefficients.a1 = 1.0 / (1.0 + (prewarp * (prewarp + butterworth_damping())));
+    coefficients.a2 = prewarp * coefficients.a1;
+    coefficients.a3 = prewarp * coefficients.a2;
     return coefficients;
+}
+
+// The output of the filter for one sample. `state` is the state of its
+// channel, and `damping` is butterworth_damping().
+template <bool LowPass>
+double filter_sample(const FilterCoefficients& coefficients, double damping,
+                     std::array<double, 2>& state, double input) noexcept {
+    // The two integrators: band-pass out `band`, low-pass out `out`.
+    const double rest = input - state[1];
+    const double band = (coefficients.a1 * state[0]) + (coefficients.a2 * rest);
+    const double out = state[1] + (coefficients.a2 * state[0]) + (coefficients.a3 * rest);
+    state[0] = band + band - state[0];
+    state[1] = out + out - state[1];
+    return LowPass ? out : input - (damping * band) - out;
+}
+
+// `state`, or zero for a tail that is far below the smallest audible level.
+std::array<double, 2> without_tail(const std::array<double, 2>& state) noexcept {
+    if (std::abs(state[0]) < silent_state && std::abs(state[1]) < silent_state) {
+        return {0.0, 0.0};
+    }
+    return state;
 }
 
 } // namespace
 
-Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept
-    : active_(true), coefficients_(butterworth(kind, cutoff_hz, sample_rate)) {}
+Filter::Filter(FilterKind kind, double cutoff_hz, double sample_rate,
+               std::uint32_t ramp_frames) noexcept
+    : kind_(kind), on_(cutoff_hz > 0.0), sample_rate_(sample_rate), ramp_frames_(ramp_frames),
+      cutoff_(cutoff_hz), target_(cutoff_hz), wet_frames_(ramp_frames) {
+    if (on_) {
+        coefficients_ = coefficients_of(cutoff_, sample_rate_);
+    }
+}
+
+double Filter::open_cutoff() const noexcept {
+    return kind_ == FilterKind::low_pass ? max_cutoff_hz(sample_rate_) : min_cutoff_hz;
+}
+
+void Filter::set_cutoff(double cutoff_hz, std::uint32_t frames) noexcept {
+    closing_ = cutoff_hz == 0.0;
+    if (closing_ && wet_frames_ == 0) {
+        // No frame had the filter in it yet, so there is no change to make
+        // smooth.
+        on_ = false;
+    }
+    if (!on_) {
+        if (closing_) {
+            return;
+        }
+        on_ = true;
+        wet_frames_ = 0;
+        cutoff_ = open_cutoff();
+        coefficients_ = coefficients_of(cutoff_, sample_rate_);
+    }
+    target_ = closing_ ? open_cutoff() : cutoff_hz;
+    // A faster move leaves the state of the filter far from the new cutoff,
+    // and the output thumps.
+    const double octaves = std::abs(std::log2(target_ / cutoff_));
+    glide_left_ =
+        target_ == cutoff_
+            ? 0
+            : std::max(frames, static_cast<std::uint32_t>(std::ceil(octaves * ramp_frames_)));
+}
+
+void Filter::glide(std::uint32_t frames) noexcept {
+    // The part of the distance in octaves that these frames cover.
+    const double part = static_cast<double>(frames) / static_cast<double>(glide_left_);
+    glide_left_ -= frames;
+    cutoff_ = glide_left_ == 0 ? target_ : cutoff_ * std::pow(target_ / cutoff_, part);
+    coefficients_ = coefficients_of(cutoff_, sample_rate_);
+}
+
+std::uint32_t Filter::wet_target() const noexcept {
+    return closing_ && glide_left_ == 0 ? 0 : ramp_frames_;
+}
+
+bool Filter::is_moving() const noexcept {
+    return on_ && (glide_left_ > 0 || closing_ || wet_frames_ != ramp_frames_);
+}
 
 void Filter::process(float* frames, std::uint32_t frame_count,
                      std::uint32_t channel_count) noexcept {
-    if (!active_) {
-        return;
+    while (on_ && frame_count > 0) {
+        std::uint32_t part = frame_count;
+        const std::uint32_t wet_end = wet_target();
+        if (glide_left_ > 0) {
+            part = std::min({part, step_frames, glide_left_});
+            glide(part);
+        }
+        const bool mixed = wet_frames_ != wet_end;
+        const bool opens = wet_frames_ < wet_end;
+        if (mixed) {
+            part = std::min(part, opens ? wet_end - wet_frames_ : wet_frames_ - wet_end);
+        }
+        const double wet_step = opens ? 1.0 : -1.0;
+        if (kind_ == FilterKind::low_pass && mixed) {
+            run<true, true>(frames, part, channel_count, wet_step);
+        } else if (kind_ == FilterKind::low_pass) {
+            run<true, false>(frames, part, channel_count, 0.0);
+        } else if (mixed) {
+            run<false, true>(frames, part, channel_count, wet_step);
+        } else {
+            run<false, false>(frames, part, channel_count, 0.0);
+        }
+        if (mixed) {
+            wet_frames_ = opens ? wet_frames_ + part : wet_frames_ - part;
+        }
+        if (wet_frames_ == 0 && closing_) {
+            on_ = false;
+            state_ = {};
+        }
+        frames += std::size_t{part} * channel_count;
+        frame_count -= part;
     }
-    const std::span<std::array<double, 2>> states(state_);
-    const BiquadCoefficients& coefficients = coefficients_;
-    for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
-        std::array<double, 2>& state = states[channel];
-        double first = state[0];
-        double second = state[1];
-        float* sample = frames + channel;
-        for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
-            const auto input = static_cast<double>(*sample);
-            const double out = (coefficients.b0 * input) + first;
-            first = (coefficients.b1 * input) - (coefficients.a1 * out) + second;
-            second = (coefficients.b2 * input) - (coefficients.a2 * out);
-            *sample = static_cast<float>(out);
-            sample += channel_count;
+}
+
+template <bool LowPass, bool Mixed>
+void Filter::run(float* frames, std::uint32_t frame_count, std::uint32_t channel_count,
+                 double wet_step) noexcept {
+    // Two channels at a time: the processor works on both at once.
+    std::uint32_t channel = 0;
+    for (; channel + 2 <= channel_count; channel += 2) {
+        run_channels<LowPass, Mixed, 2>(frames, channel, frame_count, channel_count, wet_step);
+    }
+    if (channel < channel_count) {
+        run_channels<LowPass, Mixed, 1>(frames, channel, frame_count, channel_count, wet_step);
+    }
+}
+
+template <bool LowPass, bool Mixed, std::uint32_t Channels>
+void Filter::run_channels(float* frames, std::uint32_t first_channel, std::uint32_t frame_count,
+                          std::uint32_t channel_count, double wet_step) noexcept {
+    const double damping = butterworth_damping();
+    // Copies, so that the writes to the frames cannot change them.
+    const FilterCoefficients coefficients = coefficients_;
+    const double ramp = ramp_frames_;
+    const double wet_frames = wet_frames_;
+    const std::span<std::array<double, 2>> all_states(state_);
+    std::array<std::array<double, 2>, Channels> states{};
+    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+        states.at(channel) = all_states[first_channel + channel];
+    }
+    float* sample = frames + first_channel;
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+            float& value = std::span(sample, Channels)[channel];
+            const auto input = static_cast<double>(value);
+            const double out =
+                filter_sample<LowPass>(coefficients, damping, states.at(channel), input);
+            if constexpr (Mixed) {
+                const double wet = wet_frames + (wet_step * (frame + 1));
+                value = static_cast<float>(input + ((out - input) * wet / ramp));
+            } else {
+                value = static_cast<float>(out);
+            }
         }
-        if (std::abs(first) < silent_state && std::abs(second) < silent_state) {
-            first = 0.0;
-            second = 0.0;
-        }
-        state = {first, second};
+        sample += channel_count;
+    }
+    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+        all_states[first_channel + channel] = without_tail(states.at(channel));
     }
 }
 
@@ -105,20 +222,8 @@ void VoiceFilter::start_stage(Stage& stage, double cutoff_hz) const noexcept {
         stage.on = true;
         stage.cutoff = clamp_cutoff(cutoff_hz);
         stage.target = stage.cutoff;
-        set_coefficients(stage);
+        stage.coefficients = coefficients_of(stage.cutoff, sample_rate_);
     }
-}
-
-void VoiceFilter::set_coefficients(Stage& stage) const noexcept {
-    // The prewarped cutoff of the bilinear transform, and the damping
-    // 1 / Q = sqrt(2) of the Butterworth filter.
-    const double half_turn = std::acos(-1.0);
-    const double prewarp = std::tan(half_turn * stage.cutoff / sample_rate_);
-    // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
-    const double damping = std::sqrt(2.0);
-    stage.a1 = 1.0 / (1.0 + (prewarp * (prewarp + damping)));
-    stage.a2 = prewarp * stage.a1;
-    stage.a3 = prewarp * stage.a2;
 }
 
 double VoiceFilter::clamp_cutoff(double cutoff_hz) const noexcept {
@@ -152,7 +257,7 @@ void VoiceFilter::glide(std::uint32_t frames) noexcept {
             stage->cutoff = ramp_left_ == 0
                                 ? stage->target
                                 : stage->cutoff * std::pow(stage->target / stage->cutoff, part);
-            set_coefficients(*stage);
+            stage->coefficients = coefficients_of(stage->cutoff, sample_rate_);
         }
     }
 }
@@ -184,12 +289,9 @@ template <std::uint32_t Channels, bool LowPass>
 void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept {
     // One loop over the frames for all channels, with the state in locals.
     constexpr std::uint32_t stride = 2;
-    // NOLINTNEXTLINE(modernize-use-std-numbers): the core does not use <numbers>.
-    const double damping = std::sqrt(2.0);
-    // Locals, so that the writes to the frames cannot change them.
-    const double first = stage.a1;
-    const double second = stage.a2;
-    const double third = stage.a3;
+    const double damping = butterworth_damping();
+    // A copy, so that the writes to the frames cannot change it.
+    const FilterCoefficients coefficients = stage.coefficients;
     std::array<std::array<double, 2>, Channels> states{};
     for (std::uint32_t channel = 0; channel < Channels; ++channel) {
         states.at(channel) = std::span(stage.state)[channel];
@@ -197,25 +299,14 @@ void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame
     float* sample = frames;
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
         for (std::uint32_t channel = 0; channel < Channels; ++channel) {
-            std::array<double, 2>& state = states.at(channel);
-            const auto input = static_cast<double>(std::span(sample, Channels)[channel]);
-            // The two integrators: band-pass out `band`, low-pass out `out`.
-            const double rest = input - state[1];
-            const double band = (first * state[0]) + (second * rest);
-            const double out = state[1] + (second * state[0]) + (third * rest);
-            state[0] = band + band - state[0];
-            state[1] = out + out - state[1];
-            const double result = LowPass ? out : input - (damping * band) - out;
-            std::span(sample, Channels)[channel] = static_cast<float>(result);
+            float& value = std::span(sample, Channels)[channel];
+            value = static_cast<float>(filter_sample<LowPass>(
+                coefficients, damping, states.at(channel), static_cast<double>(value)));
         }
         sample += stride;
     }
     for (std::uint32_t channel = 0; channel < Channels; ++channel) {
-        std::array<double, 2>& state = states.at(channel);
-        if (std::abs(state[0]) < silent_state && std::abs(state[1]) < silent_state) {
-            state = {0.0, 0.0};
-        }
-        std::span(stage.state)[channel] = state;
+        std::span(stage.state)[channel] = without_tail(states.at(channel));
     }
 }
 

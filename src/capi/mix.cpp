@@ -48,3 +48,31 @@ extern "C" rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bu
     const std::expected<void, Error> set = from_handle(context)->set_bus_paused(bus, paused == 1);
     return set ? RKAU_OK : to_result(set.error());
 }
+
+extern "C" rkau_result rkau_snapshot_find(rkau_context* context, const char* name,
+                                          std::size_t name_length, rkau_snapshot_id* out_snapshot) {
+    if (out_snapshot == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    *out_snapshot = 0;
+    if (context == nullptr || (name == nullptr && name_length > 0)) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint32_t, Error> snapshot =
+        from_handle(context)->find_snapshot(std::string_view(name, name_length));
+    if (!snapshot) {
+        return to_result(snapshot.error());
+    }
+    *out_snapshot = *snapshot;
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapshot_id snapshot,
+                                                std::uint32_t active) {
+    if (context == nullptr || active > 1) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> set =
+        from_handle(context)->set_snapshot_active(snapshot, active == 1);
+    return set ? RKAU_OK : to_result(set.error());
+}

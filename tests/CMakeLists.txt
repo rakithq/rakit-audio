@@ -102,6 +102,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/param_tests.cpp
         capi/spatial_tests.cpp
         capi/render_tests.cpp
+        capi/snapshot_tests.cpp
         capi/source_rules_tests.cpp
         capi/stream_tests.cpp
         capi/variant_tests.cpp

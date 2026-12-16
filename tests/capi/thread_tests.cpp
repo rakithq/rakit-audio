@@ -471,7 +471,8 @@ std::size_t load_mix(rkau_context* context, std::vector<rkau_bus_id>& buses) {
 }
 
 // The game thread of the mix test: loads the mix in the middle, plays on
-// three buses, pauses and resumes them, and updates, for at least 4000 steps
+// three buses, pauses and resumes them, turns two snapshots on and off, and
+// updates, for at least 4000 steps
 // and until the audio thread rendered 2000 blocks. Gives the count of
 // results that are not allowed.
 std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>& blocks) {
@@ -499,6 +500,12 @@ std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>
                 RKAU_OK) {
                 ++unexpected_results;
             }
+        }
+        // Ids 1 and 2: the mix has two snapshots.
+        if (!buses.empty() && step % 11 == 0 &&
+            rkau_snapshot_set_active(context, static_cast<rkau_snapshot_id>(1 + (step % 2)),
+                                     static_cast<std::uint32_t>((step / 5) % 2)) != RKAU_OK) {
+            ++unexpected_results;
         }
         if (rkau_context_update(context, 1.0F / 120.0F) != RKAU_OK) {
             ++unexpected_results;
@@ -565,7 +572,12 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
                                "[bus.hall.reverb]\ndecay_seconds = 0.5\n"
                                "[bus.master.limiter]\nceiling_db = -3\n"
                                "[[ducking]]\nwhen = 'game'\ntarget = 'music'\namount_db = 12\n"
-                               "attack_ms = 20\nrelease_ms = 20\n");
+                               "attack_ms = 20\nrelease_ms = 20\n"
+                               "[snapshot.pause]\nfade_ms = 50\n[snapshot.pause.bus.game]\n"
+                               "volume_db = -20\nlow_pass_hz = 500\n"
+                               "[snapshot.water]\nfade_ms = 80\npriority = 1\n"
+                               "[snapshot.water.bus.steps]\nlow_pass_hz = 300\n"
+                               "[snapshot.water.bus.hall.reverb]\ndecay_seconds = 2\n");
     host.files.add("tone.wav", *tone);
     rkau_context_desc desc = host.context_desc();
     desc.max_voices = 16;

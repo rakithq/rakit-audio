@@ -68,6 +68,13 @@ int main(void) {
         fprintf(stderr, "the master bus does not work without a mix\n");
         return 1;
     }
+    rkau_snapshot_id snapshot = 7u;
+    if (rkau_snapshot_find(context, "pause", 5, &snapshot) != RKAU_ERROR_NOT_FOUND ||
+        snapshot != 0u ||
+        rkau_snapshot_set_active(context, 1u, 1u) != RKAU_ERROR_INVALID_ARGUMENT) {
+        fprintf(stderr, "a snapshot call with no mix did not fail\n");
+        return 1;
+    }
     rkau_param_id param = 7u;
     uint32_t value = 7u;
     if (rkau_param_find(context, "speed", 5, &param) != RKAU_ERROR_NOT_FOUND || param != 0u ||

@@ -17,7 +17,6 @@
 #include <limits>
 #include <span>
 #include <string_view>
-#include <utility>
 
 namespace rakit::audio::data {
 namespace {
@@ -177,22 +176,6 @@ void read_seconds(const TomlValue& value, double& out, Reporter& reporter) noexc
         return;
     }
     out = number;
-}
-
-// Reads a whole number from 0 to `highest`. Gives false on an error.
-bool read_whole_number(const TomlValue& value, std::uint32_t highest, std::string_view range_text,
-                       std::uint32_t& out, Reporter& reporter) noexcept {
-    if (value.type != TomlType::integer || value.integer < 0 ||
-        std::cmp_greater(value.integer, highest)) {
-        reporter.error(value.position, MessageBuilder()
-                                           .append("'")
-                                           .append(value.key)
-                                           .append("' must be a whole number from ")
-                                           .append(range_text));
-        return false;
-    }
-    out = static_cast<std::uint32_t>(value.integer);
-    return true;
 }
 
 // A name that an event file can give as a value, and its meaning.

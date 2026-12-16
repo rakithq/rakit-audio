@@ -11,6 +11,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/name_index.hpp"
+#include "core/snapshots.hpp"
 #include "data/mix_reader.hpp"
 #include "rakit_audio.h"
 
@@ -22,6 +23,20 @@
 #include <string_view>
 
 namespace rakit::audio {
+
+// A list of names in one block of memory.
+struct NameList {
+    // The names, one after the other, and where each one starts: `count` + 1
+    // offsets.
+    char* text = nullptr;
+    std::size_t text_size = 0;
+    std::uint32_t* offsets = nullptr;
+    std::size_t count = 0;
+
+    [[nodiscard]] std::string_view operator[](std::size_t index) const noexcept {
+        return {text + offsets[index], offsets[index + 1] - offsets[index]};
+    }
+};
 
 // The memory of a loaded mix, from the host allocator with
 // RKAU_MEMORY_TAG_MIX.
@@ -48,11 +63,17 @@ struct MixMemory {
     DuckedBus* ducked_buses = nullptr;
     std::size_t rule_count = 0;
     std::size_t ducked_count = 0;
-    // The names of the buses, one after the other, and where each one
-    // starts: `bus_count` + 1 offsets.
-    char* names = nullptr;
-    std::size_t names_size = 0;
-    std::uint32_t* name_offsets = nullptr;
+    // The snapshots and the values that they set, for the game thread, and
+    // the values of the buses that they change: `snapshot_value_count`
+    // entries, of which the first `blended_count` are in use.
+    Snapshot* snapshots = nullptr;
+    std::size_t snapshot_count = 0;
+    SnapshotValue* snapshot_values = nullptr;
+    BlendedValue* blended_values = nullptr;
+    std::size_t snapshot_value_count = 0;
+    std::size_t blended_count = 0;
+    NameList bus_names;
+    NameList snapshot_names;
 };
 
 class Mix {
@@ -115,21 +136,36 @@ class Mix {
     // also marks the buses above it.
     void step_ducking(std::span<bool> playing, double seconds) noexcept;
 
-    // Sends the ducking volumes that changed to the audio thread, after a
-    // send_commands() that gave true. Gives false when the queue is full:
-    // the rest waits for the next call.
-    bool send_ducking(CommandQueue& commands) noexcept { return ducking_.send_commands(commands); }
+    // The id of the snapshot with `name`, never 0. Gives Error::not_found for
+    // another name.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_snapshot(std::string_view name) const noexcept;
+
+    // Turns the snapshot with `snapshot_id` on or off. Its fade starts at the
+    // next step_snapshots(). Gives Error::invalid_argument for an id that
+    // find_snapshot() never gave.
+    [[nodiscard]] std::expected<void, Error> set_snapshot_active(std::uint32_t snapshot_id,
+                                                                 bool active) noexcept;
+
+    // Moves the fades of the snapshots over `seconds` of game time.
+    void step_snapshots(double seconds) noexcept { snapshots_.step(seconds); }
+
+    // Sends the values of the ducking and the snapshots that changed to the
+    // audio thread, after a send_commands() that gave true. Gives false when
+    // the queue is full: the rest waits for the next call.
+    bool send_values(CommandQueue& commands) noexcept {
+        return ducking_.send_commands(commands) && snapshots_.send_commands(commands);
+    }
 
   private:
     // Sets paused_buses_ from wanted_paused_ and the parents.
     void find_paused_buses() noexcept;
 
-    // The name of a bus, for the name index.
-    struct BusName {
-        const MixMemory* memory;
+    // The name at a position of a list, for a name index.
+    struct NameOf {
+        const NameList* names;
         std::string_view operator()(std::uint32_t position) const noexcept {
-            return {memory->names + memory->name_offsets[position],
-                    memory->name_offsets[position + 1] - memory->name_offsets[position]};
+            return (*names)[position];
         }
     };
 
@@ -138,15 +174,19 @@ class Mix {
     [[nodiscard]] std::expected<void, Error> make(const data::MixDefinition& definition,
                                                   MixMemory& memory) const noexcept;
     // The parts of make(): the sends and the reverbs of the buses, the
-    // ducking rules, and the bus names.
+    // ducking rules, the snapshots, and a list of names.
     [[nodiscard]] std::expected<void, Error> make_sends(const data::MixDefinition& definition,
                                                         MixMemory& memory) const noexcept;
     [[nodiscard]] std::expected<void, Error> make_reverbs(const data::MixDefinition& definition,
                                                           MixMemory& memory) const noexcept;
     [[nodiscard]] std::expected<void, Error> make_ducking(const data::MixDefinition& definition,
                                                           MixMemory& memory) const noexcept;
-    [[nodiscard]] std::expected<void, Error> make_names(const data::MixDefinition& definition,
-                                                        MixMemory& memory) const noexcept;
+    [[nodiscard]] std::expected<void, Error> make_snapshots(const data::MixDefinition& definition,
+                                                            MixMemory& memory) const noexcept;
+    template <class Definition>
+    [[nodiscard]] std::expected<void, Error> make_names(std::span<const Definition> definitions,
+                                                        NameList& names) const noexcept;
+    void release_names(const NameList& names) const noexcept;
     void release(MixMemory& memory) const noexcept;
 
     HostAllocator allocator_;
@@ -154,11 +194,13 @@ class Mix {
     std::uint32_t channel_count_;
     std::uint32_t ramp_frames_;
     MixMemory memory_;
-    NameIndex<BusName> names_;
+    NameIndex<NameOf> names_;
+    NameIndex<NameOf> snapshot_names_;
     // The buses of the loaded mix. The audio thread owns it after the
     // command that gives it.
     BusGraph graph_;
     Ducking ducking_;
+    Snapshots snapshots_;
     bool loaded_ = false;
     // The graph waits for the next send_commands().
     bool graph_waits_ = false;

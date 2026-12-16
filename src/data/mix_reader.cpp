@@ -1,9 +1,11 @@
 #include "data/mix_reader.hpp"
 
 #include "core/array.hpp"
+#include "core/bus_value.hpp"
 #include "core/diagnostics.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/reverb.hpp"
 #include "data/reader_support.hpp"
 #include "data/toml.hpp"
@@ -16,18 +18,21 @@
 #include <expected>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace rakit::audio::data {
 namespace {
 
 constexpr double min_volume_db = -96.0;
 constexpr double max_volume_db = 24.0;
+constexpr std::string_view cutoff_range = "10 to 0.45 times the sample rate";
 constexpr double min_ceiling_db = -60.0;
 constexpr double max_ceiling_db = 0.0;
 constexpr double min_release_ms = 1.0;
 constexpr double max_release_ms = 10000.0;
 constexpr double max_duck_db = 96.0;
 constexpr double max_duck_ms = 10000.0;
+constexpr double max_fade_ms = 60000.0;
 constexpr double min_decay_seconds = 0.1;
 constexpr double max_decay_seconds = 20.0;
 // The depth of a bus whose parents do not reach the master bus.
@@ -114,7 +119,6 @@ void read_reverb(const TomlValue& table, bool master, BusDefinition& bus,
 void read_bus(const TomlValue& table, bool master, double sample_rate, BusDefinition& bus,
               MixDefinition& out, Reporter& reporter) noexcept {
     const double max_cutoff = max_cutoff_hz(sample_rate);
-    constexpr std::string_view cutoff_range = "10 to 0.45 times the sample rate";
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "parent") {
             if (master) {
@@ -337,6 +341,243 @@ std::expected<void, Error> read_ducking(const TomlValue& list, MixDefinition& ou
     return {};
 }
 
+// A key of a bus, or of its reverb, that a snapshot can set.
+struct SnapshotKey {
+    std::string_view name;
+    BusValue kind = BusValue::volume;
+    double lowest = 0.0;
+    double highest = 0.0;
+    std::string_view range_text;
+};
+
+// A key that a bus has, but that a snapshot cannot change, and the rest of
+// its error message.
+struct FixedKey {
+    std::string_view name;
+    std::string_view hint;
+};
+
+// The bus of a snapshot that the reader is at.
+struct SnapshotBus {
+    std::uint32_t bus = 0;
+    SnapshotDefinition* snapshot = nullptr;
+};
+
+// Reads the value of `key` for a bus of a snapshot into `out`, when it is one
+// of `keys`. Gives an error for one of `fixed_keys`.
+std::expected<void, Error> read_snapshot_value(const TomlValue& key, const SnapshotBus& place,
+                                               std::span<const SnapshotKey> keys,
+                                               std::span<const FixedKey> fixed_keys,
+                                               MixDefinition& out, Reporter& reporter) noexcept {
+    for (const SnapshotKey& known : keys) {
+        if (key.key == known.name) {
+            SnapshotValueDefinition value{.bus = place.bus, .kind = known.kind, .value = 0.0};
+            read_number(key, known.lowest, known.highest, known.range_text, value.value, reporter);
+            ++place.snapshot->value_count;
+            return out.snapshot_values.push_back(value);
+        }
+    }
+    for (const FixedKey& fixed : fixed_keys) {
+        if (key.key == fixed.name) {
+            reporter.error(key.key_position, MessageBuilder()
+                                                 .append("a snapshot cannot change '")
+                                                 .append(key.key)
+                                                 .append("'")
+                                                 .append(fixed.hint));
+            return {};
+        }
+    }
+    reporter.unknown_key(key);
+    return {};
+}
+
+std::expected<void, Error> read_snapshot_reverb(const TomlValue& table, const SnapshotBus& place,
+                                                MixDefinition& out, Reporter& reporter) noexcept {
+    if (table.type != TomlType::table) {
+        reporter.error(table.position, MessageBuilder().append("'reverb' must be a table"));
+        return {};
+    }
+    if (!out.buses[place.bus].has_reverb) {
+        reporter.error(table.position, MessageBuilder()
+                                           .append("the bus '")
+                                           .append(out.buses[place.bus].name)
+                                           .append("' has no reverb for a snapshot to change"));
+        return {};
+    }
+    constexpr std::array<SnapshotKey, 2> keys = {
+        SnapshotKey{
+            .name = "decay_seconds",
+            .kind = BusValue::reverb_decay,
+            .lowest = min_decay_seconds,
+            .highest = max_decay_seconds,
+            .range_text = "0.1 to 20",
+        },
+        SnapshotKey{
+            .name = "damping",
+            .kind = BusValue::reverb_damping,
+            .lowest = 0.0,
+            .highest = 1.0,
+            .range_text = "0 to 1",
+        },
+    };
+    constexpr std::string_view hint = ": fade between two buses with a reverb";
+    constexpr std::array<FixedKey, 2> fixed_keys = {
+        FixedKey{.name = "room_size", .hint = hint},
+        FixedKey{.name = "pre_delay_ms", .hint = hint},
+    };
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (const std::expected<void, Error> read =
+                read_snapshot_value(*key, place, keys, fixed_keys, out, reporter);
+            !read) {
+            return read;
+        }
+    }
+    return {};
+}
+
+// Reads the table [snapshot.NAME.bus.BUS].
+std::expected<void, Error> read_snapshot_bus(const TomlValue& table, const SnapshotBus& place,
+                                             double sample_rate, MixDefinition& out,
+                                             Reporter& reporter) noexcept {
+    const double max_cutoff = max_cutoff_hz(sample_rate);
+    const std::array<SnapshotKey, 3> keys = {
+        SnapshotKey{
+            .name = "volume_db",
+            .kind = BusValue::volume,
+            .lowest = min_volume_db,
+            .highest = max_volume_db,
+            .range_text = "-96 to 24",
+        },
+        SnapshotKey{
+            .name = "low_pass_hz",
+            .kind = BusValue::low_pass,
+            .lowest = min_cutoff_hz,
+            .highest = max_cutoff,
+            .range_text = cutoff_range,
+        },
+        SnapshotKey{
+            .name = "high_pass_hz",
+            .kind = BusValue::high_pass,
+            .lowest = min_cutoff_hz,
+            .highest = max_cutoff,
+            .range_text = cutoff_range,
+        },
+    };
+    constexpr std::array<FixedKey, 3> fixed_keys = {
+        FixedKey{.name = "parent", .hint = ""},
+        FixedKey{.name = "sends", .hint = ""},
+        FixedKey{.name = "limiter", .hint = ""},
+    };
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        const std::expected<void, Error> read =
+            key->key == "reverb"
+                ? read_snapshot_reverb(*key, place, out, reporter)
+                : read_snapshot_value(*key, place, keys, fixed_keys, out, reporter);
+        if (!read) {
+            return read;
+        }
+    }
+    return {};
+}
+
+// Reads the table [snapshot.NAME.bus], which has a table for each bus.
+std::expected<void, Error> read_snapshot_buses(const TomlValue& table, double sample_rate,
+                                               SnapshotDefinition& snapshot, MixDefinition& out,
+                                               Reporter& reporter) noexcept {
+    if (table.type != TomlType::table) {
+        reporter.error(table.position, MessageBuilder().append("'bus' must be a table"));
+        return {};
+    }
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key->type != TomlType::table) {
+            reporter.error(
+                key->position,
+                MessageBuilder().append("the bus '").append(key->key).append("' must be a table"));
+            continue;
+        }
+        const std::uint32_t bus = find_bus(out.buses.span(), key->key);
+        if (bus == BusDefinition::no_bus) {
+            reporter.error(key->key_position, MessageBuilder()
+                                                  .append("unknown bus '")
+                                                  .append(key->key)
+                                                  .append("' in the snapshot '")
+                                                  .append(snapshot.name)
+                                                  .append("'"));
+            continue;
+        }
+        if (const std::expected<void, Error> read = read_snapshot_bus(
+                *key, SnapshotBus{.bus = bus, .snapshot = &snapshot}, sample_rate, out, reporter);
+            !read) {
+            return read;
+        }
+    }
+    return {};
+}
+
+// Adds `snapshot` after the ones with its priority or a lower one.
+std::expected<void, Error> insert_snapshot(const SnapshotDefinition& snapshot,
+                                           MixDefinition& out) noexcept {
+    if (const std::expected<void, Error> added = out.snapshots.push_back(snapshot); !added) {
+        return added;
+    }
+    const std::span<SnapshotDefinition> all = out.snapshots.span();
+    for (std::size_t place = all.size() - 1;
+         place > 0 && all[place - 1].priority > all[place].priority; --place) {
+        std::swap(all[place - 1], all[place]);
+    }
+    return {};
+}
+
+// Reads the tables [snapshot.NAME], when the buses are known.
+std::expected<void, Error> read_snapshots(const TomlValue& tables, double sample_rate,
+                                          MixDefinition& out, Reporter& reporter) noexcept {
+    if (tables.type != TomlType::table) {
+        reporter.error(tables.position, MessageBuilder().append(
+                                            "'snapshot' must be a table: write [snapshot.NAME]"));
+        return {};
+    }
+    for (const TomlValue* table = tables.first_child; table != nullptr; table = table->next) {
+        if (table->type != TomlType::table) {
+            reporter.error(table->position, MessageBuilder()
+                                                .append("the snapshot '")
+                                                .append(table->key)
+                                                .append("' must be a table"));
+            continue;
+        }
+        if (table->key.empty()) {
+            reporter.error(table->key_position,
+                           MessageBuilder().append("a snapshot name cannot be empty"));
+            continue;
+        }
+        if (out.snapshots.size() == max_snapshots) {
+            reporter.error(table->key_position,
+                           MessageBuilder().append("a mix can have at most 64 snapshots"));
+            break;
+        }
+        SnapshotDefinition snapshot{
+            .name = table->key,
+            .first_value = static_cast<std::uint32_t>(out.snapshot_values.size()),
+        };
+        for (const TomlValue* key = table->first_child; key != nullptr; key = key->next) {
+            if (key->key == "fade_ms") {
+                read_number(*key, 0.0, max_fade_ms, "0 to 60000", snapshot.fade_ms, reporter);
+            } else if (key->key == "priority") {
+                read_whole_number(*key, max_priority, "0 to 255", snapshot.priority, reporter);
+            } else if (key->key != "bus") {
+                reporter.unknown_key(*key);
+            } else if (const std::expected<void, Error> read =
+                           read_snapshot_buses(*key, sample_rate, snapshot, out, reporter);
+                       !read) {
+                return read;
+            }
+        }
+        if (const std::expected<void, Error> added = insert_snapshot(snapshot, out); !added) {
+            return added;
+        }
+    }
+    return {};
+}
+
 // The sends of `bus`.
 std::span<const SendDefinition> sends_of(const MixDefinition& mix,
                                          const BusDefinition& bus) noexcept {
@@ -464,6 +705,9 @@ std::expected<void, Error> sort_by_steps(MixDefinition& mix) noexcept {
         rule.when = new_index[rule.when];
         rule.target = new_index[rule.target];
     }
+    for (SnapshotValueDefinition& value : mix.snapshot_values.span()) {
+        value.bus = new_index[value.bus];
+    }
     return {};
 }
 
@@ -528,8 +772,8 @@ std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_ra
     // name it, and then no key reads it.
     std::array<const TomlValue*, max_buses> tables{};
     for (const TomlValue* key = root.first_child; key != nullptr; key = key->next) {
-        if (key->key == "ducking") {
-            // The rules name buses, so they wait for all of them.
+        if (key->key == "ducking" || key->key == "snapshot") {
+            // They name buses, so they wait for all of them.
             continue;
         }
         if (key->key != "bus") {
@@ -565,6 +809,13 @@ std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_ra
     check_send_loops(out, reporter);
     if (const TomlValue* ducking = root.find("ducking"); ducking != nullptr) {
         if (const std::expected<void, Error> read = read_ducking(*ducking, out, reporter); !read) {
+            return read;
+        }
+    }
+    if (const TomlValue* snapshots = root.find("snapshot"); snapshots != nullptr) {
+        if (const std::expected<void, Error> read =
+                read_snapshots(*snapshots, sample_rate, out, reporter);
+            !read) {
             return read;
         }
     }

@@ -28,26 +28,41 @@ enum class FilterKind : std::uint8_t {
     high_pass,
 };
 
-// The coefficients of a biquad, divided by its first feedback coefficient.
-struct BiquadCoefficients {
-    double b0 = 1.0;
-    double b1 = 0.0;
-    double b2 = 0.0;
+// The coefficients of the state-variable form of a 2-pole Butterworth
+// filter, the same ones for low-pass and high-pass.
+struct FilterCoefficients {
     double a1 = 0.0;
     double a2 = 0.0;
+    double a3 = 0.0;
 };
 
-// A 2-pole Butterworth filter: 12 dB per octave, -3 dB at its cutoff. It is
-// a biquad from the bilinear transform, with the cutoff prewarped, so that
-// the cutoff is exact at each sample rate. The math is in double precision,
-// so that a low cutoff at a high sample rate stays stable and exact.
+// A 2-pole Butterworth filter for the channels of a bus: 12 dB per octave,
+// -3 dB at its cutoff. It is the state-variable form of the
+// topology-preserving transform (Vadim Zavalishin, "The Art of VA Filter
+// Design", 2012) with the cutoff prewarped, so that the cutoff is exact at
+// each sample rate and can move while the filter plays. The math is in double
+// precision, so that a low cutoff at a high sample rate stays exact.
 class Filter {
   public:
-    // A filter that passes the frames with no change.
+    // A cutoff that moves gets new coefficients after this many frames.
+    static constexpr std::uint32_t step_frames = 8;
+
+    // A filter that passes the frames with no change, for all time.
     Filter() noexcept = default;
     // A filter of `kind` with its cutoff at `cutoff_hz`, from min_cutoff_hz
-    // to max_cutoff_hz(sample_rate).
-    Filter(FilterKind kind, double cutoff_hz, double sample_rate) noexcept;
+    // to max_cutoff_hz(sample_rate), or 0 for a filter that is off and
+    // passes the frames with no change. `ramp_frames`, 1 or more, is the
+    // shortest time of a move by one octave, and of the change between the
+    // frames with and without the filter.
+    Filter(FilterKind kind, double cutoff_hz, double sample_rate,
+           std::uint32_t ramp_frames) noexcept;
+
+    // Moves the cutoff to `cutoff_hz` over `frames` frames, in a straight
+    // line in octaves, but not faster than one octave for each ramp. A filter
+    // that is off starts fully open: a low-pass filter at the highest cutoff,
+    // a high-pass filter at the lowest one. The cutoff 0 moves the filter
+    // until it is fully open, and then turns it off.
+    void set_cutoff(double cutoff_hz, std::uint32_t frames) noexcept;
 
     // Filters `frame_count` interleaved frames of `channel_count` channels
     // (at most max_channels) in place. Each channel has its own state.
@@ -57,21 +72,50 @@ class Filter {
     // zero. A tail far below the smallest audible level becomes zero, so
     // that the filter does not work on subnormal numbers.
     [[nodiscard]] bool is_silent() const noexcept;
+    // True while a set_cutoff() needs more frames.
+    [[nodiscard]] bool is_moving() const noexcept;
 
   private:
-    bool active_ = false;
-    BiquadCoefficients coefficients_;
-    // The two state values of the transposed direct form II, for each
-    // channel.
+    // The cutoff at which the filter changes the sound the least.
+    [[nodiscard]] double open_cutoff() const noexcept;
+    // Moves the cutoff on by `frames` frames.
+    void glide(std::uint32_t frames) noexcept;
+    // The part of filtered frames in the output at the end of the moves, in
+    // frames of the ramp: 0 for a filter that turns off and is fully open.
+    [[nodiscard]] std::uint32_t wet_target() const noexcept;
+    // Filters frames with constant coefficients. The output is the filtered
+    // frames, or with `Mixed` a mix of them and the frames before, with
+    // `wet_step` more filtered frames of the ramp for each frame.
+    template <bool LowPass, bool Mixed>
+    void run(float* frames, std::uint32_t frame_count, std::uint32_t channel_count,
+             double wet_step) noexcept;
+    // run() for `Channels` channels next to each other, from `first_channel`
+    // on.
+    template <bool LowPass, bool Mixed, std::uint32_t Channels>
+    void run_channels(float* frames, std::uint32_t first_channel, std::uint32_t frame_count,
+                      std::uint32_t channel_count, double wet_step) noexcept;
+
+    FilterKind kind_ = FilterKind::low_pass;
+    bool on_ = false;
+    // The filter turns off when it is fully open.
+    bool closing_ = false;
+    double sample_rate_ = 0.0;
+    std::uint32_t ramp_frames_ = 1;
+    // The cutoff now and at the end of the glide, and the frames left.
+    double cutoff_ = 0.0;
+    double target_ = 0.0;
+    std::uint32_t glide_left_ = 0;
+    // The part of filtered frames in the output, in frames of the ramp:
+    // ramp_frames_ for all.
+    std::uint32_t wet_frames_ = 0;
+    FilterCoefficients coefficients_;
+    // The two integrator states, for each channel.
     std::array<std::array<double, 2>, max_channels> state_{};
 };
 
 // The filters of one voice: a low-pass and a high-pass filter, each one on
 // or off for the life of the voice, on the two channels of the voice. Each
-// one is the 2-pole Butterworth filter of Filter (the same response), in the
-// state-variable form of the topology-preserving transform (Vadim
-// Zavalishin, "The Art of VA Filter Design", 2012), which stays stable and
-// does not ring when its cutoff moves fast. A change of a cutoff moves in
+// one is the 2-pole Butterworth filter of Filter. A change of a cutoff moves in
 // octaves, at most one octave for each ramp length, with new coefficients
 // for each part of step_frames frames.
 class VoiceFilter {
@@ -101,16 +145,10 @@ class VoiceFilter {
         // The cutoff now and at the end of the ramp.
         double cutoff = 0.0;
         double target = 0.0;
-        // The coefficients of the state-variable form for `cutoff`.
-        double a1 = 0.0;
-        double a2 = 0.0;
-        double a3 = 0.0;
+        FilterCoefficients coefficients;
         // The two integrator states, for each channel.
         std::array<std::array<double, 2>, 2> state{};
     };
-
-    // Sets the coefficients of `stage` for its cutoff.
-    void set_coefficients(Stage& stage) const noexcept;
 
     // Starts `stage` at `cutoff_hz`, or off for 0.
     void start_stage(Stage& stage, double cutoff_hz) const noexcept;

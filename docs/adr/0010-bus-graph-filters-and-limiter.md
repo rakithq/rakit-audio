@@ -46,7 +46,9 @@ the same position.
    Audio EQ Cookbook of Robert Bristow-Johnson, in transposed direct form II
    with double precision. A cutoff is from 10 Hz to 0.45 times the sample
    rate. A filter state below 1e-20 becomes 0, so that a tail does not go
-   on in subnormal numbers.
+   on in subnormal numbers. (Amended 2026-12-16: the form is now the
+   state-variable filter of ADR 0012, point 7, with the same response, so
+   that snapshots can move a cutoff, ADR 0015.)
 4. The limiter looks ahead L = round(1.5 ms × sample rate) frames, at
    least 1, and delays the output by L frames. For each frame:
    - the needed gain is ceiling / peak when the peak of the frame (the
@@ -106,4 +108,5 @@ the same position.
   bus other than master: 2 MiB at most, with 256 buses and 7.1 output.
 - Hot reload of the mix needs a second graph and a way back for the old
   one; snapshots change bus volumes through the ramps of point 6 (amended
-  2026-12-16: ducking has a volume and a ramp of its own, ADR 0014).
+  2026-12-16: ducking has a volume and a ramp of its own, ADR 0014, and the
+  time of a ramp is the one of the change, ADR 0015).
