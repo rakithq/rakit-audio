@@ -180,6 +180,23 @@ TEST_CASE("reverb damping makes 5 kHz fall faster and keeps the low frequencies"
     }
 }
 
+TEST_CASE("reverb with the most damping keeps the low frequencies of a short tail in a hall") {
+    TestReverb reverb({.decay_seconds = 1.0, .room_size = 1.0, .damping = 1.0});
+    const std::vector<double> response = channel_of(reverb.impulse(96000, {0, 1}), 0);
+    CHECK(decay_time(band_of(response, 100.0, 10.0)) > 0.75);
+}
+
+TEST_CASE("reverb damping works at a sample rate with no 5 kHz") {
+    constexpr double rate = 8000.0;
+    TestReverb reverb({.decay_seconds = 2.0, .room_size = 0.3, .damping = 0.5}, 2, rate);
+    const std::vector<double> response = channel_of(reverb.impulse(24000, {0, 1}), 0);
+    // band_of() counts in frames at 48 kHz: this is 3600 Hz at 8 kHz, the
+    // highest frequency of the damping there.
+    constexpr double scale = sample_rate / rate;
+    const std::vector<double> band = band_of(response, 3600.0 * scale, 60.0 * scale);
+    CHECK(std::abs((decay_time(band, rate) / 1.1) - 1.0) < 0.1);
+}
+
 TEST_CASE("reverb room size and pre-delay move the first echo, and no dry sound comes out") {
     const auto first_echo = [](double size, double pre_delay) {
         TestReverb reverb({.room_size = size, .pre_delay_ms = pre_delay});
@@ -278,6 +295,9 @@ TEST_CASE("reverb hears each surround channel on its side, the center on both, a
     }
     CHECK(sides(2) == std::pair(left_echo, right_echo));
     CHECK(sides(3) == std::pair(std::size_t{4800}, std::size_t{4800}));
+    // The sound of the low frequency channel itself does not come out.
+    TestReverb low(ReverbSettings(), 6);
+    CHECK(energy_of(channel_of(low.impulse(4800, {3}), 3, 6)) == 0.0);
     // The center has the same energy as a sound on the front left alone.
     TestReverb center({.damping = 0.0}, 6);
     TestReverb front({.damping = 0.0}, 6);

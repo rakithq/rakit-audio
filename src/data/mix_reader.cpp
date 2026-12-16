@@ -372,7 +372,7 @@ void check_send_loops(const MixDefinition& mix, Reporter& reporter) noexcept {
     }
     for (std::uint32_t index = 0; index < buses.size(); ++index) {
         for (const SendDefinition& send : sends_of(mix, buses[index])) {
-            if (send.target == index || contains(reached[send.target], index)) {
+            if (contains(reached[send.target], index)) {
                 reporter.error(send.position, MessageBuilder()
                                                   .append("the send from '")
                                                   .append(buses[index].name)

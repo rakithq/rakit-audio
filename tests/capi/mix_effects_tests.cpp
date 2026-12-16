@@ -315,6 +315,28 @@ TEST_CASE("mix reverb tail ends in exact silence, and a later sound plays again"
     CHECK(count_differences(context.render_left(48000), first, 1e-6F) == 0);
 }
 
+TEST_CASE("mix reverbs of two buses do not change each other") {
+    const auto render = [](std::string_view mix) {
+        MixContext context;
+        start(context, mix, "click");
+        // Without the click itself.
+        context.skip(1);
+        return context.render_left(24000);
+    };
+    const std::vector<float> both =
+        render("[bus.sfx.sends]\nhall = 0\ncave = 0\n"
+               "[bus.hall.reverb]\nroom_size = 1\n[bus.cave.reverb]\nroom_size = 0\n");
+    const std::vector<float> hall =
+        render("[bus.sfx.sends]\nhall = 0\n[bus.hall.reverb]\nroom_size = 1\n");
+    std::vector<float> sum =
+        render("[bus.sfx.sends]\ncave = 0\n[bus.cave.reverb]\nroom_size = 0\n");
+    for (std::size_t frame = 0; frame < sum.size(); ++frame) {
+        sum[frame] += hall[frame];
+    }
+    CHECK(peak_of(hall, 0, 1) > 0.01F);
+    CHECK(count_differences(both, sum, 1e-5F) == 0);
+}
+
 TEST_CASE("mix reverb memory has the mix tag and goes back to the host at destroy") {
     rakit::test::TestHost host;
     host.files.add("mix.toml", "[bus.sfx.sends]\nhall = -6\ncave = -9\n"
@@ -600,6 +622,27 @@ TEST_CASE("mix ducking does not count an event with no sound") {
     REQUIRE(context.play("mute") != 0);
     context.update(0.1F);
     CHECK(context.render_left(960) == std::vector<float>(960, 1.0F));
+}
+
+TEST_CASE("mix ducking starts when a stream starts to play, not while it waits for its blocks") {
+    MixContext context;
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 0\n");
+    context.host.streams.add("speech.wav", make_wav(WavSpec{.encoding = WavEncoding::float32},
+                                                    std::vector<double>(240000, 0.0)));
+    context.host.streams.set_mode(rakit::test::MemoryStreams::Mode::deferred);
+    REQUIRE(context.load_events("[events.speech]\nsounds = ['speech.wav']\nload = 'stream'\n"
+                                "bus = 'dialog'\n",
+                                "speech.toml") == RKAU_OK);
+    REQUIRE(context.play("music") != 0);
+    REQUIRE(context.play("speech") != 0);
+    CHECK(count_wrong(levels_after(context, 10), [](double) { return 0.0; }) == 0);
+    for (int round = 0; round < 20; ++round) {
+        static_cast<void>(context.host.streams.complete_reads());
+        static_cast<void>(levels_after(context, 1));
+    }
+    CHECK(std::abs(levels_after(context, 1).back() + 20.0) < 0.001);
 }
 
 TEST_CASE("mix ducking waits for a place in a full command queue") {

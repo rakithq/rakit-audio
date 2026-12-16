@@ -200,6 +200,14 @@ TEST_CASE("mix reader gives an error for a loop of parents") {
           "invalid\nerror 2:10 the parents of the bus 'a' make a loop\n");
 }
 
+TEST_CASE("mix reader reads a ducking rule of buses in a loop of parents") {
+    CHECK(problems_of("[bus.a]\nparent = 'b'\n[bus.b]\nparent = 'a'\n[bus.music]\n"
+                      "[[ducking]]\nwhen = 'a'\ntarget = 'music'\namount_db = 6\n") ==
+          "invalid\n"
+          "error 2:10 the parents of the bus 'a' make a loop\n"
+          "error 4:10 the parents of the bus 'b' make a loop\n");
+}
+
 TEST_CASE("mix reader accepts 16 levels and gives an error for 17") {
     CHECK(read(chain(15)).status == "ok");
     CHECK(problems_of(chain(17)) ==
@@ -338,6 +346,14 @@ TEST_CASE("mix reader gives an error for each send in a loop, also through a par
     // The output of "steps" goes to "sfx".
     CHECK(problems_of("[bus.sfx]\nsends = { steps = 0 }\n[bus.steps]\nparent = 'sfx'\n") ==
           "invalid\nerror 2:11 the send from 'sfx' to 'steps' makes a loop\n");
+    // A loop of three sends, and one through two parents.
+    CHECK(problems_of("[bus.a]\nsends.b = 0\n[bus.b]\nsends.c = 0\n[bus.c]\nsends.a = 0\n") ==
+          "invalid\n"
+          "error 2:7 the send from 'a' to 'b' makes a loop\n"
+          "error 4:7 the send from 'b' to 'c' makes a loop\n"
+          "error 6:7 the send from 'c' to 'a' makes a loop\n");
+    CHECK(problems_of("[bus.a]\nsends.c = 0\n[bus.b]\nparent = 'a'\n[bus.c]\nparent = 'b'\n") ==
+          "invalid\nerror 2:7 the send from 'a' to 'c' makes a loop\n");
 }
 
 TEST_CASE("mix reader reads the reverb of a bus with its defaults") {
