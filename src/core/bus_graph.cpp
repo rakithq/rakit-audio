@@ -1,6 +1,7 @@
 #include "core/bus_graph.hpp"
 
 #include "core/effects.hpp"
+#include "core/reverb.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -118,6 +119,9 @@ VoiceTarget BusGraph::target(std::uint32_t bus) noexcept {
 void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept {
     bus.high_pass.process(buffer, frame_count, channel_count_);
     bus.low_pass.process(buffer, frame_count, channel_count_);
+    if (bus.reverb != nullptr) {
+        bus.reverb->process(buffer, frame_count);
+    }
     std::uint32_t frame = 0;
     for (; frame < frame_count && bus.gain_ramp_left > 0; ++frame) {
         --bus.gain_ramp_left;
@@ -136,27 +140,37 @@ void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) 
     }
 }
 
+bool BusGraph::is_idle(const BusState& bus) noexcept {
+    // A bus in a volume ramp works on, so that the ramp moves on.
+    return bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
+           (bus.reverb == nullptr || bus.reverb->is_silent()) && bus.gain_ramp_left == 0;
+}
+
+void BusGraph::add(const float* buffer, float gain, std::uint32_t target) noexcept {
+    prepare(target);
+    float* sum = buffer_of(target);
+    const std::size_t samples = std::size_t{frame_count_} * channel_count_;
+    for (std::size_t sample = 0; sample < samples; ++sample) {
+        sum[sample] += buffer[sample] * gain;
+    }
+}
+
 void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
     out_ = out;
-    // The children have higher indexes than their parents, so each bus has
-    // the sum of all its children when its turn comes.
+    // The children and the buses that send have higher indexes than the bus
+    // that they go to, so each bus has its whole sum when its turn comes.
     for (std::size_t index = buses_.size(); index-- > 1;) {
         BusState& bus = buses_[index];
-        // Silence in, silence out. A bus in a volume ramp works on, so that
-        // the ramp moves on.
-        if (!bus.has_input && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
-            bus.gain_ramp_left == 0) {
+        if (!bus.has_input && is_idle(bus)) {
             continue;
         }
         const auto bus_index = static_cast<std::uint32_t>(index);
         prepare(bus_index);
         float* buffer = buffer_of(bus_index);
         process(bus, buffer, frame_count);
-        prepare(bus.parent);
-        float* parent = buffer_of(bus.parent);
-        const std::size_t samples = std::size_t{frame_count} * channel_count_;
-        for (std::size_t sample = 0; sample < samples; ++sample) {
-            parent[sample] += buffer[sample];
+        add(buffer, 1.0F, bus.parent);
+        for (const BusSend& send : bus.sends) {
+            add(buffer, send.gain, send.target);
         }
     }
     process(buses_[0], out, frame_count);

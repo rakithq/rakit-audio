@@ -7,6 +7,7 @@
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/reverb.hpp"
 #include "data/mix_reader.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
@@ -106,6 +107,85 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
         }
         memory.limiter = *limiter;
     }
+    for (std::size_t index = 0; index < buses.size(); ++index) {
+        const data::BusDefinition& bus = buses[index];
+        BusState& state = memory.buses[index];
+        state.parent =
+            bus.parent == data::BusDefinition::no_parent ? BusState::no_parent : bus.parent;
+        if (bus.high_pass_hz > 0.0) {
+            state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
+        }
+        if (bus.low_pass_hz > 0.0) {
+            state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_);
+        }
+        state.gain = gain_of_db(bus.volume_db);
+        state.target_gain = state.gain;
+    }
+    return make_sends(definition, memory)
+        .and_then([&] { return make_reverbs(definition, memory); })
+        .and_then([&] { return make_names(definition, memory); });
+}
+
+std::expected<void, Error> Mix::make_sends(const data::MixDefinition& definition,
+                                           MixMemory& memory) const noexcept {
+    const std::span<const data::SendDefinition> sends = definition.sends.span();
+    if (sends.empty()) {
+        return {};
+    }
+    const std::expected<BusSend*, Error> made =
+        allocator_.create_array<BusSend>(sends.size(), RKAU_MEMORY_TAG_MIX);
+    if (!made) {
+        return std::unexpected(made.error());
+    }
+    memory.sends = *made;
+    memory.send_count = sends.size();
+    for (std::size_t index = 0; index < sends.size(); ++index) {
+        memory.sends[index] =
+            BusSend{.target = sends[index].target, .gain = gain_of_db(sends[index].level_db)};
+    }
+    for (std::size_t index = 0; index < memory.bus_count; ++index) {
+        const data::BusDefinition& bus = definition.buses[index];
+        memory.buses[index].sends = std::span(memory.sends + bus.first_send, bus.send_count);
+    }
+    return {};
+}
+
+std::expected<void, Error> Mix::make_reverbs(const data::MixDefinition& definition,
+                                             MixMemory& memory) const noexcept {
+    const std::span<const data::BusDefinition> buses = definition.buses.span();
+    const auto count = static_cast<std::size_t>(
+        std::ranges::count_if(buses, [](const auto& bus) { return bus.has_reverb; }));
+    if (count == 0) {
+        return {};
+    }
+    const std::size_t size = Reverb::memory_size(sample_rate_);
+    const std::expected<float*, Error> samples =
+        allocator_.allocate_array<float>(count * size, RKAU_MEMORY_TAG_MIX);
+    if (!samples) {
+        return std::unexpected(samples.error());
+    }
+    memory.reverb_samples = *samples;
+    memory.reverb_size = count * size;
+    float* next = memory.reverb_samples;
+    for (std::size_t index = 0; index < buses.size(); ++index) {
+        if (!buses[index].has_reverb) {
+            continue;
+        }
+        const std::expected<Reverb*, Error> reverb =
+            allocator_.create<Reverb>(RKAU_MEMORY_TAG_MIX, buses[index].reverb, sample_rate_,
+                                      channel_count_, std::span(next, size));
+        if (!reverb) {
+            return std::unexpected(reverb.error());
+        }
+        memory.buses[index].reverb = *reverb;
+        next += size;
+    }
+    return {};
+}
+
+std::expected<void, Error> Mix::make_names(const data::MixDefinition& definition,
+                                           MixMemory& memory) const noexcept {
+    const std::span<const data::BusDefinition> buses = definition.buses.span();
     std::size_t names_size = 0;
     for (const data::BusDefinition& bus : buses) {
         names_size += bus.name.size();
@@ -126,21 +206,10 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
     memory.names_size = names_size;
     std::uint32_t offset = 0;
     for (std::size_t index = 0; index < buses.size(); ++index) {
-        const data::BusDefinition& bus = buses[index];
+        const std::string_view name = buses[index].name;
         memory.name_offsets[index] = offset;
-        std::memcpy(memory.names + offset, bus.name.data(), bus.name.size());
-        offset += static_cast<std::uint32_t>(bus.name.size());
-        BusState& state = memory.buses[index];
-        state.parent =
-            bus.parent == data::BusDefinition::no_parent ? BusState::no_parent : bus.parent;
-        if (bus.high_pass_hz > 0.0) {
-            state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
-        }
-        if (bus.low_pass_hz > 0.0) {
-            state.low_pass = Filter(FilterKind::low_pass, bus.low_pass_hz, sample_rate_);
-        }
-        state.gain = gain_of_db(bus.volume_db);
-        state.target_gain = state.gain;
+        std::memcpy(memory.names + offset, name.data(), name.size());
+        offset += static_cast<std::uint32_t>(name.size());
     }
     memory.name_offsets[buses.size()] = offset;
     return {};
@@ -148,6 +217,11 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
 
 void Mix::release(MixMemory& memory) const noexcept {
     if (memory.buses != nullptr) {
+        for (const BusState& bus : std::span(memory.buses, memory.bus_count)) {
+            if (bus.reverb != nullptr) {
+                allocator_.destroy(bus.reverb, RKAU_MEMORY_TAG_MIX);
+            }
+        }
         allocator_.deallocate_array(memory.buses, memory.bus_count, RKAU_MEMORY_TAG_MIX);
     }
     if (memory.buffers != nullptr) {
@@ -155,6 +229,12 @@ void Mix::release(MixMemory& memory) const noexcept {
     }
     if (memory.limiter != nullptr) {
         allocator_.destroy(memory.limiter, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.sends != nullptr) {
+        allocator_.deallocate_array(memory.sends, memory.send_count, RKAU_MEMORY_TAG_MIX);
+    }
+    if (memory.reverb_samples != nullptr) {
+        allocator_.deallocate_array(memory.reverb_samples, memory.reverb_size, RKAU_MEMORY_TAG_MIX);
     }
     if (memory.name_offsets != nullptr) {
         allocator_.deallocate_array(memory.name_offsets, memory.bus_count + 1, RKAU_MEMORY_TAG_MIX);

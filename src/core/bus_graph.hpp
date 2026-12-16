@@ -1,11 +1,14 @@
 // The bus graph: the buses of the mix on the audio thread
-// (docs/adr/0010-bus-graph-filters-and-limiter.md). The mixer adds each
-// voice to the buffer of its bus; at the end of a block, each bus filters
-// its sum, applies its volume, and adds it to its parent. The master bus
-// writes to the output, and its limiter is the last step.
+// (docs/adr/0010-bus-graph-filters-and-limiter.md and
+// docs/adr/0014-reverb-sends-and-ducking.md). The mixer adds each voice to
+// the buffer of its bus; at the end of a block, each bus filters its sum,
+// plays it through its reverb, applies its volume, and adds it to its parent
+// and to the targets of its sends. The master bus writes to the output, and
+// its limiter is the last step.
 #pragma once
 
 #include "core/effects.hpp"
+#include "core/reverb.hpp"
 
 #include <cstdint>
 #include <span>
@@ -32,6 +35,13 @@ struct VoiceTarget {
     float pause_step = 0.0F;
 };
 
+// A send of a bus: the sound of the bus also goes to the bus `target`, with
+// `gain`.
+struct BusSend {
+    std::uint32_t target = 0;
+    float gain = 1.0F;
+};
+
 // The settings and the state of one bus. Only the audio thread uses it,
 // after the game thread made it.
 struct BusState {
@@ -42,6 +52,11 @@ struct BusState {
     std::uint32_t parent = no_parent;
     Filter high_pass;
     Filter low_pass;
+    // The reverb of the bus, or null. The bus then plays only its echoes.
+    Reverb* reverb = nullptr;
+    // The sends of the bus. Like the parent, each target has a lower index
+    // than this bus.
+    std::span<const BusSend> sends;
     // The volume as a gain, and the ramp to a new volume: the change for
     // each frame and the frames left.
     float gain = 1.0F;
@@ -54,8 +69,8 @@ struct BusState {
     // pause ramp: the ramp length when the voices play, 0 when they stop.
     std::uint32_t pause_level = 0;
     // The state of the current block: the pause of the bus or a parent,
-    // where the voices go, and whether a voice or a child bus added to the
-    // buffer.
+    // where the voices go, and whether a voice, a child bus or a send added
+    // to the buffer.
     bool block_paused = false;
     VoiceTarget block_target;
     bool has_input = false;
@@ -67,7 +82,8 @@ struct BusState {
 class BusGraph {
   public:
     BusGraph() noexcept = default;
-    // `buses` has the master bus first and each bus after its parent.
+    // `buses` has the master bus first and each bus after its parent and
+    // after the targets of its sends.
     // `buffers` has block_frames frames of `channel_count` channels for each
     // bus other than the master bus. `limiter` is the limiter of the master
     // bus, or null. `ramp_frames` is the length of the ramps, 1 or more.
@@ -102,8 +118,9 @@ class BusGraph {
     // does not have gives the master bus.
     [[nodiscard]] VoiceTarget target(std::uint32_t bus) noexcept;
 
-    // Ends the block: filters each bus, applies its volume and adds it to its
-    // parent, then filters the master bus in `out` and limits it.
+    // Ends the block: filters each bus, plays it through its reverb, applies
+    // its volume and adds it to its parent and to the targets of its sends,
+    // then filters the master bus in `out` and limits it.
     void end_block(float* out, std::uint32_t frame_count) noexcept;
 
   private:
@@ -111,7 +128,13 @@ class BusGraph {
     // Fills the first frames of the buffer of a bus with silence, the first
     // time that something adds to it in this block.
     void prepare(std::uint32_t bus) noexcept;
-    // Filters the buffer of a bus and applies its volume.
+    // True when the bus gives silence for silence, and nothing in it moves.
+    [[nodiscard]] static bool is_idle(const BusState& bus) noexcept;
+    // Adds the buffer of a bus, with `gain`, to the buffer of the bus
+    // `target`.
+    void add(const float* buffer, float gain, std::uint32_t target) noexcept;
+    // Filters the buffer of a bus, plays it through its reverb and applies
+    // its volume.
     void process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept;
 
     std::span<BusState> buses_;

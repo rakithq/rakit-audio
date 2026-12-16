@@ -33,6 +33,13 @@ struct MixMemory {
     float* buffers = nullptr;
     std::size_t buffer_size = 0;
     Limiter* limiter = nullptr;
+    // The sends of all buses.
+    BusSend* sends = nullptr;
+    std::size_t send_count = 0;
+    // The work memory of the reverbs, which the buses own, for the audio
+    // thread.
+    float* reverb_samples = nullptr;
+    std::size_t reverb_size = 0;
     // The names of the buses, one after the other, and where each one
     // starts: `bus_count` + 1 offsets.
     char* names = nullptr;
@@ -108,6 +115,14 @@ class Mix {
     // it.
     [[nodiscard]] std::expected<void, Error> make(const data::MixDefinition& definition,
                                                   MixMemory& memory) const noexcept;
+    // The parts of make(): the sends and the reverbs of the buses, and the
+    // bus names.
+    [[nodiscard]] std::expected<void, Error> make_sends(const data::MixDefinition& definition,
+                                                        MixMemory& memory) const noexcept;
+    [[nodiscard]] std::expected<void, Error> make_reverbs(const data::MixDefinition& definition,
+                                                          MixMemory& memory) const noexcept;
+    [[nodiscard]] std::expected<void, Error> make_names(const data::MixDefinition& definition,
+                                                        MixMemory& memory) const noexcept;
     void release(MixMemory& memory) const noexcept;
 
     HostAllocator allocator_;
