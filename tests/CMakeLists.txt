@@ -107,7 +107,8 @@ rakit_add_test(rakit_audio_capi_tests
         capi/stream_tests.cpp
         capi/variant_tests.cpp
         capi/version_tests.cpp
-    LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter)
+    LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter
+    SHARDS 8)
 target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 # There is no debug interface yet: the stream tests read the underrun count
@@ -119,6 +120,9 @@ target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/
 rakit_add_test(rakit_audio_thread_tests
     SOURCES capi/thread_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav Threads::Threads)
+# The stress test needs the processor for its threads, so no other test runs
+# with it.
+set_tests_properties(rakit_audio_thread_tests PROPERTIES RUN_SERIAL ON)
 target_compile_definitions(rakit_audio_thread_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_include_directories(rakit_audio_thread_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -169,7 +173,8 @@ rakit_add_test(rakit_audio_module_tests
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp
         data/toml_tests.cpp
-    LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav)
+    LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav
+    SHARDS 8)
 # Sanitizers and debug builds make stack frames much larger, so a test of
 # stack use needs to know.
 target_compile_definitions(rakit_audio_module_tests PRIVATE
