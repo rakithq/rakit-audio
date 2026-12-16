@@ -527,6 +527,22 @@ TEST_CASE("mix ducking with an attack and a release of 0 jumps over 5 ms, also w
     CHECK(rise[240] == 1.0F);
 }
 
+TEST_CASE("mix ducking moves on while its target is silent") {
+    MixContext context;
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 100\n");
+    REQUIRE(context.play("long_line") != 0);
+    for (int frame = 0; frame < 20; ++frame) {
+        context.update(0.01F);
+        context.skip(480);
+    }
+    // The music starts at the level of the ducking, with no ramp from 1.
+    REQUIRE(context.play("music") != 0);
+    context.update(0.01F);
+    CHECK(std::abs(context.render_left(480).front() - 0.1F) < 1e-6F);
+}
+
 TEST_CASE("mix ducking waits while no game time passes, and a long update ends the attack") {
     MixContext context;
     load_ducking(context, std::string(ducking_buses) +
