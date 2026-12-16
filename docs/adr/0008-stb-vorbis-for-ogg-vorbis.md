@@ -64,7 +64,8 @@ The options:
 6. A fuzz test feeds broken Vorbis and WAV files to the decoders. It runs as
    a normal test with a fixed seed in each CI job (with the sanitizers in
    the sanitizer jobs), and as a libFuzzer job with the address and
-   undefined behavior sanitizers for a short time in CI.
+   undefined behavior sanitizers: for a short time on each pull request, and
+   for 10 minutes each week.
 
 ## Known problems of stb_vorbis
 
