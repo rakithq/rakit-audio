@@ -1,7 +1,6 @@
 // The values of a bus that can change while the mix plays.
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 
 namespace rakit::audio {
@@ -16,7 +15,5 @@ enum class BusValue : std::uint8_t {
     reverb_decay,
     reverb_damping,
 };
-
-constexpr std::size_t bus_value_count = 5;
 
 } // namespace rakit::audio

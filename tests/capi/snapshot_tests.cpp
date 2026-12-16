@@ -469,7 +469,6 @@ TEST_CASE("snapshot volume and ducking work on top of each other") {
 
 TEST_CASE("snapshot turned on before the first update after the load fades from there") {
     MixContext context;
-    context.host.files.add("one.wav", "");
     load(context, std::string(buses) + "[snapshot.pause]\nfade_ms = 100\n"
                                        "[snapshot.pause.bus.sfx]\nvolume_db = -20\n");
     set_active(context, "pause", 1);

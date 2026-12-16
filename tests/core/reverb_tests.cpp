@@ -409,28 +409,61 @@ TEST_CASE("reverb keeps its loudness when the decay time changes") {
         double from;
         double to;
         double room_size;
+        double damping;
         bool plays;
-        double damping = 0.0;
         // The largest rise in dB for 20 ms of noise, which is not even.
-        double limit = 2.0;
+        double limit;
     };
-    for (const Case& test : {
-             Case{.from = 20.0, .to = 0.1, .room_size = 0.0, .plays = true},
-             Case{.from = 20.0, .to = 0.1, .room_size = 0.0, .plays = false},
-             Case{.from = 5.0, .to = 0.5, .room_size = 0.5, .plays = true},
-             Case{.from = 0.5, .to = 5.0, .room_size = 0.5, .plays = true},
-             // A longer decay damps less, so the high part of the noise rises.
-             Case{.from = 0.5,
-                  .to = 5.0,
-                  .room_size = 0.5,
-                  .plays = true,
-                  .damping = 0.5,
-                  .limit = 3.5},
-         }) {
-        TestReverb reverb({.decay_seconds = test.from,
-                           .room_size = test.room_size,
-                           .damping = test.damping,
-                           .pre_delay_ms = 0.0});
+    const std::vector<Case> cases = {
+        {
+            .from = 20.0,
+            .to = 0.1,
+            .room_size = 0.0,
+            .damping = 0.0,
+            .plays = true,
+            .limit = 2.0,
+        },
+        {
+            .from = 20.0,
+            .to = 0.1,
+            .room_size = 0.0,
+            .damping = 0.0,
+            .plays = false,
+            .limit = 2.0,
+        },
+        {
+            .from = 5.0,
+            .to = 0.5,
+            .room_size = 0.5,
+            .damping = 0.0,
+            .plays = true,
+            .limit = 2.0,
+        },
+        {
+            .from = 0.5,
+            .to = 5.0,
+            .room_size = 0.5,
+            .damping = 0.0,
+            .plays = true,
+            .limit = 2.0,
+        },
+        // A longer decay damps less, so the high part of the noise rises.
+        {
+            .from = 0.5,
+            .to = 5.0,
+            .room_size = 0.5,
+            .damping = 0.5,
+            .plays = true,
+            .limit = 3.5,
+        },
+    };
+    for (const Case& test : cases) {
+        TestReverb reverb({
+            .decay_seconds = test.from,
+            .room_size = test.room_size,
+            .damping = test.damping,
+            .pre_delay_ms = 0.0,
+        });
         constexpr std::size_t part = 960;
         // Four seconds, half a second that gives the level, then the parts.
         const std::vector<float> sound = noise(std::size_t{48000} * 2 * 5);

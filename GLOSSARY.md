@@ -73,7 +73,7 @@ A mix channel that adds voices or other buses together and can have effects.
 _Avoid_: Group, channel, mixer track
 
 **Mix file**:
-A TOML file with the bus tree of a game: one table `[bus.NAME]` for each bus, with its parent, volume, filters, reverb and sends, the limiter of the master bus, and the ducking rules.
+A TOML file with the bus tree of a game: one table `[bus.NAME]` for each bus, with its parent, volume, filters, reverb and sends, the limiter of the master bus, the ducking rules, and the snapshots.
 _Avoid_: Mixer file, bus file
 
 **Master bus**:
