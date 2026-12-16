@@ -22,8 +22,10 @@ using rakit::audio::Error;
 using rakit::audio::HostAllocator;
 using rakit::audio::Severity;
 using rakit::audio::data::BusDefinition;
+using rakit::audio::data::DuckingDefinition;
 using rakit::audio::data::MixDefinition;
 using rakit::audio::data::read_mix_file;
+using rakit::audio::data::SendDefinition;
 using rakit::audio::data::TomlDocument;
 using rakit::test::CountingAllocator;
 
@@ -32,11 +34,17 @@ namespace {
 constexpr rkau_memory_tag test_tag = 4;
 
 // The result of a read: one line for each bus, "NAME@LINE:COLUMN
-// parent=NAME volume=DB low=HZ high=HZ"; one line for the limiter,
+// parent=NAME volume=DB low=HZ high=HZ"; one line for each send, "BUS ->
+// TARGET DB"; one line for each reverb, "BUS DECAY/SIZE/DAMPING/PRE-DELAY";
+// one line for each ducking rule, "WHEN > TARGET AMOUNT/ATTACK/RELEASE"; one
+// line for the limiter,
 // "limiter=CEILING/RELEASE" or "limiter=none"; the diagnostics as
 // "warning|error LINE:COLUMN MESSAGE" lines; and "ok" or "invalid".
 struct ReadResult {
     std::string buses;
+    std::string sends;
+    std::string reverbs;
+    std::string ducking;
     std::string limiter;
     std::string diagnostics;
     std::string status;
@@ -65,7 +73,9 @@ ReadResult read(std::string_view text, double sample_rate = 48000.0,
     const HostAllocator host(callbacks);
     const auto document = TomlDocument::parse(text, host, test_tag);
     if (!document) {
-        return {.buses = {}, .limiter = {}, .diagnostics = {}, .status = "toml error"};
+        ReadResult failed;
+        failed.status = "toml error";
+        return failed;
     }
     ReadResult result;
     const DiagnosticSink sink(&record, &result.diagnostics);
@@ -81,6 +91,24 @@ ReadResult read(std::string_view text, double sample_rate = 48000.0,
                                                         : std::string(mix.buses[bus.parent].name)) +
                 " volume=" + number_text(bus.volume_db) + " low=" + number_text(bus.low_pass_hz) +
                 " high=" + number_text(bus.high_pass_hz) + "\n";
+            for (const SendDefinition& send :
+                 mix.sends.span().subspan(bus.first_send, bus.send_count)) {
+                result.sends += std::string(bus.name) + " -> " +
+                                std::string(mix.buses[send.target].name) + " " +
+                                number_text(send.level_db) + "\n";
+            }
+            if (bus.has_reverb) {
+                result.reverbs +=
+                    std::string(bus.name) + " " + number_text(bus.reverb.decay_seconds) + "/" +
+                    number_text(bus.reverb.room_size) + "/" + number_text(bus.reverb.damping) +
+                    "/" + number_text(bus.reverb.pre_delay_ms) + "\n";
+            }
+        }
+        for (const DuckingDefinition& rule : mix.ducking.span()) {
+            result.ducking += std::string(mix.buses[rule.when].name) + " > " +
+                              std::string(mix.buses[rule.target].name) + " " +
+                              number_text(rule.amount_db) + "/" + number_text(rule.attack_ms) +
+                              "/" + number_text(rule.release_ms) + "\n";
         }
         result.limiter = mix.has_limiter ? "limiter=" + number_text(mix.limiter.ceiling_db) + "/" +
                                                number_text(mix.limiter.release_ms)
@@ -237,6 +265,183 @@ TEST_CASE("mix reader limits the filter cutoffs from 10 Hz to 0.45 times the sam
     // At 22,050 frames per second, the highest cutoff is 9922.5 Hz.
     CHECK(read("[bus.a]\nlow_pass_hz = 9922.5\n", 22050.0).status == "ok");
     CHECK(read("[bus.a]\nlow_pass_hz = 9923\n", 22050.0).status == "invalid");
+}
+
+TEST_CASE("mix reader gives the sends of each bus with their level") {
+    const ReadResult result = read("[bus.sfx.sends]\n"
+                                   "hall = -12\n"
+                                   "cave = 24\n"
+                                   "[bus.hall]\n"
+                                   "[bus.dialog]\n"
+                                   "sends = { hall = -96.0 }\n"
+                                   "[bus.cave]\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.sends == "sfx -> hall -12\nsfx -> cave 24\ndialog -> hall -96\n");
+}
+
+TEST_CASE("mix reader puts each bus after the targets of its sends") {
+    // "hall" has the same parent as "sfx", "steps" is below "sfx", and
+    // "hall" sends to "echo", which is below "late".
+    const ReadResult result = read("[bus.sfx]\nsends = { hall = -6 }\n"
+                                   "[bus.steps]\nparent = 'sfx'\n"
+                                   "[bus.music]\n"
+                                   "[bus.hall]\nsends = { echo = -3 }\n"
+                                   "[bus.echo]\nparent = 'late'\n"
+                                   "[bus.late]\n");
+    CHECK(result.status == "ok");
+    CHECK(result.buses == "master@0:0 parent=none volume=0 low=0 high=0\n"
+                          "music@5:6 parent=master volume=0 low=0 high=0\n"
+                          "late@10:6 parent=master volume=0 low=0 high=0\n"
+                          "echo@8:6 parent=late volume=0 low=0 high=0\n"
+                          "hall@6:6 parent=master volume=0 low=0 high=0\n"
+                          "sfx@1:6 parent=master volume=0 low=0 high=0\n"
+                          "steps@3:6 parent=sfx volume=0 low=0 high=0\n");
+    CHECK(result.sends == "hall -> echo -3\nsfx -> hall -6\n");
+}
+
+TEST_CASE("mix reader allows a send to a bus above the bus, and a chain through all buses") {
+    CHECK(read("[bus.sfx]\nsends = { master = -6 }\n").status == "ok");
+    std::string text;
+    for (int index = 1; index <= 254; ++index) {
+        text += "bus.b" + std::to_string(index) + ".sends.b" + std::to_string(index + 1) + " = 0\n";
+    }
+    const ReadResult result = read(text + "[bus.b255]\n");
+    CHECK(result.status == "ok");
+    CHECK(result.buses.contains("low=0 high=0\nb255@255:6 "));
+    CHECK(result.buses.ends_with("b1@1:5 parent=master volume=0 low=0 high=0\n"));
+}
+
+TEST_CASE("mix reader gives an error with a place for a wrong send") {
+    CHECK(problems_of("[bus.sfx.sends]\nhall = -6\n") ==
+          "invalid\nerror 2:1 unknown bus 'hall' in the sends of the bus 'sfx'\n");
+    CHECK(problems_of("[bus.sfx]\nsends = -6\n") == "invalid\nerror 2:9 'sends' must be a table\n");
+    CHECK(problems_of("[bus.hall]\n[bus.a]\nsends = { hall = 24.5 }\n[bus.b]\n"
+                      "sends = { hall = 'loud' }\n[bus.c]\nsends = { hall = -96.5 }\n") ==
+          "invalid\n"
+          "error 3:18 'hall' must be a number from -96 to 24\n"
+          "error 5:18 'hall' must be a number from -96 to 24\n"
+          "error 7:18 'hall' must be a number from -96 to 24\n");
+    CHECK(problems_of("[bus.master]\nsends = { hall = -6 }\n[bus.hall]\n") ==
+          "invalid\nerror 2:9 the master bus cannot have sends\n");
+}
+
+TEST_CASE("mix reader gives an error for each send in a loop, also through a parent") {
+    CHECK(problems_of("[bus.a]\nsends = { a = 0 }\n") ==
+          "invalid\nerror 2:11 the send from 'a' to 'a' makes a loop\n");
+    // "clear" sends into the loop, but is not a part of it.
+    CHECK(problems_of("[bus.a]\nsends = { b = 0 }\n[bus.b]\nsends = { a = 0 }\n"
+                      "[bus.clear]\nsends = { a = 0 }\n") ==
+          "invalid\n"
+          "error 2:11 the send from 'a' to 'b' makes a loop\n"
+          "error 4:11 the send from 'b' to 'a' makes a loop\n");
+    // The output of "steps" goes to "sfx".
+    CHECK(problems_of("[bus.sfx]\nsends = { steps = 0 }\n[bus.steps]\nparent = 'sfx'\n") ==
+          "invalid\nerror 2:11 the send from 'sfx' to 'steps' makes a loop\n");
+}
+
+TEST_CASE("mix reader reads the reverb of a bus with its defaults") {
+    CHECK(read("[bus.hall.reverb]\n").reverbs == "hall 1.5/0.5/0.5/10\n");
+    CHECK(read("[bus.hall.reverb]\ndecay_seconds = 20\nroom_size = 1\ndamping = 0\n"
+               "pre_delay_ms = 200\n[bus.box]\nreverb = { decay_seconds = 0.1, room_size = 0, "
+               "damping = 1, pre_delay_ms = 0 }\n[bus.dry]\n")
+              .reverbs == "hall 20/1/0/200\nbox 0.1/0/1/0\n");
+    CHECK(problems_of("[bus.hall.reverb]\nmix = 0.5\n") == "ok\nwarning 2:1 unknown key 'mix'\n");
+}
+
+TEST_CASE("mix reader gives an error with a place for a wrong reverb") {
+    CHECK(problems_of("[bus.hall]\nreverb = true\n") ==
+          "invalid\nerror 2:10 'reverb' must be a table\n");
+    CHECK(problems_of("[bus.master.reverb]\n") ==
+          "invalid\nerror 1:1 the master bus cannot have a reverb: a reverb bus plays no dry "
+          "sound\n");
+    CHECK(problems_of("[bus.a.reverb]\ndecay_seconds = 0.05\nroom_size = -0.1\n"
+                      "damping = -0.1\npre_delay_ms = -1\n[bus.b.reverb]\n"
+                      "decay_seconds = 20.5\nroom_size = 1.1\ndamping = 1.1\n"
+                      "pre_delay_ms = 201\n") ==
+          "invalid\n"
+          "error 2:17 'decay_seconds' must be a number from 0.1 to 20\n"
+          "error 3:13 'room_size' must be a number from 0 to 1\n"
+          "error 4:11 'damping' must be a number from 0 to 1\n"
+          "error 5:16 'pre_delay_ms' must be a number from 0 to 200\n"
+          "error 7:17 'decay_seconds' must be a number from 0.1 to 20\n"
+          "error 8:13 'room_size' must be a number from 0 to 1\n"
+          "error 9:11 'damping' must be a number from 0 to 1\n"
+          "error 10:16 'pre_delay_ms' must be a number from 0 to 200\n");
+}
+
+TEST_CASE("mix reader reads the ducking rules with their defaults") {
+    // The sends change the order of the buses; the rules name the same ones.
+    const ReadResult result = read("[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                                   "amount_db = 12\n"
+                                   "[[ducking]]\nwhen = 'steps'\ntarget = 'music'\n"
+                                   "amount_db = 96\nattack_ms = 0\nrelease_ms = 10000\n"
+                                   "[bus.dialog]\nsends = { music = -6 }\n[bus.steps]\n"
+                                   "parent = 'sfx'\n[bus.sfx]\n[bus.music]\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.ducking == "dialog > music 12/100/500\nsteps > music 96/0/10000\n");
+}
+
+TEST_CASE("mix reader gives an error with a place for a wrong ducking rule") {
+    constexpr std::string_view buses = "[bus.a]\n[bus.b]\n";
+    const auto problems = [&](std::string_view rules) {
+        return problems_of(std::string(buses) + std::string(rules));
+    };
+    CHECK(problems("[ducking]\nwhen = 'a'\n") ==
+          "invalid\nerror 3:1 'ducking' must be a list of tables: write [[ducking]]\n");
+    CHECK(problems_of("ducking = [1]\n") == "invalid\nerror 1:12 a ducking rule must be a table\n");
+    CHECK(problems("[[ducking]]\n") == "invalid\n"
+                                       "error 3:1 a ducking rule needs the key 'when'\n"
+                                       "error 3:1 a ducking rule needs the key 'target'\n"
+                                       "error 3:1 a ducking rule needs the key 'amount_db'\n");
+    CHECK(problems("[[ducking]]\nwhen = 'x'\ntarget = 1\namount_db = -12\n") ==
+          "invalid\n"
+          "error 4:8 unknown bus 'x' in a ducking rule\n"
+          "error 5:10 'target' must be the name of a bus\n"
+          "error 6:13 'amount_db' must be a number from 0 to 96\n");
+    CHECK(problems("[[ducking]]\nwhen = 'a'\ntarget = 'b'\namount_db = 97\n"
+                   "attack_ms = -1\nrelease_ms = 10001\n[[ducking]]\nwhen = 'a'\n"
+                   "target = 'b'\namount_db = 1\nattack_ms = 10001\nrelease_ms = -1\n") ==
+          "invalid\n"
+          "error 6:13 'amount_db' must be a number from 0 to 96\n"
+          "error 7:13 'attack_ms' must be a number from 0 to 10000\n"
+          "error 8:14 'release_ms' must be a number from 0 to 10000\n"
+          "error 13:13 'attack_ms' must be a number from 0 to 10000\n"
+          "error 14:14 'release_ms' must be a number from 0 to 10000\n");
+    CHECK(problems("[[ducking]]\nwhen = 'a'\ntarget = 'b'\namount_db = 1\nhold_ms = 5\n") ==
+          "ok\nwarning 7:1 unknown key 'hold_ms'\n");
+}
+
+TEST_CASE("mix reader gives an error for a ducking rule whose buses contain each other") {
+    constexpr std::string_view buses = "[bus.sfx]\n[bus.steps]\nparent = 'sfx'\n"
+                                       "[bus.stone]\nparent = 'steps'\n";
+    const auto problems = [&](std::string_view when, std::string_view target) {
+        return problems_of(std::string(buses) + "[[ducking]]\nwhen = '" + std::string(when) +
+                           "'\ntarget = '" + std::string(target) + "'\namount_db = 6\n");
+    };
+    CHECK(problems("sfx", "sfx") ==
+          "invalid\nerror 6:1 a ducking rule cannot make its own sounds quieter: 'when' and "
+          "'target' are the same bus\n");
+    CHECK(problems("stone", "sfx") ==
+          "invalid\nerror 6:1 a ducking rule cannot make its own sounds quieter: the bus 'stone' "
+          "is below the bus 'sfx'\n");
+    CHECK(problems("sfx", "stone") ==
+          "invalid\nerror 6:1 a ducking rule cannot make its own sounds quieter: the bus 'stone' "
+          "is below the bus 'sfx'\n");
+    CHECK(problems("steps", "master") ==
+          "invalid\nerror 6:1 a ducking rule cannot make its own sounds quieter: the bus 'steps' "
+          "is below the bus 'master'\n");
+}
+
+TEST_CASE("mix reader accepts 64 ducking rules and gives an error for 65") {
+    std::string text = "[bus.a]\n[bus.b]\n";
+    for (int index = 0; index < 64; ++index) {
+        text += "[[ducking]]\nwhen = 'a'\ntarget = 'b'\namount_db = 1\n";
+    }
+    CHECK(read(text).status == "ok");
+    CHECK(problems_of(text + "[[ducking]]\n") ==
+          "invalid\nerror 259:1 a mix can have at most 64 ducking rules\n");
 }
 
 TEST_CASE("mix reader reports all problems of a file at once") {
