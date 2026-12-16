@@ -92,6 +92,7 @@ rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 add_library(rakit_audio_desktop
     src/desktop/files.cpp
     src/desktop/native_path.cpp
+    src/desktop/watch.cpp
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
 target_include_directories(rakit_audio_desktop PRIVATE src)

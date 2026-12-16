@@ -49,11 +49,11 @@ def tones(seconds, peak, frequencies, attack, release, decay=0.0):
 
 PEAK = 10.0 ** (-15.0 / 20.0)  # -15 dBFS
 
-# Key 1: a low hum of 4 s. It is a replacement for a loop until event files
-# can mark one; a second press of the key stops it with a fade.
+# Key 1: a low hum of 4 s that loops: it swells at each start. A second press
+# of the key stops it with a fade.
 write_wav("hum", tones(4.0, PEAK * 0.7, [110.0, 164.81, 220.0], 0.2, 0.3))
 # Key 2: a short high beep.
 write_wav("beep", tones(0.15, PEAK, [880.0], 0.005, 0.03))
-# Key 3: the event has two sounds. Today only the first plays: a major chord.
+# Key 3: the event has two sounds, a major and a minor chord.
 write_wav("chord_major", tones(0.8, PEAK, [523.25, 659.25, 783.99], 0.005, 0.1, decay=3.0))
 write_wav("chord_minor", tones(0.8, PEAK, [440.0, 523.25, 659.25], 0.005, 0.1, decay=3.0))
