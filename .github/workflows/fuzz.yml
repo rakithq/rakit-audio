@@ -26,8 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja, Clang and the libFuzzer runtime
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang-19 libclang-rt-19-dev
+      - name: Install Clang and the libFuzzer runtime
+        run: |
+          # The package server of Microsoft sometimes refuses a runner, and no
+          # package comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y clang-19 libclang-rt-19-dev
 
       - name: Build the fuzzer
         run: |

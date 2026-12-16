@@ -13,6 +13,10 @@
 # when the version in the public header does not change as
 # docs/c-api-rules.md, rule 8, needs.
 #
+# The builds go into a new temporary folder. Set RAKIT_ABI_WORK_DIR to a
+# folder that does not exist to use that path: a compiler cache needs the same
+# paths in each run.
+#
 # A struct that starts with struct_size can get new members at its end: that is
 # an addition (docs/c-api-rules.md, rule 4), and scripts/abi-structs.py checks
 # that its old members did not change.
@@ -35,7 +39,16 @@ for tool in git cmake abidiff abidw python3; do
 done
 
 root=$(git rev-parse --show-toplevel)
-work=$(mktemp -d)
+if [ -n "${RAKIT_ABI_WORK_DIR:-}" ]; then
+    # The folder must be new: the script removes it at the end.
+    if ! mkdir "$RAKIT_ABI_WORK_DIR"; then
+        echo "abi-check: cannot make the folder '$RAKIT_ABI_WORK_DIR'" >&2
+        exit 2
+    fi
+    work=$(cd "$RAKIT_ABI_WORK_DIR" && pwd)
+else
+    work=$(mktemp -d)
+fi
 cleanup() {
     git -C "$root" worktree remove --force "$work/base" >/dev/null 2>&1 || true
     rm -rf "$work"
