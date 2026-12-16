@@ -40,10 +40,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja
-        if: matrix.language == 'c-cpp'
-        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
-
       # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
       # a path with "..", so it is not next to the checkout.
       - name: Set the SDL3 folder

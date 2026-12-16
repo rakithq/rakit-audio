@@ -6,6 +6,7 @@
 .clang-tidy
 .editorconfig
 .gitattributes
+.github/actions/compiler-cache/action.yml
 benchmarks/write_commit.cmake
 cmake/RakitBuild.cmake
 cmake/RakitHeapCheck.cmake
