@@ -42,10 +42,10 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
    - The delays are 59.7 to 116.5 ms at room size 1, times 0.125^(1 -
      room_size), each made longer to the next prime number of frames.
    - The input of a line goes through a one-pole low-pass filter, and its
-     output through the gain 10^(-3 × delay / decay), so that each way through the network
-     falls by 60 dB in `decay_seconds`. The filter makes the decay time at
-     5 kHz (1 - 0.9 × damping) × `decay_seconds`, but a line keeps at
-     least 5% of its 5 kHz sound for each pass.
+     output through the gain 10^(-3 × delay / decay), so that each way
+     through the network falls by 60 dB in `decay_seconds`. The filter makes
+     the decay time at 5 kHz (1 - 0.9 × damping) × `decay_seconds`, but a
+     line keeps at least 5% of its 5 kHz sound for each pass.
    - A Hadamard matrix with the energy gain 1 mixes the lines, so the
      network is stable for each setting.
    - The lines 0, 2, 4, 6 get the left input and play on the left, the

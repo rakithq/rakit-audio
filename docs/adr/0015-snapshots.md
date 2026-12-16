@@ -77,7 +77,8 @@ ducking does (ADR 0014).
   updates, a cutoff and two snapshots that fade at the same time follow
   their exact lines only at the updates.
 - The tail that plays at a change of the decay time or the damping keeps its
-  level, and then falls with the new settings.
+  level, and then falls with the new settings. Sound that has not reached the
+  delay lines yet gets the new settings.
 - The sends and the limiter cannot change in a snapshot. A later change can
   add them with no change of the file format.
 - Hot reload of the mix keeps the active snapshots by name; that is a later
