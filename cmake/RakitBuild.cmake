@@ -139,10 +139,20 @@ endfunction()
 
 # Adds a test program that uses the Rakit test runner and registers it with
 # CTest.
-#   rakit_add_test(<name> SOURCES <files...> LIBRARIES <targets...>)
+#   rakit_add_test(<name> SOURCES <files...> LIBRARIES <targets...> [SHARDS <count>])
+#
+# SHARDS is for a program that takes long: CTest gets <count> tests, <name>_1
+# to <name>_<count>, and each runs its part of the test cases. CTest can then
+# run them at the same time.
 function(rakit_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;LIBRARIES")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "SHARDS" "SOURCES;LIBRARIES")
     add_executable(${name} ${arg_SOURCES})
     target_link_libraries(${name} PRIVATE rakit_test_runner ${arg_LIBRARIES})
-    add_test(NAME ${name} COMMAND ${name})
+    if(arg_SHARDS)
+        foreach(shard RANGE 1 ${arg_SHARDS})
+            add_test(NAME ${name}_${shard} COMMAND ${name} --shard ${shard}/${arg_SHARDS})
+        endforeach()
+    else()
+        add_test(NAME ${name} COMMAND ${name})
+    endif()
 endfunction()
