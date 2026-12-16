@@ -41,7 +41,7 @@ docs/coding-conventions.md, sections 3 and 4, gives the full rules.
 
 - Each allocation of the core goes through the host allocator, so the heap
   check test can find each other allocation.
-- The libraries need their own small containers. A later ticket adds them.
+- The libraries need their own small containers. A later change adds them.
 - An error carries its cause from the core to the C API, and the compiler
   warns when an `Error` value has no result code.
 - `std::expected` sets the minimum compilers: GCC 13 (libstdc++ 12), Clang 19

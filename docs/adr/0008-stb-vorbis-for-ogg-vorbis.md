@@ -93,7 +93,7 @@ The options:
 - The decoder never allocates: its memory has a fixed size per slot and is
   visible to the host as part of the decoder pool.
 - Each play of a compressed sound and each stream runs the setup of the
-  file on the game thread, about the work of a small load. A later ticket
+  file on the game thread, about the work of a small load. A later change
   can share the setup data of one file between plays if this costs too
   much.
 - An update of stb_vorbis needs a check of new heap calls and static state
