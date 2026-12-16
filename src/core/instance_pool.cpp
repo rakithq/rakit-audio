@@ -4,6 +4,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/mixer.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
@@ -37,6 +38,12 @@ Command stop_command(std::uint32_t voice, std::uint32_t fade_frames) noexcept {
         .start = VoiceStart(),
         .fade_frames = fade_frames,
     };
+}
+
+// The volume of the voice of `plan`: its own gain, and the distance and the
+// cone of a 3D voice.
+float voice_gain(const VoicePlan& plan) noexcept {
+    return plan.gain * static_cast<float>(plan.place.gain);
 }
 
 // True for an instance of `event` that plays and does not fade out: one that
@@ -144,6 +151,8 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.params = params;
     instance.curve = start.curve;
     instance.values_pending = false;
+    instance.place = SourcePlace();
+    instance.place_changed = false;
     instance.source = source;
     instance.play_number = ++play_count_;
     add_pending(index);
@@ -182,6 +191,54 @@ void InstancePool::set_param(std::uint64_t handle, std::uint32_t param, double v
     }
 }
 
+void InstancePool::set_place(std::uint64_t handle, const SourcePlace& place,
+                             const SpatialSource& spatial) noexcept {
+    const auto index = static_cast<std::uint32_t>(handle & index_mask);
+    Instance& instance = instances_[index];
+    instance.place = place;
+    if (!instance.start.voice.spatial) {
+        return;
+    }
+    if (instance.start_sent) {
+        instance.place_changed = true;
+    } else {
+        set_place_values(index,
+                         spatial.evaluate(spatial.user_data, instance.start.rules.event, place));
+    }
+}
+
+void InstancePool::update_places(bool listener_changed, const SpatialSource& spatial) noexcept {
+    for (std::size_t index = 0; index < instances_.size(); ++index) {
+        Instance& instance = instances_[index];
+        if (!is_live(instance) || !instance.start.voice.spatial ||
+            !(listener_changed || instance.place_changed)) {
+            continue;
+        }
+        instance.place_changed = false;
+        set_place_values(
+            static_cast<std::uint32_t>(index),
+            spatial.evaluate(spatial.user_data, instance.start.rules.event, instance.place));
+    }
+}
+
+void InstancePool::set_place_values(std::uint32_t index, const SpatialValues& values) noexcept {
+    Instance& instance = instances_[index];
+    VoicePlan& plan = instance.start.voice;
+    if (values == plan.place) {
+        return;
+    }
+    plan.place = values;
+    apply_curve_values(plan, instance.curve);
+    send_values(index);
+}
+
+void InstancePool::send_values(std::uint32_t index) noexcept {
+    if (instances_[index].start_sent) {
+        instances_[index].values_pending = true;
+        add_pending(index);
+    }
+}
+
 void InstancePool::step_params(double seconds, const CurveSource& curves) noexcept {
     for (std::size_t index = 0; index < instances_.size(); ++index) {
         Instance& instance = instances_[index];
@@ -216,10 +273,7 @@ void InstancePool::set_curve(std::uint32_t index, const CurveValues& curve) noex
     }
     instance.curve = curve;
     apply_curve_values(instance.start.voice, curve);
-    if (instance.start_sent) {
-        instance.values_pending = true;
-        add_pending(index);
-    }
+    send_values(index);
 }
 
 std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) const noexcept {
@@ -333,7 +387,9 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
                     .source = *source,
                     .step = position_step(sample_rate_of(*source), output_rate_,
                                           plan.play_pitch_semitones),
-                    .gain = plan.gain,
+                    .gain = voice_gain(plan),
+                    .spatial = plan.spatial,
+                    .pans = plan.place.pans,
                     .low_pass_hz = static_cast<float>(plan.low_pass_hz),
                     .high_pass_hz = static_cast<float>(plan.high_pass_hz),
                     .fade_in_frames = plan.fade_in_frames,
@@ -398,7 +454,9 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
                         .source = SourceStart(),
                         .step = position_step(instance.sound_rate, output_rate_,
                                               plan.play_pitch_semitones),
-                        .gain = plan.gain,
+                        .gain = voice_gain(plan),
+                        .spatial = plan.spatial,
+                        .pans = plan.place.pans,
                         .low_pass_hz = static_cast<float>(plan.low_pass_hz),
                         .high_pass_hz = static_cast<float>(plan.high_pass_hz),
                         .fade_in_frames = 0,
@@ -517,7 +575,7 @@ float InstancePool::loudness(const Instance& instance) const noexcept {
     if (is_paused(instance)) {
         return 0.0F;
     }
-    return instance.start.voice.gain * fade_volume(instance);
+    return voice_gain(instance.start.voice) * fade_volume(instance);
 }
 
 bool InstancePool::is_paused(const Instance& instance) const noexcept {

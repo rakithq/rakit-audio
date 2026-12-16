@@ -10,6 +10,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/random.hpp"
 #include "core/source_pool.hpp"
@@ -47,6 +48,8 @@ struct ContextSettings {
     std::uint32_t decoder_memory_size = 0;
     std::uint32_t max_markers = 0;
     std::uint32_t max_stream_markers = 0;
+    // In units of the game per second, more than 0.
+    double speed_of_sound = static_cast<double>(RKAU_DEFAULT_SPEED_OF_SOUND);
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -134,6 +137,13 @@ class Context {
     }
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
+    // Game thread: sets the listener for the next update
+    // (rkau_listener_set).
+    [[nodiscard]] std::expected<void, Error> set_listener(const Listener& listener) noexcept;
+    // Game thread: sets the place of an instance
+    // (rkau_instance_set_position).
+    [[nodiscard]] std::expected<void, Error> set_instance_place(std::uint64_t instance,
+                                                                const SourcePlace& place) noexcept;
     // True during update() and destroy(), which call the host callbacks
     // (notifications, streams), and during a stream callback: these cannot
     // update or destroy the context then.
@@ -179,6 +189,15 @@ class Context {
     [[nodiscard]] CurveSource curve_source() noexcept {
         return CurveSource{.user_data = this, .evaluate = &Context::evaluate_for};
     }
+    // The place values of an instance of the event with the id `event` at
+    // `place`.
+    [[nodiscard]] SpatialValues evaluate_place(std::uint32_t event,
+                                               const SourcePlace& place) noexcept;
+    static SpatialValues evaluate_place_for(void* user_data, std::uint32_t event,
+                                            const SourcePlace& place) noexcept;
+    [[nodiscard]] SpatialSource spatial_source() noexcept {
+        return SpatialSource{.user_data = this, .evaluate = &Context::evaluate_place_for};
+    }
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
     // Sets the bus of each event from `first_event` on from its bus name.
@@ -208,6 +227,11 @@ class Context {
     bool destroying_ = false;
     // The game time in seconds: the sum of the times of all updates.
     double game_time_ = 0.0;
+    // The listener that the 3D instances use, and the one of the last
+    // set_listener(), which the next update applies.
+    Listener listener_;
+    Listener next_listener_;
+    bool listener_changed_ = false;
 };
 
 } // namespace rakit::audio

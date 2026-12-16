@@ -278,6 +278,7 @@ EventStore::make_event(const data::EventDefinition& definition) const noexcept {
         .curve_count = 0,
         .set_param = Event::no_param,
         .first_set = 0,
+        .spatial = definition.spatial,
     };
 }
 
@@ -371,6 +372,9 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
             definitions.points.span().subspan(curve.first_point, curve.point_count));
         ++event.curve_count;
     }
+    event.spatial.first_point = static_cast<std::uint32_t>(points_.size());
+    points_.append_within_capacity(definitions.points.span().subspan(
+        definition.spatial.first_point, definition.spatial.point_count));
     if (definition.set_count > 0) {
         event.set_param = definition.set_param;
         event.first_set = static_cast<std::uint32_t>(sets_.size());

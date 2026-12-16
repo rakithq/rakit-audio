@@ -5,6 +5,7 @@
 #include "core/command_queue.hpp"
 #include "core/effects.hpp"
 #include "core/markers.hpp"
+#include "core/panner.hpp"
 #include "core/voice_source.hpp"
 
 #include <array>
@@ -73,6 +74,15 @@ struct Voice {
     std::uint32_t event = 0;
     // The filters of the curves of the event, last: most voices have none.
     VoiceFilter filter;
+    // A 3D voice mixes its sound to mono and plays it on each output channel
+    // with the share `pans` of the channel. The shares move in a straight
+    // ramp: the values at the start and at the end, and the frames left of
+    // the ramp length of the mixer.
+    bool spatial = false;
+    ChannelGains pans{};
+    ChannelGains pans_start{};
+    ChannelGains pans_end{};
+    std::uint32_t pans_left = 0;
 
     static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
 };
@@ -143,6 +153,19 @@ class Mixer {
     // Mixes a voice with a filter: into the work buffer, then through the
     // filter into the bus.
     void mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Mixes a 3D voice: into the work buffer, through its filter, then to
+    // mono and into each channel of the bus with its share.
+    void mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Adds the mono mix of the two channels of `samples` (one block) to each
+    // of the `Channels` channels of `target` with the shares of `voice`. The
+    // ramp of the shares moves on in all frames of the block, also in the
+    // silence of a late stream.
+    template <std::uint32_t Channels>
+    void pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
+                    bool mono) noexcept;
+    // Sets the shares of the channels of `voice` to the point of their ramp
+    // where pans_left frames are left.
+    void ramp_pans(Voice& voice) const noexcept;
     // Mixes a voice into `target`, whose frames have `stride` samples.
     void mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
     // Ramp is true when the pause of the bus or the gain of the voice ramps

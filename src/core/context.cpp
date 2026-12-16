@@ -14,6 +14,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
@@ -468,10 +469,49 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
             .loop = event_settings.loop,
             .bus = found_event.bus,
+            // A new 3D instance is at 0,0,0 until set_instance_place().
+            .spatial = found_event.spatial.enabled,
+            .place = found_event.spatial.enabled ? evaluate_place(event, SourcePlace())
+                                                 : SpatialValues(),
         };
         apply_curve_values(start.voice, start.curve);
     }
     return instances_.play(*plan, start, params, source);
+}
+
+SpatialValues Context::evaluate_place(std::uint32_t event, const SourcePlace& place) noexcept {
+    // The event of an instance exists: events are never removed.
+    return spatial_values(events_.spatial(events_.found_event(event)), listener_, place,
+                          settings_.channel_count, settings_.speed_of_sound);
+}
+
+SpatialValues Context::evaluate_place_for(void* user_data, std::uint32_t event,
+                                          const SourcePlace& place) noexcept {
+    return static_cast<Context*>(user_data)->evaluate_place(event, place);
+}
+
+std::expected<void, Error> Context::set_listener(const Listener& listener) noexcept {
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    next_listener_ = listener;
+    listener_changed_ = true;
+    return {};
+}
+
+std::expected<void, Error> Context::set_instance_place(std::uint64_t instance,
+                                                       const SourcePlace& place) noexcept {
+    if (streams_.in_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    if (const std::expected<std::uint32_t, Error> event = instances_.event_of(instance); !event) {
+        return std::unexpected(event.error());
+    }
+    if (!is_finite(place.position) || !is_finite(place.velocity) || !is_finite(place.forward)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    instances_.set_place(instance, place, spatial_source());
+    return {};
 }
 
 CurveValues Context::evaluate_curves(std::uint32_t event, const InstanceParams& params) noexcept {
@@ -588,6 +628,11 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
     instances_.step_params(delta_seconds, curve_source());
+    if (listener_changed_) {
+        listener_ = next_listener_;
+    }
+    instances_.update_places(listener_changed_, spatial_source());
+    listener_changed_ = false;
     instances_.update(game_time_, buses_sent);
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.

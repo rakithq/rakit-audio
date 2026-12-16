@@ -7,6 +7,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
@@ -81,6 +82,21 @@ struct SoundSetDefinition {
     std::uint32_t variant_count = 0;
 };
 
+// The 3D settings of an event (the table `spatial`).
+struct SpatialDefinition {
+    // The event has the table: it is a 3D event.
+    bool enabled = false;
+    AttenuationKind attenuation = AttenuationKind::inverse;
+    double min_distance = 1.0;
+    double max_distance = 100.0;
+    // The points of AttenuationKind::points (x = distance, y = dB):
+    // `point_count` items of EventFileDefinition::points from `first_point`.
+    std::uint32_t first_point = 0;
+    std::uint32_t point_count = 0;
+    double doppler = 1.0;
+    Cone cone;
+};
+
 // One event of an event file. The text points into the TOML document.
 struct EventDefinition {
     std::string_view name;
@@ -111,6 +127,7 @@ struct EventDefinition {
     std::uint32_t set_param = 0;
     std::uint32_t first_set = 0;
     std::uint32_t set_count = 0;
+    SpatialDefinition spatial;
 };
 
 // The events of an event file and the variants of all its events.

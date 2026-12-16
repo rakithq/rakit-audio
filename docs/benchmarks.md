@@ -22,6 +22,7 @@ TEXT.
 | `render_64_voices` | 20 render blocks of 512 stereo frames at 48 kHz, with 64 voices of a 16-bit mono WAV file at 48 kHz | no allocation |
 | `render_64_voices_pitched` | the same with a 44.1 kHz file and a random pitch from -3 to +3 semitones, so that each frame goes through the resampler | no allocation |
 | `render_64_voices_buses` | the voices of `render_64_voices` on four buses of a mix file (two below a parent bus with a high-pass filter, low-pass filters and volumes) and the limiter of the master bus | no allocation |
+| `render_64_voices_3d` | the voices of `render_64_voices_pitched` as 3D events on a circle around the listener, at distances from 1 to 8: each voice mixes to mono and pans to the output | no allocation |
 
 The milestone target (128 voices of Vorbis files with 3D panning and a
 filter, in less than 0.5 ms for each block of 512 frames) needs the later

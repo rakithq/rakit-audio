@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/markers.hpp"
+#include "core/panner.hpp"
 #include "core/spsc_queue.hpp"
 #include "core/voice_source.hpp"
 
@@ -19,6 +20,10 @@ struct VoiceStart {
     // fixed-point number of frames of the sound.
     std::uint64_t step = 0;
     float gain = 1.0F;
+    // A 3D voice mixes its sound to mono and plays it on each output channel
+    // with the share `pans` of the channel.
+    bool spatial = false;
+    ChannelGains pans{};
     // The cutoffs of the voice filter, 0 for no filter.
     float low_pass_hz = 0.0F;
     float high_pass_hz = 0.0F;
@@ -43,8 +48,9 @@ enum class CommandType : std::uint8_t {
     set_bus_graph,
     // Pause or resume the bus with the index `bus`.
     set_bus_paused,
-    // Move the volume of `voice` to the gain of `start` over the ramp of the
-    // mixer, and play with the step and the cutoffs of `start` from now on.
+    // Move the volume of `voice` to the gain of `start`, and the shares of
+    // the channels of a 3D voice to its pans, over the ramp of the mixer, and play with the step
+    // and the cutoffs of `start` from now on.
     // Only a playing instance sends it, after its start: the commands of a
     // voice come in order, so it is for the sound that the voice plays.
     set_values,

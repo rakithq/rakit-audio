@@ -104,6 +104,26 @@ _Avoid_: Mix state, preset
 The point and direction from which the player hears the 3D world.
 _Avoid_: Ear, camera
 
+**3D event**:
+A sound event with a `spatial` table: it pans to the direction of its place from the listener, and its distance, cone and velocity change its volume and pitch. Other events are 2D.
+_Avoid_: Positional sound, spatial sound
+
+**Panner**:
+The part of the library that gives the share of each output channel for the direction of a 3D event.
+_Avoid_: Spatializer
+
+**Attenuation**:
+How the volume of a 3D event goes down with its distance from the listener.
+_Avoid_: Rolloff, falloff
+
+**Cone**:
+The angles around the forward direction of a 3D event inside which it plays at full volume, and outside which it plays at a lower volume.
+_Avoid_: Directivity
+
+**Doppler pitch**:
+The pitch change of a 3D event from the speeds of the sound and of the listener along the line between them.
+_Avoid_: Doppler effect, Doppler shift
+
 **Load mode**:
 How a sound file is kept: compressed (decode while it plays), decoded (decode at load) or stream (read from disk while it plays).
 _Avoid_: Load type, storage mode

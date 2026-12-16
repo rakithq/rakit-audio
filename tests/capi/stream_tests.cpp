@@ -267,6 +267,123 @@ TEST_CASE("a late stream block plays silence, counts an underrun, and the stream
           tolerance);
 }
 
+TEST_CASE("a 3D stream that waits for a late block moves its channel shares in the silence") {
+    StreamHost streamed(
+        "level.wav",
+        rakit::test::make_wav(rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::float32},
+                              std::vector<double>(48000, 0.5)),
+        "loop = true\nspatial = {}");
+    streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(streamed.start());
+    const rkau_instance instance = streamed.play("stream");
+    rkau_instance_position place{};
+    place.struct_size = sizeof(place);
+    place.position = rkau_vector3{.x = 1.0F, .y = 0.0F, .z = 0.0F};
+    REQUIRE(rkau_instance_set_position(streamed.context, instance, &place) == RKAU_OK);
+    for (int step = 0; step < 4; ++step) {
+        streamed.update();
+        streamed.host.streams.complete_reads();
+        render(streamed.context, 1024);
+    }
+    // No more reads complete: the stream runs out of blocks and is silent.
+    for (int step = 0; step < 6; ++step) {
+        streamed.update();
+        render(streamed.context, 1024);
+    }
+    REQUIRE(underruns(streamed.context) == 1);
+    // The sound goes to the left while the stream waits: the 5 ms ramp of
+    // the shares passes in the silence.
+    place.position.x = -1.0F;
+    REQUIRE(rkau_instance_set_position(streamed.context, instance, &place) == RKAU_OK);
+    streamed.update();
+    CHECK(peak(render(streamed.context, 1024)) == 0.0F);
+    streamed.host.streams.complete_reads();
+    streamed.update();
+    streamed.host.streams.complete_reads();
+    const std::vector<float> resumed = render(streamed.context, 1024);
+    float left = 0.0F;
+    float right = 0.0F;
+    for (std::size_t frame = 0; frame < 1024; ++frame) {
+        left = std::fmax(left, std::fabs(resumed[frame * 2]));
+        right = std::fmax(right, std::fabs(resumed[(frame * 2) + 1]));
+    }
+    CHECK(left > 0.4F);
+    CHECK(right == 0.0F);
+}
+
+namespace {
+
+// A 3D stream event of a constant level 0.5 on the right (1,0,0), with the
+// smallest ring and reads that complete only in complete_reads(). After 4
+// updates with complete reads, no read completes: the stream plays the
+// blocks in its ring, then waits.
+class WaitingStream {
+  public:
+    WaitingStream()
+        : streamed("level.wav",
+                   rakit::test::make_wav(
+                       rakit::test::WavSpec{.encoding = rakit::test::WavEncoding::float32},
+                       std::vector<double>(48000, 0.5)),
+                   "loop = true\nspatial = {}") {
+        streamed.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+        streamed.desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+        streamed.host.streams.set_mode(MemoryStreams::Mode::deferred);
+        if (!streamed.start()) {
+            return;
+        }
+        instance = streamed.play("stream");
+        place(1.0F);
+        for (int step = 0; step < 4; ++step) {
+            streamed.update();
+            streamed.host.streams.complete_reads();
+            render(streamed.context, 1024);
+        }
+    }
+
+    void place(float x_value) const {
+        rkau_instance_position position{};
+        position.struct_size = sizeof(position);
+        position.position = rkau_vector3{.x = x_value, .y = 0.0F, .z = 0.0F};
+        rkau_instance_set_position(streamed.context, instance, &position);
+    }
+
+    StreamHost streamed;
+    rkau_instance instance = 0;
+};
+
+} // namespace
+
+TEST_CASE(
+    "a 3D stream that waits in the middle of a block ramps its shares in the frames it plays") {
+    // The frames that the ring still holds after the start.
+    std::size_t held = 0;
+    {
+        const WaitingStream first;
+        const std::vector<float> samples = render(first.streamed.context, 8192);
+        while (held < 8192 && samples[(held * 2) + 1] != 0.0F) {
+            ++held;
+        }
+    }
+    REQUIRE(held > 200);
+    REQUIRE(held < 8192);
+    const WaitingStream second;
+    render(second.streamed.context, static_cast<std::uint32_t>(held - 100));
+    // The sound goes to the left 100 frames before the stream waits.
+    second.place(-1.0F);
+    second.streamed.update();
+    const std::vector<float> samples = render(second.streamed.context, 512);
+    // Frame N has N + 1 steps of the ramp of 240 frames, then silence.
+    for (const std::size_t frame : {0U, 49U, 99U}) {
+        const double part = static_cast<double>(frame + 1) / 240.0;
+        CHECK(std::fabs(static_cast<double>(samples[frame * 2]) - (0.5 * part)) < 1e-5);
+        CHECK(std::fabs(static_cast<double>(samples[(frame * 2) + 1]) - (0.5 * (1.0 - part))) <
+              1e-5);
+    }
+    CHECK(samples[200] == 0.0F);
+}
+
 TEST_CASE("context destroy refuses while a stream read is pending, and closes the streams") {
     TestHost host;
     host.files.add("events.toml", "[events.s]\nsounds = ['loop.ogg']\nload = 'stream'\n");
@@ -480,8 +597,21 @@ struct ReentrantStreams {
     // stop_instance, or 0, and the results.
     rkau_param_id set_param = 0;
     std::vector<rkau_result> sets;
+    // The callbacks set the listener and the place of stop_instance, and the
+    // results.
+    bool set_places = false;
+    std::vector<rkau_result> places;
 
     void play_and_stop() {
+        if (set_places) {
+            rkau_listener listener{};
+            listener.struct_size = sizeof(listener);
+            rkau_instance_position position{};
+            position.struct_size = sizeof(position);
+            places.push_back(rkau_listener_set(context, &listener));
+            places.push_back(rkau_instance_set_position(context, stop_instance, &position));
+            return;
+        }
         if (set_param != 0) {
             sets.push_back(rkau_event_set_param(context, play_event, set_param, 1.0F));
             sets.push_back(rkau_instance_set_param(context, stop_instance, set_param, 1.0F));
@@ -757,6 +887,28 @@ TEST_CASE("a stream callback cannot play or stop an instance") {
     CHECK(all_refused(streams.plays));
     CHECK(all_refused(streams.stops));
     streams.play_event = 0;
+    streams.stop_instance = 0;
+    CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+// A change of the listener or of a place during a change of the instances
+// would change a voice in the middle of the change, as a parameter does.
+TEST_CASE("a stream callback cannot set the listener or the place of an instance") {
+    TestHost host;
+    ReentrantStreams streams;
+    const rkau_event_id event_id = start_reentrant(host, streams);
+    REQUIRE(event_id != 0);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(streams.context, event_id, &instance) == RKAU_OK);
+    streams.stop_instance = instance;
+    streams.set_places = true;
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    render(streams.context, 13000);
+    REQUIRE(rkau_context_update(streams.context, 0.0F) == RKAU_OK);
+    CHECK(streams.places.size() >= 4);
+    CHECK(all_refused(streams.places));
+    streams.set_places = false;
     streams.stop_instance = 0;
     CHECK(rkau_context_destroy(streams.context) == RKAU_OK);
     CHECK(host.allocator.live_allocations() == 0);

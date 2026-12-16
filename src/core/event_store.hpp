@@ -9,6 +9,7 @@
 #include "core/host_allocator.hpp"
 #include "core/markers.hpp"
 #include "core/name_index.hpp"
+#include "core/panner.hpp"
 #include "core/param_names.hpp"
 #include "core/parameters.hpp"
 #include "core/stream_calls.hpp"
@@ -153,6 +154,9 @@ struct Event {
     // `sounds`.
     std::uint32_t set_param = no_param;
     std::uint32_t first_set = 0;
+    // The 3D settings. Its attenuation points are items of the point list
+    // of the store.
+    data::SpatialDefinition spatial;
 };
 
 // The loaded event files: their events and the sounds that the events use.
@@ -218,6 +222,22 @@ class EventStore {
     }
     [[nodiscard]] std::span<const CurvePoint> points(const EventCurve& curve) const noexcept {
         return points_.span().subspan(curve.first_point, curve.point_count);
+    }
+
+    // The 3D settings of `event`, with its attenuation points.
+    [[nodiscard]] SpatialSettings spatial(const Event& event) const noexcept {
+        const data::SpatialDefinition& spatial = event.spatial;
+        return SpatialSettings{
+            .attenuation =
+                Attenuation{
+                    .kind = spatial.attenuation,
+                    .min_distance = spatial.min_distance,
+                    .max_distance = spatial.max_distance,
+                    .points = points_.span().subspan(spatial.first_point, spatial.point_count),
+                },
+            .doppler = spatial.doppler,
+            .cone = spatial.cone,
+        };
     }
 
     // The names of the parameters of all loaded events.

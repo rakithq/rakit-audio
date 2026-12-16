@@ -5,6 +5,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 
+using rakit::audio::AttenuationKind;
 using rakit::audio::CurvePoint;
 using rakit::audio::CurveTarget;
 using rakit::audio::Diagnostic;
@@ -36,6 +38,7 @@ using rakit::audio::data::EventFileDefinition;
 using rakit::audio::data::ParamDefinition;
 using rakit::audio::data::read_event_file;
 using rakit::audio::data::SoundSetDefinition;
+using rakit::audio::data::SpatialDefinition;
 using rakit::audio::data::TomlDocument;
 using rakit::audio::data::ValueDefinition;
 using rakit::test::CountingAllocator;
@@ -63,6 +66,8 @@ struct ReadResult {
     std::string curves;
     // The sound sets of each event, one line each (sets_text).
     std::string sets;
+    // The 3D settings of each 3D event, one line each (spatial_text).
+    std::string spatial;
 };
 
 std::string_view mode_name(rakit::audio::data::LoadMode mode) {
@@ -207,6 +212,37 @@ std::string sets_text(const EventFileDefinition& file, const EventDefinition& ev
     return text;
 }
 
+const char* attenuation_text(AttenuationKind kind) {
+    switch (kind) {
+    case AttenuationKind::inverse:
+        return "inverse";
+    case AttenuationKind::linear:
+        return "linear";
+    case AttenuationKind::points:
+        return "points";
+    }
+    return "?";
+}
+
+// "EVENT ATTENUATION MIN..MAX [X,Y...] doppler=D cone=INNER/OUTER/DB" for a
+// 3D event, nothing for a 2D event.
+std::string spatial_text(const EventFileDefinition& file, const EventDefinition& event) {
+    const SpatialDefinition& spatial = event.spatial;
+    if (!spatial.enabled) {
+        return {};
+    }
+    std::string text = std::string(event.name) + " " + attenuation_text(spatial.attenuation) + " " +
+                       number_text(spatial.min_distance) + ".." + number_text(spatial.max_distance);
+    for (std::uint32_t point = 0; point < spatial.point_count; ++point) {
+        const CurvePoint& value = file.points[spatial.first_point + point];
+        text += " " + number_text(value.x) + "," + number_text(value.y);
+    }
+    return text + " doppler=" + number_text(spatial.doppler) +
+           " cone=" + number_text(spatial.cone.inner_degrees) + "/" +
+           number_text(spatial.cone.outer_degrees) + "/" +
+           number_text(spatial.cone.outer_volume_db) + "\n";
+}
+
 ReadResult read(std::string_view text) {
     CountingAllocator allocator;
     const rkau_allocator callbacks = allocator.interface();
@@ -223,6 +259,7 @@ ReadResult read(std::string_view text) {
             .params = {},
             .curves = {},
             .sets = {},
+            .spatial = {},
         };
     }
     ReadResult result;
@@ -244,6 +281,7 @@ ReadResult read(std::string_view text) {
         result.params += params_text(file, event);
         result.curves += curves_text(file, event);
         result.sets += sets_text(file, event);
+        result.spatial += spatial_text(file, event);
     }
     result.status = read_result ? "ok" : "invalid";
     return result;
@@ -909,4 +947,107 @@ TEST_CASE("event reader gives an error for a range end that does not fit in a fl
     CHECK(errors("[0, 1e39]") ==
           "invalid\nerror 3:22 the values of 'range' must fit in a float (at most 3.4e38)\n");
     CHECK(errors("[-3.4e38, 3.4e38]") == "ok\n");
+}
+
+TEST_CASE("event reader reads the 3D settings of a spatial table") {
+    const ReadResult result = read("[events.flat]\nsounds = ['a.wav']\n"
+                                   "[events.near]\nsounds = ['a.wav']\n"
+                                   "spatial = {}\n"
+                                   "[events.bee]\nsounds = ['bee.wav']\n"
+                                   "[events.bee.spatial]\n"
+                                   "min_distance = 0.5\n"
+                                   "max_distance = 40\n"
+                                   "attenuation = 'linear'\n"
+                                   "doppler = 2.5\n"
+                                   "cone_inner_degrees = 60\n"
+                                   "cone_outer_degrees = 180\n"
+                                   "cone_outer_volume_db = -12\n"
+                                   "[events.horn]\nsounds = ['horn.wav']\n"
+                                   "spatial.attenuation = [[0, 0], [10, -6.5], [50, -96]]\n"
+                                   "spatial.doppler = 0\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.spatial == "near inverse 1..100 doppler=1 cone=360/360/0\n"
+                            "bee linear 0.5..40 doppler=2.5 cone=60/180/-12\n"
+                            "horn points 1..100 0,0 10,-6.5 50,-96 doppler=0 cone=360/360/0\n");
+}
+
+TEST_CASE("event reader gives an error with a place for bad 3D settings") {
+    const auto errors = [](std::string_view spatial) {
+        const ReadResult result =
+            read("[events.a]\nsounds = ['a.wav']\n[events.a.spatial]\n" + std::string(spatial));
+        return result.status + "\n" + result.diagnostics;
+    };
+    CHECK(errors("min_distance = 0\n") ==
+          "invalid\nerror 4:16 'min_distance' must be a distance more than 0\n");
+    CHECK(errors("max_distance = 'far'\n") ==
+          "invalid\nerror 4:16 'max_distance' must be a distance more than 0\n");
+    CHECK(errors("max_distance = inf\n") ==
+          "invalid\nerror 4:16 'max_distance' must be a distance more than 0\n");
+    CHECK(errors("min_distance = 200\n") == "invalid\nerror 4:1 'max_distance' must be more than "
+                                            "'min_distance' (the defaults are 1 and 100)\n");
+    CHECK(errors("min_distance = 5\nmax_distance = 5\n") ==
+          "invalid\nerror 5:1 'max_distance' must be more than 'min_distance' (the defaults are 1 "
+          "and 100)\n");
+    CHECK(errors("attenuation = 'log'\n") ==
+          "invalid\nerror 4:15 'attenuation' must be 'inverse', 'linear' or a list of "
+          "[distance, dB] points\n");
+    CHECK(errors("attenuation = []\n") ==
+          "invalid\nerror 4:15 'attenuation' must be 'inverse', 'linear' or a list of "
+          "[distance, dB] points\n");
+    CHECK(errors("attenuation = [[1, 0, 2]]\n") ==
+          "invalid\nerror 4:16 'attenuation' must be 'inverse', 'linear' or a list of "
+          "[distance, dB] points\n");
+    CHECK(errors("attenuation = [[-1, 0]]\n") ==
+          "invalid\nerror 4:16 each distance of 'attenuation' must be 0 or more\n");
+    CHECK(errors("attenuation = [[1, 0], [1, -6]]\n") ==
+          "invalid\nerror 4:24 the distances of 'attenuation' must go up\n");
+    CHECK(errors("attenuation = [[1, 1]]\n") ==
+          "invalid\nerror 4:16 each dB of 'attenuation' must be from -96 to 0\n");
+    CHECK(errors("attenuation = [[1, nan]]\n") ==
+          "invalid\nerror 4:16 each dB of 'attenuation' must be from -96 to 0\n");
+    CHECK(errors("attenuation = [[1, 0]]\nmin_distance = 2\nmax_distance = 9\n") ==
+          "invalid\nerror 5:1 'min_distance' is not used with attenuation points\n"
+          "error 6:1 'max_distance' is not used with attenuation points\n");
+    CHECK(errors("doppler = 11\n") ==
+          "invalid\nerror 4:11 'doppler' must be a number from 0 to 10\n");
+    CHECK(errors("doppler = -0.5\n") ==
+          "invalid\nerror 4:11 'doppler' must be a number from 0 to 10\n");
+    CHECK(errors("cone_inner_degrees = 361\n") ==
+          "invalid\nerror 4:22 'cone_inner_degrees' must be a number from 0 to 360\n");
+    CHECK(errors("cone_outer_degrees = true\n") ==
+          "invalid\nerror 4:22 'cone_outer_degrees' must be a number from 0 to 360\n");
+    CHECK(errors("cone_outer_volume_db = 3\n") ==
+          "invalid\nerror 4:24 'cone_outer_volume_db' must be a number from -96 to 0\n");
+    CHECK(errors("cone_outer_degrees = 90\n") ==
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees' "
+          "(the default of each is 360)\n");
+    CHECK(errors("doppler = nan\n") ==
+          "invalid\nerror 4:11 'doppler' must be a number from 0 to 10\n");
+    CHECK(errors("cone_inner_degrees = 90.5\ncone_outer_degrees = 90\n") ==
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees' (the "
+          "default of each is 360)\n");
+    CHECK(errors("cone_inner_degrees = 90\ncone_outer_degrees = 45\n") ==
+          "invalid\nerror 4:1 'cone_inner_degrees' must not be more than 'cone_outer_degrees' (the "
+          "default of each is 360)\n");
+    CHECK(read("[events.a]\nsounds = ['a.wav']\nspatial = 3\n").diagnostics ==
+          "error 3:11 'spatial' must be a table\n");
+}
+
+TEST_CASE("event reader warns about an unknown key of a spatial table") {
+    const ReadResult result =
+        read("[events.a]\nsounds = ['a.wav']\nspatial = { rolloff = 2, doppler = 0.5 }\n");
+    CHECK(result.status == "ok");
+    CHECK(result.diagnostics == "warning 3:13 unknown key 'rolloff'\n");
+    CHECK(result.spatial == "a inverse 1..100 doppler=0.5 cone=360/360/0\n");
+}
+
+TEST_CASE("event reader gives an error for more than 64 attenuation points") {
+    std::string points = "[[0, 0]";
+    for (int distance = 1; distance < 65; ++distance) {
+        points += ", [" + std::to_string(distance) + ", -1]";
+    }
+    const ReadResult result =
+        read("[events.a]\nsounds = ['a.wav']\nspatial.attenuation = " + points + "]\n");
+    CHECK(result.diagnostics == "error 3:23 'attenuation' can have at most 64 points\n");
 }
