@@ -176,6 +176,21 @@ float safe_sample(float value) noexcept {
     return std::clamp(value, -max_float_sample, max_float_sample);
 }
 
+void copy_safe_samples(const float* from, std::size_t count, float* out) noexcept {
+    // Almost all sounds have only safe samples. A loop with no branches finds
+    // that out for many samples at a time. The comparison is false for a
+    // value that is not a number.
+    std::uint32_t unsafe = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        unsafe |= std::abs(from[index]) <= max_float_sample ? 0U : 1U;
+    }
+    if (unsafe == 0) {
+        std::copy_n(from, count, out);
+        return;
+    }
+    std::transform(from, from + count, out, safe_sample);
+}
+
 DecodedSound::DecodedSound(DecodedSound&& other) noexcept
     : allocator_(other.allocator_), tag_(other.tag_),
       samples_(std::exchange(other.samples_, nullptr)),

@@ -165,6 +165,26 @@ TEST_CASE("a looped vorbis event plays until a stop") {
     CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
 }
 
+TEST_CASE("compressed vorbis sounds with the same encoder settings share their tables") {
+    // The bytes that the sounds of an event file use, or 0 after an error.
+    const auto sound_bytes = [](std::string_view sounds) -> std::size_t {
+        TestHost host;
+        host.files.add("events.toml", "[events.a]\nsounds = [" + std::string(sounds) + "]\n");
+        const std::string sound = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+        host.files.add("one.ogg", sound);
+        host.files.add("two.ogg", sound);
+        const Context context(host.context_desc());
+        return context.ok() && load(context.get(), "events.toml") == RKAU_OK
+                   ? host.allocator.live_bytes(RKAU_MEMORY_TAG_SOUND)
+                   : 0;
+    };
+    const std::size_t one = sound_bytes("'one.ogg'");
+    const std::size_t two = sound_bytes("'one.ogg', 'two.ogg'");
+    CHECK(two > one);
+    // The tables are most of the memory of a sound.
+    CHECK(two - one < one / 4);
+}
+
 TEST_CASE("a compressed vorbis sound keeps the host file until the context is destroyed") {
     TestHost host;
     add_loop_event(host, "");
@@ -240,25 +260,6 @@ TEST_CASE("a broken vorbis file is a load warning in each load mode that reads i
               "the end of its Vorbis headers\n");
         CHECK(host.files.live_files() == 0);
     }
-}
-
-TEST_CASE("a compressed play gives POOL_FULL when no decoder is free, until a sound ends") {
-    TestHost host;
-    add_loop_event(host, "");
-    rkau_context_desc desc = host.context_desc();
-    desc.max_decoders = 1;
-    const Context context(desc);
-    REQUIRE(context.ok());
-    REQUIRE(load(context.get(), "music/events.toml") == RKAU_OK);
-    const rkau_event_id music = find(context.get(), "music");
-    REQUIRE(rkau_event_play(context.get(), music, nullptr) == RKAU_OK);
-    rkau_instance second = 99;
-    CHECK(rkau_event_play(context.get(), music, &second) == RKAU_ERROR_POOL_FULL);
-    CHECK(second == 0);
-    rkau_context_update(context.get(), 0.0F);
-    render(context.get(), 13000);
-    rkau_context_update(context.get(), 0.0F);
-    CHECK(rkau_event_play(context.get(), music, nullptr) == RKAU_OK);
 }
 
 TEST_CASE("the load mode stream with no stream interface loads the sound as compressed") {

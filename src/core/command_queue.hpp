@@ -17,6 +17,9 @@ class BusGraph;
 struct VoiceStart {
     // Where the frames come from: decoded samples, a decoder or a stream.
     SourceStart source;
+    // For make_real: the voice still owns the reader memory that it had when
+    // it became virtual.
+    bool keeps_reader = false;
     // The step of the play position for each output frame, as a 32.32
     // fixed-point number of frames of the sound.
     std::uint64_t step = 0;
@@ -30,6 +33,9 @@ struct VoiceStart {
     float high_pass_hz = 0.0F;
     std::uint32_t fade_in_frames = 0;
     bool loop = false;
+    // False for a voice that starts virtual: it moves its position on and
+    // makes no sound, until make_real.
+    bool real = true;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     // The marker points that the voice gives notifications for, and the
@@ -40,8 +46,7 @@ struct VoiceStart {
 };
 
 enum class CommandType : std::uint8_t {
-    // Start the sound of `start` on `voice`. A voice that plays stops at
-    // once for it.
+    // Start the sound of `start` on `voice`, which plays nothing.
     start,
     // Fade `voice` out over `fade_frames` frames, then stop it.
     stop,
@@ -61,6 +66,14 @@ enum class CommandType : std::uint8_t {
     // Only a playing instance sends it, after its start: the commands of a
     // voice come in order, so it is for the sound that the voice plays.
     set_values,
+    // Fade `voice` out over the ramp of the mixer, then let it go on with no
+    // sound: it is virtual. The mixer then writes `leave_number` to the
+    // "left" value of the voice, and does not use its source any more.
+    make_virtual,
+    // Play `voice` again at the position that it has, with the source and
+    // all values of `start`. A voice that still fades out for a make_virtual
+    // fades in again.
+    make_real,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -70,6 +83,8 @@ struct Command {
     // Start: the number of this start, which the mixer writes to the
     // "finished" value of the voice when the voice stops.
     std::uint32_t start_number = 0;
+    // Make virtual: the number of this change.
+    std::uint32_t leave_number = 0;
     VoiceStart start;
     // Stop: the frames of the fade out. Set bus ducking and set bus value:
     // the frames of the ramp.

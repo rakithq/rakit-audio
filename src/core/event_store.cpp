@@ -1,6 +1,7 @@
 #include "core/event_store.hpp"
 
 #include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/array.hpp"
@@ -64,7 +65,7 @@ void link_data(Sound& sound) noexcept {
         data.ima = sound.ima;
     } else if (!sound.file.empty()) {
         data.kind = SourceKind::vorbis;
-        data.file = sound.file;
+        data.vorbis = &sound.vorbis;
     } else if (mode_of_key(sound.key.view()) == data::LoadMode::stream) {
         data.kind = SourceKind::stream;
         data.path = sound.path();
@@ -86,18 +87,21 @@ std::size_t folder_length(std::string_view path) noexcept {
 } // namespace
 
 EventStore::EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept
-    : allocator_(allocator), settings_(settings), sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
-      events_(allocator, RKAU_MEMORY_TAG_EVENT), variants_(allocator, RKAU_MEMORY_TAG_EVENT),
-      files_(allocator, RKAU_MEMORY_TAG_EVENT), params_(allocator, RKAU_MEMORY_TAG_EVENT),
-      value_numbers_(allocator, RKAU_MEMORY_TAG_EVENT), curves_(allocator, RKAU_MEMORY_TAG_EVENT),
-      points_(allocator, RKAU_MEMORY_TAG_EVENT), sets_(allocator, RKAU_MEMORY_TAG_EVENT),
-      param_names_(allocator),
+    : allocator_(allocator), settings_(settings), setups_(allocator, RKAU_MEMORY_TAG_EVENT),
+      sounds_(allocator, RKAU_MEMORY_TAG_EVENT), events_(allocator, RKAU_MEMORY_TAG_EVENT),
+      variants_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT),
+      params_(allocator, RKAU_MEMORY_TAG_EVENT), value_numbers_(allocator, RKAU_MEMORY_TAG_EVENT),
+      curves_(allocator, RKAU_MEMORY_TAG_EVENT), points_(allocator, RKAU_MEMORY_TAG_EVENT),
+      sets_(allocator, RKAU_MEMORY_TAG_EVENT), param_names_(allocator),
       event_names_(allocator, RKAU_MEMORY_TAG_EVENT, EventName{.events = &events_}),
       sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT, SoundPath{.sounds = &sounds_}) {}
 
 EventStore::~EventStore() {
     for (Sound* sound : sounds_.span()) {
         destroy_sound(sound);
+    }
+    for (codec::VorbisSetup* setup : setups_.span()) {
+        allocator_.destroy(setup, RKAU_MEMORY_TAG_SOUND);
     }
     for (Event& event : events_.span()) {
         release_text(event.name);
@@ -216,6 +220,7 @@ std::expected<void, Error> EventStore::add_events(std::string_view path,
     const LoadMark mark{
         .variants = variants_.size(),
         .sounds = sounds_.size(),
+        .setups = setups_.size(),
         .params = params_.size(),
         .values = value_numbers_.size(),
         .curves = curves_.size(),
@@ -442,6 +447,11 @@ void EventStore::undo_load(std::span<Event> added, const LoadMark& mark) noexcep
         }
     }
     sound_paths_.keep_first(sounds_before);
+    // The sounds that used the new setups are gone.
+    for (std::size_t index = mark.setups; index < setups_.size(); ++index) {
+        allocator_.destroy(setups_[index], RKAU_MEMORY_TAG_SOUND);
+    }
+    setups_.truncate(mark.setups);
 }
 
 std::expected<const Sound*, Error>
@@ -656,17 +666,64 @@ std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data:
             result = std::unexpected(decoded.error().error);
         }
     } else {
-        const std::expected<codec::VorbisDecoder, codec::VorbisFailure> decoder =
-            codec::VorbisDecoder::open(work, bytes);
-        if (decoder) {
-            sound.file = bytes;
+        std::expected<codec::VorbisFile, codec::VorbisFailure> file =
+            std::unexpected(codec::VorbisFailure{});
+        if (const std::expected<const codec::VorbisSetup*, codec::VorbisFailure> setup =
+                find_or_make_setup(bytes);
+            setup) {
+            file = codec::VorbisFile::open(bytes, **setup, work, allocator_, RKAU_MEMORY_TAG_SOUND);
         } else {
+            file = std::unexpected(setup.error());
+        }
+        // The setup of a file with such large blocks needs too much memory
+        // already. This check keeps a reader in its slot also when the
+        // decoder changes.
+        if (file && file->reader_memory_size() >
+                        codec::vorbis_reader_slot_size(settings_.decoder_memory_size)) {
+            file = std::unexpected(codec::VorbisFailure{
+                .error = Error::invalid_file,
+                .message = codec::vorbis_memory_message,
+            });
+        }
+        if (file) {
+            sound.file = bytes;
+            sound.vorbis = std::move(*file);
+        } else if (file.error().error == Error::invalid_file) {
             sound.problem = SoundProblem::undecodable;
-            sound.reason = decoder.error().message;
+            sound.reason = file.error().message;
+        } else {
+            result = std::unexpected(file.error().error);
         }
     }
     allocator_.deallocate_array(*memory, units, RKAU_MEMORY_TAG_TEMPORARY);
     return result;
+}
+
+std::expected<const codec::VorbisSetup*, codec::VorbisFailure>
+EventStore::find_or_make_setup(std::string_view bytes) noexcept {
+    for (const codec::VorbisSetup* setup : setups_.span()) {
+        if (setup->fits(bytes)) {
+            return setup;
+        }
+    }
+    std::expected<codec::VorbisSetup, codec::VorbisFailure> made = codec::VorbisSetup::make(
+        bytes, settings_.decoder_memory_size, allocator_, RKAU_MEMORY_TAG_SOUND);
+    if (!made) {
+        return std::unexpected(made.error());
+    }
+    const auto failure = [](Error error) noexcept {
+        return std::unexpected(codec::VorbisFailure{.error = error, .message = {}});
+    };
+    if (const std::expected<void, Error> reserved = setups_.reserve_more(1); !reserved) {
+        return failure(reserved.error());
+    }
+    const std::expected<codec::VorbisSetup*, Error> setup =
+        allocator_.create<codec::VorbisSetup>(RKAU_MEMORY_TAG_SOUND, std::move(*made));
+    if (!setup) {
+        return failure(setup.error());
+    }
+    setups_.push_back_within_capacity(*setup);
+    return *setup;
 }
 
 void EventStore::clear_sound(Sound& sound) const noexcept {

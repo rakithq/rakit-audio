@@ -149,3 +149,20 @@ for i in range(FRAMES):
     noise = (noise * 1103515245 + 12345) % 2147483648
     sweep.append(0.4 * math.sin(phase) + 0.05 * (noise / 1073741824.0 - 1.0))
 encode("vorbis_sweep_mono", 1, RATE, sweep, 6)
+
+# The sound of the render benchmark (benchmarks/capi/capi_benchmarks.cpp): the
+# clicks and the ring of a machine over quiet noise, mono, 44,100 Hz, 2
+# seconds, so that it has loud and quiet parts over the whole band, short and
+# long blocks, as the sounds of a game. Only the benchmark reads it.
+RATE = 44100
+FRAMES = 88200
+machine = []
+noise = 1
+for i in range(FRAMES):
+    noise = (noise * 1103515245 + 12345) % 2147483648
+    hiss = noise / 1073741824.0 - 1.0
+    beat = (i % 11025) / RATE
+    ring = sum(tone(frequency, RATE, i) for frequency in (180.0, 433.0, 1210.0, 2950.0))
+    machine.append(0.4 * hiss * math.exp(-60.0 * beat) +
+                   0.1 * ring * math.exp(-9.0 * beat) + 0.02 * hiss)
+encode("vorbis_machine_mono", 1, RATE, machine, 5)

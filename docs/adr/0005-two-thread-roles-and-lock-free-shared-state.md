@@ -36,7 +36,9 @@ game thread, the audio device and its callback thread.
    producer, one consumer), a marker notification queue from the audio
    thread to the game thread, one "finished" value for each voice slot, one
    ring of stream blocks for each active stream, and a block of debug data
-   that the audio thread writes and the game thread reads.
+   that the audio thread writes and the game thread reads. Each voice slot
+   also has a "left" value from the audio thread and the step of a virtual
+   voice from the game thread (amended 2026-12-16, ADR 0016).
 3. No function takes a lock, waits, or allocates memory on the audio thread.
    A full queue never blocks. A full queue from the audio thread drops the
    new item and counts the drop in the debug data. The command queue from

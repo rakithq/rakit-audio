@@ -423,7 +423,27 @@ TEST_CASE("mix source limiter keeps loud compressed and streamed voices under th
     rkau_context_destroy(context);
 }
 
-TEST_CASE("mix source steal of a waiting stream voice on a paused bus ends it and closes it") {
+namespace {
+
+rkau_instance_state state_of(rkau_context* context, rkau_instance instance) {
+    rkau_instance_state state = 99;
+    rkau_instance_get_state(context, instance, &state);
+    return state;
+}
+
+// Updates and renders `count` blocks of 256 frames, and gives the last one.
+std::vector<float> run_blocks(rkau_context* context, int count) {
+    std::vector<float> block(std::size_t{256} * 2);
+    for (int step = 0; step < count; ++step) {
+        rkau_context_update(context, 0.0F);
+        rkau_context_render(context, block.data(), 256);
+    }
+    return block;
+}
+
+} // namespace
+
+TEST_CASE("mix source stream that waits on a paused bus keeps its voice and plays later") {
     TestHost host;
     const std::string ramp = ramp_wav();
     host.files.add("ramp.wav", ramp);
@@ -442,22 +462,21 @@ TEST_CASE("mix source steal of a waiting stream voice on a paused bus ends it an
     REQUIRE(rkau_bus_set_paused(context, steps, 1) == RKAU_OK);
     const rkau_instance waiting = play_event(context, "low");
     REQUIRE(waiting != 0);
-    std::vector<float> block(std::size_t{256} * 2);
-    for (int step = 0; step < 4; ++step) {
-        rkau_context_update(context, 0.0F);
-        rkau_context_render(context, block.data(), 256);
-    }
-    CHECK(peak(block) == 0.0F);
-    REQUIRE(play_event(context, "high") != 0);
-    rkau_context_update(context, 0.0F);
-    rkau_context_render(context, block.data(), 256);
-    // The new instance plays on the menu bus from its first frame.
-    CHECK(std::abs(block[0] - ramp_at(0)) < 1e-9F);
-    rkau_context_update(context, 0.0F);
-    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
-    CHECK(rkau_instance_get_state(context, waiting, &state) == RKAU_OK);
-    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+    const rkau_instance high = play_event(context, "high");
+    REQUIRE(high != 0);
+    CHECK(peak(run_blocks(context, 4)) == 0.0F);
+    CHECK(state_of(context, waiting) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(state_of(context, high) == RKAU_INSTANCE_STATE_VIRTUAL);
+    REQUIRE(rkau_bus_set_paused(context, steps, 0) == RKAU_OK);
+    const std::vector<float> block = run_blocks(context, 1);
+    // The stream plays from its first frame, after the fade in of the bus.
+    // Both buses above it have -6 dB.
+    const auto volume = static_cast<float>(std::pow(10.0, -12.0 / 20.0));
+    CHECK(std::abs(block[std::size_t{250} * 2] - (volume * ramp_at(250))) < 1e-7F);
+    REQUIRE(rkau_instance_stop(context, waiting, 0.0F) == RKAU_OK);
+    run_blocks(context, 2);
     CHECK(host.streams.open_streams() == 0);
+    CHECK(state_of(context, high) == RKAU_INSTANCE_STATE_PLAYING);
     rkau_context_destroy(context);
     CHECK(host.allocator.live_allocations() == 0);
 }

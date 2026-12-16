@@ -1,5 +1,7 @@
 #pragma once
 
+#include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/array.hpp"
@@ -55,6 +57,8 @@ struct Sound {
     // mode, from the host file interface. The host gets them back when the
     // context is destroyed.
     std::string_view file;
+    // The Vorbis file in `file`.
+    codec::VorbisFile vorbis;
     // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
     ImaSound ima;
     // The markers of a WAV file in the decoded or the compressed mode, and
@@ -256,6 +260,9 @@ class EventStore {
                                                         Sound& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    // The setup for the Vorbis file `bytes`: one that fits, or a new one.
+    [[nodiscard]] std::expected<const codec::VorbisSetup*, codec::VorbisFailure>
+    find_or_make_setup(std::string_view bytes) noexcept;
     // Keeps the IMA ADPCM WAV file `bytes` for the compressed mode in
     // `sound`. False when the file is not an IMA ADPCM file that can play:
     // the decoded mode then reads it.
@@ -300,6 +307,7 @@ class EventStore {
     struct LoadMark {
         std::size_t variants = 0;
         std::size_t sounds = 0;
+        std::size_t setups = 0;
         std::size_t params = 0;
         std::size_t values = 0;
         std::size_t curves = 0;
@@ -332,6 +340,10 @@ class EventStore {
 
     HostAllocator allocator_;
     SoundSettings settings_;
+    // The setup tables of the Vorbis files, one for each kind of encoder
+    // settings. They stay until the destroy: few games have more than a few
+    // kinds.
+    Array<codec::VorbisSetup*> setups_;
     Array<Sound*> sounds_;
     Array<Event> events_;
     // The variants of all events.

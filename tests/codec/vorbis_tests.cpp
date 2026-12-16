@@ -2,6 +2,7 @@
 // ways that the three load modes use it. The expected samples come from the
 // libvorbis decoder (tests/golden/make_vorbis_fixtures.py).
 #include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -11,6 +12,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +20,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using rakit::audio::Error;
@@ -26,7 +29,10 @@ using rakit::audio::codec::decode_vorbis;
 using rakit::audio::codec::DecodedSound;
 using rakit::audio::codec::VorbisDecoder;
 using rakit::audio::codec::VorbisFailure;
+using rakit::audio::codec::VorbisFile;
 using rakit::audio::codec::VorbisPacket;
+using rakit::audio::codec::VorbisReader;
+using rakit::audio::codec::VorbisSetup;
 using rakit::test::CountingAllocator;
 using rakit::test::max_difference;
 using rakit::test::WavAudio;
@@ -264,4 +270,166 @@ TEST_CASE("vorbis decode reports a failed allocation of the samples") {
                       HostAllocator(callbacks), sound_tag);
     REQUIRE(!sound.has_value());
     CHECK(sound.error().error == Error::out_of_memory);
+}
+
+namespace {
+
+// Decodes `file` with `reader` from its next packet to the end.
+std::vector<float> decode_rest(VorbisReader& reader, const VorbisFile& file) {
+    std::vector<float> samples;
+    for (;;) {
+        const VorbisPacket packet = reader.next();
+        if (packet.bytes_used == 0) {
+            return samples;
+        }
+        append(samples, packet, file.channel_count());
+    }
+}
+
+// The setup and the file of `bytes`, in memory from `allocator`.
+struct OpenFile {
+    OpenFile(std::string_view bytes, const HostAllocator& allocator) {
+        WorkMemory work(default_memory);
+        std::expected<VorbisSetup, VorbisFailure> made_setup =
+            VorbisSetup::make(bytes, default_memory, allocator, sound_tag);
+        REQUIRE(made_setup.has_value());
+        setup = std::move(*made_setup);
+        std::expected<VorbisFile, VorbisFailure> made_file =
+            VorbisFile::open(bytes, setup, work.span(), allocator, sound_tag);
+        REQUIRE(made_file.has_value());
+        file = std::move(*made_file);
+    }
+    VorbisSetup setup;
+    VorbisFile file;
+};
+
+constexpr std::array<std::string_view, 4> file_names = {
+    "input_vorbis_tone_mono.ogg",
+    "input_vorbis_chord_stereo.ogg",
+    "input_vorbis_loop_stereo.ogg",
+    "input_vorbis_sweep_mono.ogg",
+};
+
+} // namespace
+
+TEST_CASE("vorbis reader with shared tables gives the same samples as a decoder of its own") {
+    CountingAllocator counter;
+    const rkau_allocator callbacks = counter.interface();
+    const HostAllocator allocator(callbacks);
+    for (const std::string_view name : file_names) {
+        const std::string bytes = rakit::test::golden_bytes(name);
+        WorkMemory memory(default_memory);
+        const std::expected<VorbisDecoder, VorbisFailure> decoder =
+            VorbisDecoder::open(memory.span(), bytes);
+        REQUIRE(decoder.has_value());
+        const std::vector<float> wanted = decode_whole(*decoder, bytes);
+
+        const OpenFile open(bytes, allocator);
+        CHECK(open.file.channel_count() == decoder->channel_count());
+        CHECK(open.file.sample_rate() == decoder->sample_rate());
+        CHECK(open.file.frame_count() * open.file.channel_count() == wanted.size());
+        // Two readers in turns: one does not change what the other gives.
+        WorkMemory first_memory(open.file.reader_memory_size());
+        WorkMemory second_memory(open.file.reader_memory_size());
+        VorbisReader first;
+        VorbisReader second;
+        first.start(open.file, first_memory.span());
+        CHECK(first.next().bytes_used > 0);
+        second.start(open.file, second_memory.span());
+        CHECK(decode_rest(second, open.file) == wanted);
+        first.seek(0);
+        CHECK(decode_rest(first, open.file) == wanted);
+    }
+    CHECK(counter.live_allocations() == 0);
+    CHECK(counter.errors() == 0);
+}
+
+TEST_CASE("vorbis reader needs much less memory than a decoder of its own") {
+    CountingAllocator counter;
+    const rkau_allocator callbacks = counter.interface();
+    const OpenFile open(rakit::test::golden_bytes("input_vorbis_tone_mono.ogg"),
+                        HostAllocator(callbacks));
+    CHECK(open.file.reader_memory_size() > 0);
+    CHECK(open.file.reader_memory_size() <= std::size_t{32} * 1024);
+}
+
+TEST_CASE("vorbis reader goes to any frame with the samples of a decode from the start") {
+    CountingAllocator counter;
+    const rkau_allocator callbacks = counter.interface();
+    for (const std::string_view name : file_names) {
+        const std::string bytes = rakit::test::golden_bytes(name);
+        const OpenFile open(bytes, HostAllocator(callbacks));
+        const std::uint32_t channels = open.file.channel_count();
+        WorkMemory memory(open.file.reader_memory_size());
+        VorbisReader reader;
+        reader.start(open.file, memory.span());
+        const std::vector<float> wanted = decode_rest(reader, open.file);
+        const std::uint64_t frames = open.file.frame_count();
+        for (std::uint64_t frame = 0; frame < frames; frame += 701) {
+            reader.seek(frame);
+            const std::vector<float> rest = decode_rest(reader, open.file);
+            // The reader starts at the packet that has the frame.
+            REQUIRE(rest.size() / channels >= frames - frame);
+            CHECK(reader.seek(frame) == (rest.size() / channels) - (frames - frame));
+            CHECK(std::equal(rest.rbegin(), rest.rend(), wanted.rbegin()));
+        }
+        reader.seek(frames - 1);
+        CHECK(!decode_rest(reader, open.file).empty());
+        reader.seek(frames);
+        CHECK(decode_rest(reader, open.file).empty());
+    }
+}
+
+TEST_CASE("vorbis setup fits each file with the same encoder settings, and no other file") {
+    CountingAllocator counter;
+    const rkau_allocator callbacks = counter.interface();
+    const HostAllocator allocator(callbacks);
+    const std::string sweep = rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg");
+    const OpenFile open(sweep, allocator);
+    CHECK(open.setup.fits(sweep));
+    // The same encoder, but another quality, and another channel count.
+    CHECK(!open.setup.fits(rakit::test::golden_bytes("input_vorbis_tone_mono.ogg")));
+    CHECK(!open.setup.fits(rakit::test::golden_bytes("input_vorbis_chord_stereo.ogg")));
+    CHECK(!open.setup.fits(std::string_view(sweep).substr(0, 100)));
+    CHECK(!open.setup.fits("OggS"));
+    // Another sound with the same settings: the headers, then the audio from
+    // the second page on.
+    WorkMemory work(default_memory);
+    const std::expected<VorbisDecoder, VorbisFailure> header =
+        VorbisDecoder::open(work.span(), sweep);
+    REQUIRE(header.has_value());
+    const std::size_t second_page = sweep.find("OggS", header->header_size() + 1);
+    REQUIRE(second_page != std::string::npos);
+    const std::string other = sweep.substr(0, header->header_size()) + sweep.substr(second_page);
+    const std::vector<float> wanted = decode_whole(*header, other);
+    REQUIRE(!wanted.empty());
+    CHECK(open.setup.fits(other));
+    const std::expected<VorbisFile, VorbisFailure> file =
+        VorbisFile::open(other, open.setup, work.span(), allocator, sound_tag);
+    REQUIRE(file.has_value());
+    WorkMemory memory(file->reader_memory_size());
+    VorbisReader reader;
+    reader.start(*file, memory.span());
+    CHECK(decode_rest(reader, *file) == wanted);
+}
+
+TEST_CASE("vorbis setup and file report a failed allocation") {
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_tone_mono.ogg");
+    CountingAllocator counter;
+    const rkau_allocator callbacks = counter.interface();
+    const HostAllocator allocator(callbacks);
+    counter.fail_after(0);
+    const std::expected<VorbisSetup, VorbisFailure> setup =
+        VorbisSetup::make(bytes, default_memory, allocator, sound_tag);
+    REQUIRE(!setup.has_value());
+    CHECK(setup.error().error == Error::out_of_memory);
+    counter.fail_after(1);
+    const std::expected<VorbisSetup, VorbisFailure> made =
+        VorbisSetup::make(bytes, default_memory, allocator, sound_tag);
+    REQUIRE(made.has_value());
+    WorkMemory work(default_memory);
+    const std::expected<VorbisFile, VorbisFailure> file =
+        VorbisFile::open(bytes, *made, work.span(), allocator, sound_tag);
+    REQUIRE(!file.has_value());
+    CHECK(file.error().error == Error::out_of_memory);
 }

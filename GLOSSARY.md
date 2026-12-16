@@ -27,7 +27,7 @@ One of several sound files that a sound event can pick from. The pick is random,
 _Avoid_: Sample, clip
 
 **Priority**:
-A number from 0 to 255 of a sound event. When all voices play, a new instance takes the voice of an instance with a lower priority.
+A number from 0 to 255 of a sound event. When there are more instances than voices, the ones with the highest priority get a voice, and the others get a virtual voice.
 _Avoid_: Importance, weight
 
 **Instance limit**:
@@ -65,7 +65,7 @@ One sound file that the mixer plays now. An event instance can have more than on
 _Avoid_: Channel, source
 
 **Virtual voice**:
-A voice that keeps its play position but makes no sound, because it is too quiet or has a low priority.
+A voice that moves its play position on but makes no sound, because it is too quiet or has a low priority. On a paused bus, its position waits for the resume.
 _Avoid_: Muted voice, culled voice
 
 **Bus**:

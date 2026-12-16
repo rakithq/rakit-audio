@@ -248,6 +248,13 @@ void VoiceFilter::set(double low_pass_hz, double high_pass_hz) noexcept {
     ramp_left_ = static_cast<std::uint32_t>(std::ceil(octaves)) * ramp_frames_;
 }
 
+bool VoiceFilter::has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept {
+    const auto has = [this](const Stage& stage, double cutoff_hz) noexcept {
+        return stage.on ? stage.target == clamp_cutoff(cutoff_hz) : cutoff_hz <= 0.0;
+    };
+    return has(low_, low_pass_hz) && has(high_, high_pass_hz);
+}
+
 void VoiceFilter::glide(std::uint32_t frames) noexcept {
     // The part of the distance in octaves that these frames cover.
     const double part = static_cast<double>(frames) / static_cast<double>(ramp_left_);

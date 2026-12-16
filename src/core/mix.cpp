@@ -117,12 +117,14 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
     memory_ = memory;
     bus_count_ = static_cast<std::uint32_t>(memory.bus_count);
     const std::span<std::uint16_t> parents(parents_);
+    const std::span<float> file_gains(file_gains_);
     for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
         names_.insert(bus);
         // The master bus has no parent: it is its own here.
         const std::uint32_t parent = definition.buses[bus].parent;
         parents[bus] =
             static_cast<std::uint16_t>(parent == data::BusDefinition::no_bus ? 0 : parent);
+        file_gains[bus] = gain_of_db(definition.buses[bus].volume_db);
     }
     find_paused_buses();
     graph_ = BusGraph(std::span(memory.buses, memory.bus_count),
@@ -481,6 +483,24 @@ void Mix::find_paused_buses() noexcept {
     for (std::uint32_t bus = 0; bus < bus_count_; ++bus) {
         paused[bus] = wanted[bus] || (bus != 0 && paused[parents[bus]]);
     }
+}
+
+std::span<const float> Mix::find_bus_gains() noexcept {
+    const std::span<float> gains = std::span(bus_gains_).first(bus_count_);
+    std::copy_n(file_gains_.begin(), bus_count_, gains.begin());
+    snapshots_.set_volumes(gains);
+    ducking_.apply(gains);
+    // Each parent and each target of a send comes before the bus, and the
+    // master bus is its own parent.
+    const std::span<const std::uint16_t> parents(parents_);
+    for (std::uint32_t bus = 1; bus < bus_count_; ++bus) {
+        float loudest = gains[parents[bus]];
+        for (const BusSend& send : std::span(memory_.buses, memory_.bus_count)[bus].sends) {
+            loudest = std::max(loudest, send.gain * gains[send.target]);
+        }
+        gains[bus] *= loudest;
+    }
+    return gains;
 }
 
 void Mix::step_ducking(std::span<bool> playing, double seconds) noexcept {

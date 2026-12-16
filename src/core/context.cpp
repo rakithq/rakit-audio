@@ -1,6 +1,7 @@
 #include "core/context.hpp"
 
 #include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
@@ -36,6 +37,20 @@
 namespace rakit::audio {
 namespace {
 
+// The bytes of the decoder slot of a stream: decoder_memory_size, rounded up
+// to whole memory units.
+std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
+    return codec::vorbis_memory_units(settings.decoder_memory_size) *
+           sizeof(codec::VorbisMemoryUnit);
+}
+
+// The bytes of the reader slot of a Vorbis file in memory, in whole memory
+// units.
+std::size_t reader_slot_size(const ContextSettings& settings) noexcept {
+    return codec::vorbis_memory_units(codec::vorbis_reader_slot_size(decoder_slot_size(settings))) *
+           sizeof(codec::VorbisMemoryUnit);
+}
+
 // The pools of a context, made one by one. On failure, the destructor
 // releases the ones that it has.
 class PoolMaker {
@@ -59,17 +74,17 @@ class PoolMaker {
         }
         pools_.instances = std::span(*instances, settings.max_instances);
         const std::expected<VoiceSlot*, Error> voices =
-            allocator_.create_array<VoiceSlot>(settings.max_voices, RKAU_MEMORY_TAG_POOL);
+            allocator_.create_array<VoiceSlot>(settings.max_instances, RKAU_MEMORY_TAG_POOL);
         if (!voices) {
             return std::unexpected(voices.error());
         }
-        pools_.voices = std::span(*voices, settings.max_voices);
-        const std::expected<std::uint32_t*, Error> free_voices =
-            allocator_.allocate_array<std::uint32_t>(settings.max_voices, RKAU_MEMORY_TAG_POOL);
-        if (!free_voices) {
-            return std::unexpected(free_voices.error());
+        pools_.voices = std::span(*voices, settings.max_instances);
+        const std::expected<VoiceRank*, Error> ranks =
+            allocator_.create_array<VoiceRank>(settings.max_instances, RKAU_MEMORY_TAG_POOL);
+        if (!ranks) {
+            return std::unexpected(ranks.error());
         }
-        pools_.free_voices = std::span(*free_voices, settings.max_voices);
+        pools_.ranks = std::span(*ranks, settings.max_instances);
         // The queue needs a power of two (CommandQueue).
         const std::uint32_t command_count = std::bit_ceil(settings.max_commands);
         const std::expected<Command*, Error> commands =
@@ -93,29 +108,22 @@ class PoolMaker {
 
     // The decoder and stream memory.
     std::expected<void, Error> make_sources(const ContextSettings& settings) noexcept {
-        const std::size_t units = codec::vorbis_memory_units(settings.decoder_memory_size);
-        if (units > std::numeric_limits<std::size_t>::max() / settings.max_decoders) {
-            return std::unexpected(Error::out_of_memory);
+        if (const std::expected<void, Error> decoders =
+                make_decoders(reader_slot_size(settings), settings.max_decoders, pools_.decoders);
+            !decoders) {
+            return decoders;
         }
-        const std::expected<codec::VorbisMemoryUnit*, Error> decoders =
-            allocator_.allocate_array<codec::VorbisMemoryUnit>(units * settings.max_decoders,
-                                                               RKAU_MEMORY_TAG_POOL);
-        if (!decoders) {
-            return std::unexpected(decoders.error());
+        if (const std::expected<void, Error> decoders = make_decoders(
+                decoder_slot_size(settings), settings.max_streams, pools_.stream_decoders);
+            !decoders) {
+            return decoders;
         }
-        pools_.decoders = std::span(*decoders, units * settings.max_decoders);
         const std::expected<std::uint32_t*, Error> free_decoders =
             allocator_.allocate_array<std::uint32_t>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
         if (!free_decoders) {
             return std::unexpected(free_decoders.error());
         }
         pools_.free_decoders = std::span(*free_decoders, settings.max_decoders);
-        const std::expected<Retired*, Error> retired =
-            allocator_.create_array<Retired>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
-        if (!retired) {
-            return std::unexpected(retired.error());
-        }
-        pools_.retired_decoders = std::span(*retired, settings.max_decoders);
         const std::expected<StreamSlot*, Error> streams =
             allocator_.create_array<StreamSlot>(settings.max_streams, RKAU_MEMORY_TAG_POOL);
         if (!streams) {
@@ -181,6 +189,23 @@ class PoolMaker {
         return {};
     }
 
+    // Work memory for `count` decoders of `size` bytes, a multiple of the
+    // memory unit.
+    std::expected<void, Error> make_decoders(std::size_t size, std::uint32_t count,
+                                             std::span<codec::VorbisMemoryUnit>& out) noexcept {
+        const std::size_t units = size / sizeof(codec::VorbisMemoryUnit);
+        if (units > std::numeric_limits<std::size_t>::max() / count) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const std::expected<codec::VorbisMemoryUnit*, Error> memory =
+            allocator_.allocate_array<codec::VorbisMemoryUnit>(units * count, RKAU_MEMORY_TAG_POOL);
+        if (!memory) {
+            return std::unexpected(memory.error());
+        }
+        out = std::span(*memory, units * count);
+        return {};
+    }
+
     // Gives the pools to the caller, who releases them.
     ContextPools keep() noexcept {
         kept_ = true;
@@ -196,8 +221,8 @@ class PoolMaker {
             allocator.deallocate_array(pools.voices.data(), pools.voices.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
-        if (pools.free_voices.data() != nullptr) {
-            allocator.deallocate_array(pools.free_voices.data(), pools.free_voices.size(),
+        if (pools.ranks.data() != nullptr) {
+            allocator.deallocate_array(pools.ranks.data(), pools.ranks.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
         if (pools.commands.data() != nullptr) {
@@ -217,12 +242,12 @@ class PoolMaker {
             allocator.deallocate_array(pools.decoders.data(), pools.decoders.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
-        if (pools.free_decoders.data() != nullptr) {
-            allocator.deallocate_array(pools.free_decoders.data(), pools.free_decoders.size(),
+        if (pools.stream_decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.stream_decoders.data(), pools.stream_decoders.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
-        if (pools.retired_decoders.data() != nullptr) {
-            allocator.deallocate_array(pools.retired_decoders.data(), pools.retired_decoders.size(),
+        if (pools.free_decoders.data() != nullptr) {
+            allocator.deallocate_array(pools.free_decoders.data(), pools.free_decoders.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
         if (pools.streams.data() != nullptr) {
@@ -252,13 +277,6 @@ class PoolMaker {
     ContextPools pools_;
     bool kept_ = false;
 };
-
-// The bytes of one decoder slot: decoder_memory_size, rounded up to whole
-// memory units.
-std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
-    return codec::vorbis_memory_units(settings.decoder_memory_size) *
-           sizeof(codec::VorbisMemoryUnit);
-}
 
 // How far the value of `param` moves in one second: the full range over the
 // smoothing time, or 0 (the value jumps) for no smoothing and for a speed
@@ -300,18 +318,21 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       markers_(pools.markers), mix_(allocator, settings.sample_rate, settings.channel_count),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames()),
-      streams_(settings.streams), sources_(
-                                      SourceMemory{
-                                          .decoders = std::as_writable_bytes(pools.decoders),
-                                          .decoder_stride = decoder_slot_size(settings),
-                                          .free_decoders = pools.free_decoders,
-                                          .retired_decoders = pools.retired_decoders,
-                                          .streams = pools.streams,
-                                          .readers = pools.readers,
-                                      },
-                                      streams_, pools.voices, settings.max_stream_markers),
-      instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
-                 mix_.paused_buses(), settings.sample_rate),
+      streams_(settings.streams),
+      sources_(
+          SourceMemory{
+              .decoders = std::as_writable_bytes(pools.decoders),
+              .decoder_stride = reader_slot_size(settings),
+              .stream_decoders = std::as_writable_bytes(pools.stream_decoders),
+              .stream_decoder_stride = decoder_slot_size(settings),
+              .free_decoders = pools.free_decoders,
+              .streams = pools.streams,
+              .readers = pools.readers,
+          },
+          streams_, settings.max_stream_markers),
+      instances_(pools.instances, pools.voices, pools.ranks,
+                 VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
+                 commands_, sources_, mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -398,7 +419,8 @@ void Context::find_event_buses(std::size_t first_event) noexcept {
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
     // A stream callback runs in the middle of a change of the instances: a
-    // play could take the voice of the instance that the change is about.
+    // play could stop the instance that the change is about, at the limit of
+    // its event.
     if (streams_.in_call()) {
         return std::unexpected(Error::invalid_argument);
     }
@@ -417,20 +439,16 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     SoundSet& set = events_.play_set(found_event);
     const std::span<const Sound* const> variants = events_.variants(set);
     // The plan comes first, so that a play that fails draws no random values
-    // and does not move the pick on. The decoder and the stream that a
-    // variant can need are free before the pick, too.
-    const std::expected<InstancePool::PlayPlan, Error> plan =
-        instances_.plan(rules, !variants.empty());
+    // and does not move the pick on. The stream that a variant can need is
+    // free before the pick, too.
+    const bool needs_stream = std::ranges::any_of(variants, [](const Sound* variant) noexcept {
+        return variant->data.kind == SourceKind::stream;
+    });
+    const std::expected<InstancePool::PlayPlan, Error> plan = instances_.plan(rules, needs_stream);
     if (!plan) {
         return std::unexpected(plan.error());
     }
-    bool needs_decoder = false;
-    bool needs_stream = false;
-    for (const Sound* variant : variants) {
-        needs_decoder = needs_decoder || rakit::audio::needs_decoder(variant->data.kind);
-        needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
-    }
-    if (!sources_.can_reserve(needs_decoder, needs_stream)) {
+    if (needs_stream && !sources_.has_free_stream()) {
         return std::unexpected(Error::pool_full);
     }
     InstanceStart start{
@@ -640,7 +658,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     }
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
-    instances_.update(game_time_, buses_sent);
+    instances_.update(game_time_, buses_sent, mix_.find_bus_gains());
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
         // moves from the first frame of a sound.
@@ -683,12 +701,6 @@ void Context::notify_markers() noexcept {
     const rkau_notification_callback& callback = settings_.notifications;
     MarkerReached reached;
     while (callback.notify != nullptr && markers_.pop(reached)) {
-        // A voice can play for a short time after its instance ended, for
-        // example after a steal while the command queue was full: its
-        // markers come after the "ended" notification and are not given.
-        if (instances_.ended_notified(reached.instance)) {
-            continue;
-        }
         const codec::WavMarker& marker = *reached.marker;
         const rkau_notification notification{
             .struct_size = sizeof(rkau_notification),

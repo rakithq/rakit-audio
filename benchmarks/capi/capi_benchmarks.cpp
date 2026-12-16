@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <new>
 #include <numbers>
 #include <string>
@@ -97,11 +99,13 @@ struct CountingAllocator {
     }
 };
 
-// Files from memory: an event file, a mix file and a WAV file.
+// Files from memory: an event file, a mix file, a WAV file and a Vorbis
+// file.
 struct MemoryFiles {
     std::string events;
     std::string mix;
     std::string tone;
+    std::string machine;
 
     static rkau_result load(void* user_data, const char* path, std::size_t path_length,
                             const void** out_data, std::size_t* out_size) noexcept {
@@ -114,6 +118,8 @@ struct MemoryFiles {
             file = &self->mix;
         } else if (name == "tone.wav") {
             file = &self->tone;
+        } else if (name == "machine.ogg") {
+            file = &self->machine;
         }
         if (file == nullptr) {
             return RKAU_ERROR_FILE_READ;
@@ -124,6 +130,32 @@ struct MemoryFiles {
     }
     static void release(void* /*user_data*/, const void* /*data*/, std::size_t /*size*/) noexcept {}
 };
+
+// A stereo context at 48 kHz that reads `files`, with no limits set.
+// `failed` gets true at a warning or error about a file.
+rkau_context_desc make_desc(CountingAllocator& allocator, MemoryFiles& files, bool& failed) {
+    rkau_context_desc desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    desc.version = RKAU_VERSION;
+    desc.sample_rate = 48000;
+    desc.channel_count = 2;
+    desc.allocator = {&allocator, &CountingAllocator::allocate, &CountingAllocator::deallocate};
+    desc.files = {&files, &MemoryFiles::load, &MemoryFiles::release};
+    desc.diagnostics = {&failed, &fail_on_diagnostic};
+    return desc;
+}
+
+// Puts `instance` at `distance` from the listener, at `angle` from its
+// forward direction.
+rkau_result place(rkau_context* context, rkau_instance instance, double angle, double distance) {
+    rkau_instance_position position;
+    std::memset(&position, 0, sizeof(position));
+    position.struct_size = sizeof(position);
+    position.position = {static_cast<float>(distance * std::sin(angle)), 0.0F,
+                         static_cast<float>(-distance * std::cos(angle))};
+    return rkau_instance_set_position(context, instance, &position);
+}
 
 // The buses of the bus benchmark, one for each event: two under a parent
 // with filters, all with a volume, and the limiter on the master bus.
@@ -161,16 +193,8 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
     files.mix = mix;
     files.tone = rakit::test::make_wav(rakit::test::WavSpec{.sample_rate = file_rate},
                                        rakit::test::sine(file_rate, 1, 440.0, 0.25, file_rate));
-    rkau_context_desc desc;
-    std::memset(&desc, 0, sizeof(desc));
-    desc.struct_size = sizeof(desc);
-    desc.version = RKAU_VERSION;
-    desc.sample_rate = 48000;
-    desc.channel_count = 2;
-    desc.allocator = {&allocator, &CountingAllocator::allocate, &CountingAllocator::deallocate};
-    desc.files = {&files, &MemoryFiles::load, &MemoryFiles::release};
     bool got_diagnostic = false;
-    desc.diagnostics = {&got_diagnostic, &fail_on_diagnostic};
+    rkau_context_desc desc = make_desc(allocator, files, got_diagnostic);
     desc.max_voices = voices;
     desc.max_instances = voices;
     rkau_context* context = nullptr;
@@ -208,13 +232,8 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
             }
             if (placed) {
                 const double angle = static_cast<double>(index) * 2.0 * std::numbers::pi / voices;
-                const double distance = 1.0 + static_cast<double>(index % 8);
-                rkau_instance_position place;
-                std::memset(&place, 0, sizeof(place));
-                place.struct_size = sizeof(place);
-                place.position = {static_cast<float>(distance * std::sin(angle)), 0.0F,
-                                  static_cast<float>(-distance * std::cos(angle))};
-                if (rkau_instance_set_position(context, instances.at(index), &place) != RKAU_OK) {
+                if (place(context, instances.at(index), angle,
+                          1.0 + static_cast<double>(index % 8)) != RKAU_OK) {
                     result.failed = true;
                 }
             }
@@ -279,6 +298,144 @@ Result render_64_voices_3d() {
                          {}, true);
 }
 
+// The scene of the milestone target: 128 real voices of a looped 44.1 kHz
+// Vorbis file as 3D events, each with its own low-pass filter, and 1,024
+// virtual ones farther away.
+class FullScene {
+  public:
+    static constexpr int real_count = 128;
+    static constexpr int virtual_count = 1024;
+
+    FullScene() {
+        files_.events = "[events.machine]\nsounds = ['machine.ogg']\nloop = true\nspatial = {}\n"
+                        "params.depth = { range = [0, 1], default = 0.5 }\n"
+                        "curves = [{ param = 'depth', target = 'low_pass_hz', "
+                        "points = [[0, 500], [1, 8000]] }]\n";
+        std::ifstream sound(RAKIT_BENCH_SOUND, std::ios::binary);
+        files_.machine.assign(std::istreambuf_iterator<char>(sound), {});
+        rkau_context_desc desc = make_desc(allocator_, files_, failed_);
+        desc.max_voices = real_count;
+        desc.max_decoders = real_count;
+        desc.max_instances = real_count + virtual_count;
+        desc.max_commands = 2 * (real_count + virtual_count);
+        failed_ = rkau_context_create(&desc, &context_) != RKAU_OK ||
+                  rkau_event_file_load(context_, "events.toml", 11) != RKAU_OK || failed_;
+        rkau_event_id event = 0;
+        failed_ = failed_ || rkau_event_find(context_, "machine", 7, &event) != RKAU_OK;
+        std::vector<float> output(std::size_t{block_frames} * 2);
+        for (int index = 0; index < real_count + virtual_count && !failed_; ++index) {
+            rkau_instance instance = 0;
+            failed_ = rkau_event_play(context_, event, &instance) != RKAU_OK;
+            instances_.push_back(instance);
+            // The sounds start at different times, so that they do not all
+            // decode a packet in the same block.
+            update();
+            rkau_context_render(context_, output.data(), 97);
+        }
+        move(0.0);
+        for (int block = 0; block < 100; ++block) {
+            update();
+            render(output);
+        }
+        check_states();
+    }
+    ~FullScene() { rkau_context_destroy(context_); }
+    FullScene(const FullScene&) = delete;
+    FullScene& operator=(const FullScene&) = delete;
+    FullScene(FullScene&&) = delete;
+    FullScene& operator=(FullScene&&) = delete;
+
+    static constexpr std::uint32_t block_frames = 512;
+
+    // Turns all sounds around the listener by `turn`. The real ones stand at
+    // distances from 1 to 8, the virtual ones from 20 to 27.
+    void move(double turn) {
+        for (std::size_t index = 0; index < instances_.size() && !failed_; ++index) {
+            const double angle = turn + (static_cast<double>(index) * 2.0 * std::numbers::pi / 128);
+            const double nearest = index < real_count ? 1.0 : 20.0;
+            failed_ = place(context_, instances_[index], angle,
+                            nearest + static_cast<double>(index % 8)) != RKAU_OK;
+        }
+    }
+    void update() { rkau_context_update(context_, static_cast<float>(block_frames) / 48000.0F); }
+    void render(std::vector<float>& output) {
+        rkau_context_render(context_, output.data(), block_frames);
+    }
+    // The benchmark means nothing with other counts of real and virtual
+    // instances.
+    void check_states() {
+        int real = 0;
+        int is_virtual = 0;
+        for (const rkau_instance instance : instances_) {
+            rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+            rkau_instance_get_state(context_, instance, &state);
+            real += state == RKAU_INSTANCE_STATE_PLAYING ? 1 : 0;
+            is_virtual += state == RKAU_INSTANCE_STATE_VIRTUAL ? 1 : 0;
+        }
+        if (real != real_count || is_virtual != virtual_count) {
+            std::fprintf(stderr, "the scene has %d real and %d virtual instances\n", real,
+                         is_virtual);
+            failed_ = true;
+        }
+    }
+    [[nodiscard]] bool failed() const noexcept { return failed_; }
+    [[nodiscard]] std::size_t allocations() const noexcept { return allocator_.allocations; }
+
+  private:
+    CountingAllocator allocator_;
+    MemoryFiles files_;
+    bool failed_ = false;
+    rkau_context* context_ = nullptr;
+    std::vector<rkau_instance> instances_;
+};
+
+// 100 samples of 20 render blocks of the full scene.
+Result render_128_voices_1024_virtual() {
+    FullScene scene;
+    Result result;
+    std::vector<float> output(std::size_t{FullScene::block_frames} * 2);
+    const std::size_t before = scene.allocations();
+    for (int sample = 0; sample < 100; ++sample) {
+        scene.update();
+        const double start = now_ms();
+        for (int block = 0; block < 20; ++block) {
+            scene.render(output);
+        }
+        result.times.push_back(now_ms() - start);
+    }
+    result.allocations = scene.allocations() - before;
+    scene.check_states();
+    result.failed = scene.failed();
+    return result;
+}
+
+// 100 samples of 20 updates of the full scene, where each sound moves before
+// each update: the choice of the real voices and the new pans. The moves and
+// the blocks between them are not in the times.
+Result update_1152_instances() {
+    FullScene scene;
+    Result result;
+    std::vector<float> output(std::size_t{FullScene::block_frames} * 2);
+    const std::size_t before = scene.allocations();
+    double turn = 0.0;
+    for (int sample = 0; sample < 100; ++sample) {
+        double time = 0.0;
+        for (int step = 0; step < 20; ++step) {
+            turn += 0.01;
+            scene.move(turn);
+            const double start = now_ms();
+            scene.update();
+            time += now_ms() - start;
+            scene.render(output);
+        }
+        result.times.push_back(time);
+    }
+    result.allocations = scene.allocations() - before;
+    scene.check_states();
+    result.failed = scene.failed();
+    return result;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -289,7 +446,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 7> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 9> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
@@ -297,6 +454,8 @@ int main(int argc, char** argv) {
         {"render_64_voices_reverb", render_64_voices_reverb},
         {"render_64_voices_filtered", render_64_voices_filtered},
         {"render_64_voices_3d", render_64_voices_3d},
+        {"render_128_voices_1024_virtual", render_128_voices_1024_virtual},
+        {"update_1152_instances", update_1152_instances},
     }};
     int status = 0;
     for (const auto& [name, run] : benchmarks) {

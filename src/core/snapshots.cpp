@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace rakit::audio {
 namespace {
@@ -67,6 +68,14 @@ void Snapshots::step(double seconds) noexcept {
         value.value = value.changed ? from_fade_scale(value.kind, value.blend) : value.base;
     }
     values_wait_ = true;
+}
+
+void Snapshots::set_volumes(std::span<float> gains) const noexcept {
+    for (const BlendedValue& value : values_) {
+        if (value.kind == BusValue::volume) {
+            gains[value.bus] = static_cast<float>(value.value);
+        }
+    }
 }
 
 bool Snapshots::send_commands(CommandQueue& commands) noexcept {

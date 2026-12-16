@@ -556,14 +556,16 @@ typedef struct rkau_context_desc {
      */
     rkau_diagnostic_callback diagnostics;
     /**
-     * @brief The most voices that play at one time, from 1 to
+     * @brief The most voices that make sound at one time, from 1 to
      * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_VOICES. A voice plays one
-     * sound file.
+     * sound file. The other playing instances are virtual
+     * (RKAU_INSTANCE_STATE_VIRTUAL): rkau_context_update chooses.
      */
     uint32_t max_voices;
     /**
-     * @brief The most event instances that exist at one time, from 1 to
-     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_INSTANCES.
+     * @brief The most event instances that exist at one time, with a voice
+     * or virtual, from 1 to RKAU_MAX_POOL_SIZE. 0 gives
+     * RKAU_DEFAULT_MAX_INSTANCES.
      */
     uint32_t max_instances;
     /**
@@ -625,8 +627,10 @@ typedef struct rkau_context_desc {
     uint32_t stream_blocks_ahead;
     /**
      * @brief The most Ogg Vorbis decoders that work at one time, from 1 to
-     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_DECODERS. Each playing
-     * sound with the load mode "compressed" and each stream uses one.
+     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_DECODERS. Each instance
+     * of an Ogg Vorbis file with the load mode "compressed" uses one while it
+     * has a voice. When all work, the other instances of such files are
+     * virtual. A stream does not use one: it has its own.
      */
     uint32_t max_decoders;
     /**
@@ -732,17 +736,32 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * RKAU_NOTIFICATION_ENDED notification for each instance that ended since
  * the last update; so all markers of an instance come before its "ended"
  * notification. The "ended" notifications come from the states of the
- * instances, not from a queue, so none is ever lost. It opens the decoders
- * and the streams of new plays, starts the reads of the streams, and
- * closes the streams that ended. It allocates no memory.
+ * instances, not from a queue, so none is ever lost. It opens the streams of
+ * new plays, starts the reads of the streams, and closes the streams that
+ * ended. It allocates no memory.
+ *
+ * It also chooses the instances that get the voices of the context
+ * (rkau_context_desc.max_voices). Each stream has one. The other voices go
+ * to the instances with the highest priority, then to the loudest, then to
+ * the oldest. The volume is what the player hears: the volume of the
+ * instance with its random value, curves, distance, cone and fades, and the
+ * volumes of its bus and the buses above it, with the snapshots and the
+ * ducking. When a bus on this way also sends its sound to another bus, the
+ * loudest way to the output counts. An instance below -80 dB (a fade in
+ * counts at its full volume here) or on a paused bus gets no voice, also
+ * when voices are free. An instance keeps its voice until another one of the
+ * same priority is 3 dB louder. An instance that gets no voice becomes
+ * virtual (RKAU_INSTANCE_STATE_VIRTUAL): its sound fades out over 5 ms, and
+ * its play position moves on. When it gets a voice again, its sound fades in
+ * over 5 ms at the position that it would have with a voice.
  *
  * @param context The context.
  * @param delta_seconds The game time since the last update, 0 or more. The
  * host controls the time, so that it can pause the game logic. Fades in
- * game time give the volume that "stop_quietest" and the priority compare;
- * an instance on a paused bus counts as silent. The ducking rules and the
- * fades of the snapshots of the mix (rkau_mix_load) move by this time too,
- * 100 ms at most in one update.
+ * game time give the volume that "stop_quietest" and the choice of the
+ * voices compare; an instance on a paused bus counts as silent. The ducking
+ * rules and the fades of the snapshots of the mix (rkau_mix_load) move by
+ * this time too, 100 ms at most in one update.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also when the
  * notification callback, or a stream callback of an update or a destroy,
  * calls it).
@@ -771,17 +790,17 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * - `fade_in`, `fade_out`: seconds, 0 or more. `fade_out` applies to a
  *   stop with RKAU_FADE_EVENT and to a stop by the instance limit.
  * - `loop`: true plays the picked variant again with no gap until a stop.
- * - `priority`: 0 to 255, the default is 128. When all voices play, a new
- *   instance takes the voice of an instance with a lower priority.
+ * - `priority`: 0 to 255, the default is 128. When there are more
+ *   instances than voices, the ones with the highest priority play, and the
+ *   others are virtual (rkau_context_update).
  * - `max_instances`: the most playing instances of the event, 0 (the
  *   default) for no limit. Instances that fade out after a stop do not
  *   count.
  * - `at_limit`: what a play at the limit does: "skip" (the default: the
  *   play gives RKAU_ERROR_INSTANCE_LIMIT), "stop_oldest" or
- *   "stop_quietest" (that instance fades out with `fade_out`). When no voice
- *   is free, that instance gives its voice to the new instance and ends at
- *   once if `fade_out` is 0, if its bus is paused (rkau_bus_set_paused), or
- *   if no instance with a lower priority has a voice.
+ *   "stop_quietest" (that instance fades out with `fade_out`). When another
+ *   instance of the same or a higher priority needs its voice, the fade out
+ *   is at most 5 ms. A virtual instance ends at once.
  * - `load`: the load mode of all sounds of the event: "compressed" (the
  *   default: the file stays in memory and decodes while it plays),
  *   "decoded" (the file decodes at load) or "stream" (the file comes in
@@ -847,7 +866,7 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   cone); `cone_outer_volume_db`: the volume outside the outer angle, from
  *   -96 to 0, the default 0. Between the two angles the volume moves in a
  *   straight line in dB. The distance and cone volume counts for
- *   `stop_quietest` and for the steal of a voice.
+ *   `stop_quietest` and for the choice of the voices.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
@@ -906,24 +925,21 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  * The play picks a variant and draws the random volume and pitch, in this
  * order, from the random values of the context (rkau_context_desc,
  * `random_seed`). At the instance limit of the event, it skips or stops an
- * instance as `at_limit` says. When no voice is free, the new instance
- * takes the voice of the playing instance with the lowest priority below
- * its own, the quietest of those (an instance on a paused bus counts as
- * silent), then the oldest. That instance ends at
- * once, with no fade. At the instance limit, the instance that the limit
- * stops can give its voice first (see `at_limit` in rkau_event_file_load). A play that fails
- * changes nothing and draws no random value.
+ * instance as `at_limit` says. A play needs no free voice: when there is
+ * none for the new instance, it starts virtual (rkau_context_update). When
+ * the sound needs the decoder of another one, it starts at the first update
+ * after the 5 ms fade out of that one. A play that fails changes nothing and
+ * draws no random value.
  *
  * @param context The context.
  * @param event An id from rkau_event_find.
  * @param out_instance Gets the handle of the new instance, or 0 on failure.
  * Can be null when the host does not need the handle (fire and forget).
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also from a stream
- * callback), RKAU_ERROR_POOL_FULL (no
- * free instance, or no free voice and no voice of a lower priority; an
- * instance that ended keeps its slot until the next rkau_context_update
- * gives its notification; or no free decoder or stream for an event whose
- * sounds need one) or RKAU_ERROR_INSTANCE_LIMIT.
+ * callback), RKAU_ERROR_POOL_FULL (no free instance: an instance that ended
+ * keeps its slot until the next rkau_context_update gives its notification;
+ * or, for an event with a stream, no free stream, or streams on all voices)
+ * or RKAU_ERROR_INSTANCE_LIMIT.
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);
@@ -997,11 +1013,12 @@ RKAU_API rkau_result rkau_event_set_param(rkau_context* context, rkau_event_id e
 
 /**
  * @brief Sets the value of a game parameter of an event instance. Before
- * the instance starts (rkau_context_update), the value applies at once. After
- * it, a number value moves to the new value at the speed of the `smoothing`
- * of the parameter, in each rkau_context_update, and the curves of the
- * event change the voice. A named value changes no sound that plays: the
- * sound set is picked at the play.
+ * the instance starts, the value applies at once. It starts at the next
+ * rkau_context_update, or on a paused bus at the first one after the resume
+ * (a stream does not wait for it). After the start, a number value moves to
+ * the new value at the speed of the `smoothing` of the parameter, in each
+ * rkau_context_update, and the curves of the event change the voice. A named value changes no sound
+ * that plays: the sound set is picked at the play.
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play.
@@ -1035,7 +1052,9 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
  * @param instance A handle from rkau_event_play.
  * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
  * the `fade_out` of the event. The volume goes down in a straight line to
- * 0. 0 stops the instance at once.
+ * 0. 0 stops the instance at once. A virtual instance ends at once, and an
+ * instance that loses its voice in the fade (rkau_context_update) ends after
+ * 5 ms.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also from a stream
  * callback) or RKAU_ERROR_STALE_HANDLE.
  */
@@ -1050,11 +1069,20 @@ enum {
      * started. Its handle is stale.
      */
     RKAU_INSTANCE_STATE_ENDED = 0,
-    /** @brief The instance plays, or starts at the next rkau_context_update. */
+    /**
+     * @brief The instance plays with a voice, or starts at the next
+     * rkau_context_update.
+     */
     RKAU_INSTANCE_STATE_PLAYING = 1,
     /**
-     * @brief The instance keeps its play position but makes no sound. This
-     * version makes no virtual instances.
+     * @brief The instance plays with no real voice, so it makes no sound: there
+     * are more instances than voices, or the player cannot hear it
+     * (rkau_context_update). Its play position, loops and parameters move
+     * on (on a paused bus, the position waits for the resume), it gives
+     * its markers and its "ended" notification, and it counts for
+     * `max_instances` of its event. It ducks no bus. It gets a voice again
+     * with no call of the host. A stop ends it at once. An instance with
+     * the load mode "stream" is never virtual.
      */
     RKAU_INSTANCE_STATE_VIRTUAL = 2,
     /** @brief The instance fades out after a stop, and then ends. */
@@ -1064,7 +1092,8 @@ enum {
 /**
  * @brief Gives the state of an event instance, as the game thread knows it.
  * The function does no work with the audio thread: the state changes only at
- * rkau_event_play, rkau_instance_stop and rkau_context_update.
+ * rkau_event_play, rkau_instance_stop and rkau_context_update, and at
+ * rkau_bus_set_paused for an instance that did not start.
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play. A handle of an instance that
@@ -1318,8 +1347,10 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
  * The voices of a paused bus fade out over 5 ms, then stop and keep their
  * play position; after a resume, they fade in over 5 ms and play on from
  * that position. New instances on a paused bus start paused, also while
- * the bus fades out: they wait at their first frame for the resume. The state of
- * the instances stays RKAU_INSTANCE_STATE_PLAYING. The filters of the buses
+ * the bus fades out: they wait at their first frame for the resume. The
+ * instances on a paused bus are virtual (RKAU_INSTANCE_STATE_VIRTUAL), so
+ * that their voices are free for other sounds, but they keep their play
+ * position; only streams keep their voices. The filters of the buses
  * keep running, so that their sound dies away. A paused bus still plays the
  * sends that other buses give it, and the echoes of its reverb: to silence
  * those, pause the buses that send. A stop of an instance that

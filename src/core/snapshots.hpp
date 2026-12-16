@@ -82,6 +82,10 @@ class Snapshots {
     // effect moves the value towards its own by its amount.
     void step(double seconds) noexcept;
 
+    // Sets each volume that the snapshots can change in `gains`, which has
+    // one gain for each bus index.
+    void set_volumes(std::span<float> gains) const noexcept;
+
     // Sends the values that changed to the audio thread, each with a ramp
     // over the time that its snapshots moved. Gives false when the queue is
     // full: the rest waits for the next call, which starts with it.

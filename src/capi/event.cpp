@@ -86,6 +86,9 @@ extern "C" rkau_result rkau_instance_get_state(rkau_context* context, rkau_insta
     switch (*state) {
     case rakit::audio::InstanceState::ended:
         break;
+    case rakit::audio::InstanceState::is_virtual:
+        *out_state = RKAU_INSTANCE_STATE_VIRTUAL;
+        break;
     case rakit::audio::InstanceState::playing:
         *out_state = RKAU_INSTANCE_STATE_PLAYING;
         break;

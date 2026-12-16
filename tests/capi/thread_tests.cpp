@@ -345,13 +345,13 @@ TEST_CASE("streamed music at normal timing has no underrun") {
 
 namespace {
 
-// The game thread of the steal test: plays the two events in turns, stops
+// The game thread of the voice choice test: plays the two events in turns, stops
 // some instances and updates, for at least 4000 steps and until the audio
 // thread rendered 2000 blocks. Keeps each handle in `played`. Gives the
 // count of results that are not allowed.
-std::size_t play_steal_and_stop(rkau_context* context, rkau_event_id low, rkau_event_id high,
-                                const std::atomic<std::size_t>& blocks,
-                                std::vector<rkau_instance>& played) {
+std::size_t play_low_and_high(rkau_context* context, rkau_event_id low, rkau_event_id high,
+                              const std::atomic<std::size_t>& blocks,
+                              std::vector<rkau_instance>& played) {
     std::size_t unexpected_results = 0;
     for (std::size_t step = 0; step < 4000 || blocks.load(std::memory_order_relaxed) < 2000;
          ++step) {
@@ -396,7 +396,7 @@ void count_ended(void* user_data, const rkau_notification* notification) {
 
 } // namespace
 
-TEST_CASE("thread stress: voice steals, instance limits and notifications while rendering") {
+TEST_CASE("thread stress: virtual voices, instance limits and notifications while rendering") {
     TestHost host;
     const std::optional<std::string> tone = rakit::test::read_file_bytes(
         std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
@@ -436,7 +436,7 @@ TEST_CASE("thread stress: voice steals, instance limits and notifications while 
                       std::ref(blocks));
 
     std::vector<rkau_instance> played;
-    const std::size_t unexpected_results = play_steal_and_stop(context, low, high, blocks, played);
+    const std::size_t unexpected_results = play_low_and_high(context, low, high, blocks, played);
     const bool all_ended = stop_and_wait(context, played);
     stop.store(true, std::memory_order_release);
     audio.join();
@@ -522,21 +522,20 @@ std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>
     return unexpected_results;
 }
 
-// Updates until all 16 voices of the mix test are free again: the sounds
+// Updates until all 32 instances of the mix test are free again: the sounds
 // are short. Gives false when they are not free in time.
-bool wait_until_voices_free(rkau_context* context) {
+bool wait_until_instances_free(rkau_context* context) {
     bool all_ended = false;
     for (int round = 0; round < 30000 && !all_ended; ++round) {
         rkau_context_update(context, 0.0F);
         rkau_instance instance = 0;
         rkau_event_id event = 0;
         rkau_event_find(context, "e0", 2, &event);
-        // With all instances ended, all 16 voices are free.
         std::vector<rkau_instance> probes;
         while (rkau_event_play(context, event, &instance) == RKAU_OK) {
             probes.push_back(instance);
         }
-        all_ended = probes.size() == 16;
+        all_ended = probes.size() == 32;
         for (const rkau_instance probe : probes) {
             rkau_instance_stop(context, probe, 0.0F);
         }
@@ -582,6 +581,8 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
     rkau_context_desc desc = host.context_desc();
     desc.max_voices = 16;
     desc.max_instances = 32;
+    // Fewer than the Vorbis sounds that play, so that they change hands.
+    desc.max_decoders = 4;
     desc.max_commands = 8;
     rkau_context* context = nullptr;
     REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
@@ -593,7 +594,7 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
     std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
                       std::ref(blocks));
     const std::size_t unexpected_results = play_and_pause(context, blocks);
-    const bool all_ended = wait_until_voices_free(context);
+    const bool all_ended = wait_until_instances_free(context);
     stop.store(true, std::memory_order_release);
     audio.join();
     // The streams close when their last reads are complete.

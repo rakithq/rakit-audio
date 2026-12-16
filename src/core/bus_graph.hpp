@@ -155,6 +155,12 @@ class BusGraph {
     // does not have gives the master bus.
     [[nodiscard]] VoiceTarget target(std::uint32_t bus) noexcept;
 
+    // The frames that the voices of `bus` play in this block: those of
+    // target(), for a voice that adds no sound.
+    [[nodiscard]] std::uint32_t voice_frames(std::uint32_t bus) const noexcept {
+        return buses_[bus < buses_.size() ? bus : 0].block_target.frames;
+    }
+
     // Ends the block: filters each bus, plays it through its reverb, applies
     // its volumes and adds it to its parent and to the targets of its sends,
     // then filters the master bus in `out` and limits it.

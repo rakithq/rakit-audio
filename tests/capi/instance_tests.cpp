@@ -421,11 +421,11 @@ class LimitContext {
 
 namespace {
 
-// Plays "high" in `context` and tells which of two instances its voice steal
-// ended: the name of the one that ended while the other still plays,
-// "failed" for a play or a setup that failed, and "none" otherwise.
-std::string steal_victim(LimitContext& context, rkau_instance first, const char* first_name,
-                         rkau_instance second, const char* second_name) {
+// Plays "high" in `context` and tells which of two instances lost its voice
+// to it: the name of the one that is virtual, or that ended its fade out
+// early, "failed" for a play or a setup that failed, and "none" otherwise.
+std::string voice_loser(LimitContext& context, rkau_instance first, const char* first_name,
+                        rkau_instance second, const char* second_name) {
     if (!context.ok() || first == 0 || second == 0) {
         return "failed";
     }
@@ -433,10 +433,15 @@ std::string steal_victim(LimitContext& context, rkau_instance first, const char*
     if (context.last() != RKAU_OK) {
         return "failed";
     }
-    const bool first_ended = context.state(first) == RKAU_INSTANCE_STATE_ENDED;
-    const bool second_ended = context.state(second) == RKAU_INSTANCE_STATE_ENDED;
-    if (first_ended != second_ended) {
-        return first_ended ? first_name : second_name;
+    context.update();
+    static_cast<void>(context.render(512));
+    context.update();
+    const auto lost = [&](rkau_instance instance) {
+        const rkau_instance_state state = context.state(instance);
+        return state == RKAU_INSTANCE_STATE_VIRTUAL || state == RKAU_INSTANCE_STATE_ENDED;
+    };
+    if (lost(first) != lost(second)) {
+        return lost(first) ? first_name : second_name;
     }
     return "none";
 }
@@ -538,9 +543,7 @@ TEST_CASE("instance limit with no free voice gives the voice of the stopped inst
     TestHost host;
     LimitContext context(host,
                          "[events.step]\nsounds = ['half.wav']\nmax_instances = 1\n"
-                         "at_limit = 'stop_oldest'\nfade_out = 1\n"
-                         "[events.soft]\nsounds = ['quarter.wav']\nmax_instances = 1\n"
-                         "at_limit = 'stop_oldest'\n",
+                         "at_limit = 'stop_oldest'\nfade_out = 1\n",
                          1);
     REQUIRE(context.ok());
     const rkau_instance first = context.play("step");
@@ -548,16 +551,18 @@ TEST_CASE("instance limit with no free voice gives the voice of the stopped inst
     CHECK(context.render(10)[5] == 0.5F);
     const rkau_instance second = context.play("step");
     REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(first) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(context.state(first) == RKAU_INSTANCE_STATE_STOPPING);
     context.update();
+    CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
+    // The new instance plays from its start, next to the end of the old one,
+    // which fades out over 5 ms in place of its second.
+    const std::vector<float> left = context.render(480);
+    CHECK(left[0] > 0.99F);
+    CHECK(left[240] == 0.5F);
+    context.update();
+    CHECK(context.state(first) == RKAU_INSTANCE_STATE_ENDED);
     REQUIRE(context.recorder().received.size() == 1);
     CHECK(context.recorder().received[0].instance == first);
-    // The new instance plays from its start on the one voice.
-    CHECK(context.render(10)[0] == 0.5F);
-    // Another event of the same priority finds no voice.
-    CHECK(context.play("soft") == 0);
-    CHECK(context.last() == RKAU_ERROR_POOL_FULL);
 }
 
 TEST_CASE("a play with a higher priority takes the voice of the lowest priority, then quietest") {
@@ -577,56 +582,19 @@ TEST_CASE("a play with a higher priority takes the voice of the lowest priority,
     const rkau_instance low_soft = context.play("low_soft");
     context.update();
     CHECK(context.render(10)[5] == 1.0F);
-    // An equal priority takes no voice.
-    CHECK(context.play("low_loud") == 0);
-    CHECK(context.last() == RKAU_ERROR_POOL_FULL);
     const rkau_instance high = context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(low_soft) == RKAU_INSTANCE_STATE_ENDED);
+    context.update();
+    CHECK(context.state(low_soft) == RKAU_INSTANCE_STATE_VIRTUAL);
     CHECK(context.state(low_loud) == RKAU_INSTANCE_STATE_PLAYING);
     const rkau_instance high_two = context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(low_loud) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.state(middle) == RKAU_INSTANCE_STATE_PLAYING);
     context.update();
-    // middle + two high instances.
-    CHECK(context.render(10)[5] == 1.25F);
-    CHECK(context.recorder().received.size() == 2);
+    CHECK(context.state(low_loud) == RKAU_INSTANCE_STATE_VIRTUAL);
+    CHECK(context.state(middle) == RKAU_INSTANCE_STATE_PLAYING);
+    // middle + two high instances, after the fades of the others.
+    CHECK(context.render(512)[300] == 1.25F);
+    CHECK(context.recorder().received.empty());
     CHECK(context.state(high) == RKAU_INSTANCE_STATE_PLAYING);
     CHECK(context.state(high_two) == RKAU_INSTANCE_STATE_PLAYING);
-}
-
-TEST_CASE("a play with a higher priority finds no voice when only equal priorities are left") {
-    TestHost host;
-    LimitContext context(host,
-                         "[events.middle]\nsounds = ['quarter.wav']\npriority = 100\n"
-                         "[events.high]\nsounds = ['half.wav']\npriority = 200\n",
-                         1);
-    REQUIRE(context.ok());
-    const rkau_instance middle = context.play("middle");
-    context.update();
-    const rkau_instance high = context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(middle) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.play("high") == 0);
-    CHECK(context.last() == RKAU_ERROR_POOL_FULL);
-    CHECK(context.state(high) == RKAU_INSTANCE_STATE_PLAYING);
-}
-
-TEST_CASE("a play with a higher priority takes the voice of the oldest of equal instances") {
-    TestHost host;
-    LimitContext context(host,
-                         "[events.low]\nsounds = ['half.wav']\npriority = 0\n"
-                         "[events.high]\nsounds = ['half.wav']\n",
-                         2);
-    REQUIRE(context.ok());
-    const rkau_instance first = context.play("low");
-    const rkau_instance second = context.play("low");
-    context.update();
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(first) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
 }
 
 TEST_CASE("a play that fails at a limit does not move the variant sequence on") {
@@ -645,7 +613,7 @@ TEST_CASE("a play that fails at a limit does not move the variant sequence on") 
     CHECK(context.render(10)[5] == 0.25F);
 }
 
-TEST_CASE("a stolen voice plays nothing more when the instance that took it never starts") {
+TEST_CASE("an instance that stops before its first update takes no voice") {
     TestHost host;
     LimitContext context(host,
                          "[events.low]\nsounds = ['half.wav']\nloop = true\npriority = 10\n"
@@ -656,39 +624,12 @@ TEST_CASE("a stolen voice plays nothing more when the instance that took it neve
     context.update();
     CHECK(context.render(10)[5] == 0.5F);
     const rkau_instance high = context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
     REQUIRE(rkau_instance_stop(context.get(), high, 0.0F) == RKAU_OK);
     context.update();
-    CHECK(context.state(low) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(context.state(low) == RKAU_INSTANCE_STATE_PLAYING);
     CHECK(context.state(high) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.recorder().received.size() == 2);
     const std::vector<float> left = context.render(512);
-    CHECK(*std::ranges::max_element(left) == 0.0F);
-    // The voice is free and works for the next play.
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    context.update();
-    CHECK(context.render(10)[5] == 0.5F);
-}
-
-TEST_CASE("a voice that changes owner twice before an update plays only the last sound") {
-    TestHost host;
-    LimitContext context(host,
-                         "[events.low]\nsounds = ['half.wav']\nloop = true\npriority = 10\n"
-                         "[events.middle]\nsounds = ['quarter.wav']\npriority = 100\n"
-                         "[events.high]\nsounds = ['quarter.wav']\npriority = 200\n",
-                         1);
-    REQUIRE(context.ok());
-    context.play("low");
-    context.update();
-    const rkau_instance middle = context.play("middle");
-    const rkau_instance high = context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(middle) == RKAU_INSTANCE_STATE_ENDED);
-    REQUIRE(rkau_instance_stop(context.get(), high, 0.0F) == RKAU_OK);
-    context.update();
-    const std::vector<float> left = context.render(512);
-    CHECK(*std::ranges::max_element(left) == 0.0F);
+    CHECK(*std::ranges::min_element(left) == 0.5F);
 }
 
 TEST_CASE("instance get_state rejects a handle of a slot generation that play never gave") {
@@ -717,8 +658,8 @@ TEST_CASE("instance get_state rejects a handle of a slot generation that play ne
           RKAU_ERROR_INVALID_ARGUMENT);
 }
 
-TEST_CASE("the voice steal counts the fade out of a stopping instance in game time") {
-    const auto stolen_after = [](float stop_update, float later_update) {
+TEST_CASE("the voice choice counts the fade out of a stopping instance in game time") {
+    const auto loser_after = [](float stop_update, float later_update) {
         TestHost host;
         LimitContext context(host,
                              "[events.loud]\nsounds = ['half.wav']\npriority = 0\nfade_out = 1\n"
@@ -733,16 +674,16 @@ TEST_CASE("the voice steal counts the fade out of a stopping instance in game ti
         // The fade starts when this update sends the stop to the mixer.
         context.update(stop_update);
         context.update(later_update);
-        return steal_victim(context, loud, "loud", soft, "soft");
+        return voice_loser(context, loud, "loud", soft, "soft");
     };
     // A fade of 1 second, 0.75 seconds after the update that sent it, is at
     // 0.25: quieter than the soft instance at 0.5.
-    CHECK(stolen_after(0.5F, 0.75F) == "loud");
+    CHECK(loser_after(0.5F, 0.75F) == "loud");
     // 0.25 seconds after that update it is at 0.75: louder.
-    CHECK(stolen_after(0.5F, 0.25F) == "soft");
+    CHECK(loser_after(0.5F, 0.25F) == "soft");
 }
 
-TEST_CASE("the voice steal counts a stop whose command waits as still at full volume") {
+TEST_CASE("the voice choice counts a stop whose command waits as still at full volume") {
     TestHost host;
     LimitContext context(host,
                          "[events.loud]\nsounds = ['half.wav']\npriority = 0\nfade_out = 1\n"
@@ -757,13 +698,11 @@ TEST_CASE("the voice steal counts a stop whose command waits as still at full vo
     // The fade starts only at the next update, so the loud instance is
     // still louder than the soft one.
     REQUIRE(rkau_instance_stop(context.get(), loud, RKAU_FADE_EVENT) == RKAU_OK);
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(voice_loser(context, loud, "loud", soft, "soft") == "soft");
     CHECK(context.state(loud) == RKAU_INSTANCE_STATE_STOPPING);
 }
 
-TEST_CASE("the voice steal counts a stop with no fade as silent before the next update") {
+TEST_CASE("the voice choice counts a stop with no fade as silent before the next update") {
     TestHost host;
     LimitContext context(host,
                          "[events.loud]\nsounds = ['half.wav']\npriority = 0\n"
@@ -776,9 +715,7 @@ TEST_CASE("the voice steal counts a stop with no fade as silent before the next 
     const rkau_instance soft = context.play("soft");
     context.update();
     REQUIRE(rkau_instance_stop(context.get(), loud, 0.0F) == RKAU_OK);
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(voice_loser(context, loud, "loud", soft, "soft") == "loud");
     CHECK(context.state(soft) == RKAU_INSTANCE_STATE_PLAYING);
 }
 
@@ -795,17 +732,18 @@ TEST_CASE("instance limit with no free voice takes a lower priority voice and fa
     context.update();
     const rkau_instance second = context.play("step");
     REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(ambience) == RKAU_INSTANCE_STATE_ENDED);
+    context.update();
+    CHECK(context.state(ambience) == RKAU_INSTANCE_STATE_VIRTUAL);
     CHECK(context.state(first) == RKAU_INSTANCE_STATE_STOPPING);
     CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
-    context.update();
-    // The old step fades out over 240 frames next to the new one.
+    // The old step and the ambience (0.25) fade out over 240 frames next to
+    // the new step.
     const std::vector<float> left = context.render(480);
-    CHECK(std::fabs(left[0] - (0.5F + (0.5F * 239.0F / 240.0F))) < 1e-6F);
+    CHECK(std::fabs(left[0] - (0.5F + (0.75F * 239.0F / 240.0F))) < 1e-6F);
     CHECK(left[400] == 0.5F);
 }
 
-TEST_CASE("the voice steal follows a fade out that the host restarts at each update") {
+TEST_CASE("the voice choice follows a fade out that the host restarts at each update") {
     TestHost host;
     LimitContext context(host,
                          "[events.loud]\nsounds = ['half.wav']\nloop = true\npriority = 0\n"
@@ -827,17 +765,14 @@ TEST_CASE("the voice steal follows a fade out that the host restarts at each upd
     }
     // Each fade loses 1/60 of the volume: (59/60)^59 is about 0.37 of 1,
     // below the soft instance at 0.5.
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(voice_loser(context, loud, "loud", soft, "soft") == "loud");
 }
 
-TEST_CASE("the voice steal counts the fade in up to the update that sends a stop") {
+TEST_CASE("the voice choice counts the fade in up to the update that sends a stop") {
     // The fade in goes on to 0.75 until the update that sends the stop; 0.1
     // seconds later the fade out is at 0.75 x 0.9 = 0.675: above a soft
     // instance at 0.5, below one at 0.7.
-    const auto stolen_with_soft_at = [](const char* soft_db) {
+    const auto loser_with_soft_at = [](const char* soft_db) {
         TestHost host;
         LimitContext context(host,
                              std::string("[events.swell]\nsounds = ['half.wav']\npriority = 0\n"
@@ -853,10 +788,10 @@ TEST_CASE("the voice steal counts the fade in up to the update that sends a stop
         rkau_instance_stop(context.get(), swell, RKAU_FADE_EVENT);
         context.update(0.5F);
         context.update(0.1F);
-        return steal_victim(context, swell, "swell", soft, "soft");
+        return voice_loser(context, swell, "swell", soft, "soft");
     };
-    CHECK(stolen_with_soft_at("-6.0206") == "soft");
-    CHECK(stolen_with_soft_at("-3.098") == "swell");
+    CHECK(loser_with_soft_at("-6.0206") == "soft");
+    CHECK(loser_with_soft_at("-3.098") == "swell");
 }
 
 TEST_CASE("instance limit with no fade out and no free voice keeps a lower priority voice") {
@@ -873,14 +808,16 @@ TEST_CASE("instance limit with no fade out and no free voice keeps a lower prior
     context.update();
     const rkau_instance second = context.play("step");
     REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(first) == RKAU_INSTANCE_STATE_ENDED);
+    context.update();
     CHECK(context.state(ambience) == RKAU_INSTANCE_STATE_PLAYING);
     CHECK(context.state(second) == RKAU_INSTANCE_STATE_PLAYING);
-    context.update();
     CHECK(context.render(10)[5] == 0.75F);
+    context.update();
+    CHECK(context.state(first) == RKAU_INSTANCE_STATE_ENDED);
 }
 
-TEST_CASE("an instance in a slot of a stopped instance starts at full volume for a voice steal") {
+TEST_CASE(
+    "an instance in a slot of a stopped instance starts at full volume for the voice choice") {
     TestHost host;
     LimitContext context(host,
                          "[events.loud]\nsounds = ['half.wav']\npriority = 0\n"
@@ -901,8 +838,5 @@ TEST_CASE("an instance in a slot of a stopped instance starts at full volume for
     REQUIRE((loud & 0xFFFFFFFFU) == (old & 0xFFFFFFFFU));
     const rkau_instance soft = context.play("soft");
     context.update();
-    context.play("high");
-    REQUIRE(context.last() == RKAU_OK);
-    CHECK(context.state(soft) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(context.state(loud) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(voice_loser(context, loud, "loud", soft, "soft") == "soft");
 }
