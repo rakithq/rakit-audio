@@ -145,20 +145,19 @@ Sides inputs_of(std::span<const float> channels) noexcept {
 // Writes the output of the lines to the channels of one frame. Each channel
 // adds the four lines of its side with the signs of another row of a
 // Hadamard matrix, so that the channels have different echoes.
-void play(const std::array<float, line_ms.size()>& lines, float gain,
-          std::span<float> channels) noexcept {
+void play(const std::array<float, line_ms.size()>& lines, std::span<float> channels) noexcept {
     const auto [left_1, right_1, left_2, right_2, left_3, right_3, left_4, right_4] = lines;
-    channels[front_left] = gain * (left_1 - left_2 + left_3 - left_4);
-    channels[front_right] = gain * (right_1 - right_2 + right_3 - right_4);
+    channels[front_left] = left_1 - left_2 + left_3 - left_4;
+    channels[front_right] = right_1 - right_2 + right_3 - right_4;
     if (channels.size() > back_right) {
         channels[center] = 0.0F;
         channels[low_frequency] = 0.0F;
-        channels[back_left] = gain * (left_1 + left_2 - left_3 - left_4);
-        channels[back_right] = gain * (right_1 + right_2 - right_3 - right_4);
+        channels[back_left] = left_1 + left_2 - left_3 - left_4;
+        channels[back_right] = right_1 + right_2 - right_3 - right_4;
     }
     if (channels.size() > side_right) {
-        channels[side_left] = gain * (left_1 - left_2 - left_3 + left_4);
-        channels[side_right] = gain * (right_1 - right_2 - right_3 + right_4);
+        channels[side_left] = left_1 - left_2 - left_3 + left_4;
+        channels[side_right] = right_1 - right_2 - right_3 + right_4;
     }
 }
 
@@ -240,9 +239,10 @@ Reverb::Levels Reverb::find_levels() const noexcept {
     }
     // An impulse of 1 on both inputs puts an energy of 1 in each line. The
     // energy that comes out of the four lines of a channel, over all passes
-    // with no damping, is 4 / (1 - energy): this gain makes it 1.
+    // with no damping, is 4 / (1 - energy): this gain makes it 1. It is at the
+    // input, so a change keeps the level of the tail that plays.
     constexpr double lines_of_channel = 4.0;
-    levels.output_gain = static_cast<float>(std::sqrt((1.0 - energy) / lines_of_channel));
+    levels.input_gain = static_cast<float>(std::sqrt((1.0 - energy) / lines_of_channel));
     return levels;
 }
 
@@ -264,7 +264,7 @@ void Reverb::move_levels(std::uint32_t frames) noexcept {
     };
     std::ranges::transform(levels_.damping, target_.damping, step_.damping.begin(), step);
     std::ranges::transform(levels_.gains, target_.gains, step_.gains.begin(), step);
-    step_.output_gain = step(levels_.output_gain, target_.output_gain);
+    step_.input_gain = step(levels_.input_gain, target_.input_gain);
 }
 
 void Reverb::step_levels() noexcept {
@@ -275,7 +275,7 @@ void Reverb::step_levels() noexcept {
     const auto value = [left](float target, float step) noexcept { return target - (step * left); };
     std::ranges::transform(target_.damping, step_.damping, levels_.damping.begin(), value);
     std::ranges::transform(target_.gains, step_.gains, levels_.gains.begin(), value);
-    levels_.output_gain = value(target_.output_gain, step_.output_gain);
+    levels_.input_gain = value(target_.input_gain, step_.input_gain);
 }
 
 float Reverb::diffuse(Input& input, float sample, float& written) noexcept {
@@ -323,7 +323,7 @@ template <bool Moving> void Reverb::run(float* frames, std::uint32_t frame_count
             line[index] = state;
             written += std::abs(state);
         }
-        play(values, levels_.output_gain, channels);
+        play(values, channels);
 
         for (std::size_t index = 0; index < line_count; ++index) {
             line[index] *= std::span(levels_.gains)[index];
@@ -331,9 +331,11 @@ template <bool Moving> void Reverb::run(float* frames, std::uint32_t frame_count
         mix(values);
         // The left input goes to the even lines, the right one to the odd
         // lines.
+        const float left_part = levels_.input_gain * left;
+        const float right_part = levels_.input_gain * right;
         for (std::size_t index = 0; index < line_count; index += 2) {
-            const float even = without_tiny(line[index] + left);
-            const float odd = without_tiny(line[index + 1] - right);
+            const float even = without_tiny(line[index] + left_part);
+            const float odd = without_tiny(line[index + 1] - right_part);
             std::span(lines_)[index].write(even);
             std::span(lines_)[index + 1].write(odd);
             written += std::abs(even) + std::abs(odd);

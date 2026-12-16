@@ -52,9 +52,10 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
      others on the right. Each channel adds its four lines with the signs
      of another row of a Hadamard matrix. The center and the low frequency
      channel stay silent, as for 3D sounds (ADR 0013).
-   - The output gain gives the echoes of an impulse on both sides the
-     energy of the impulse with no damping, so a longer decay is not
-     louder.
+   - A gain at the input of the lines gives the echoes of an impulse on
+     both sides the energy of the impulse with no damping, so a longer
+     decay is not louder. It is not at the output, so that a change of the
+     decay time (ADR 0015) keeps the level of the tail that plays.
 3. A value below 1e-9 (-180 dB) that would stay in the reverb becomes 0.
    So no value is subnormal, which would make the math slow, and a tail
    ends in exact silence: the bus then does no work. An input that is not a

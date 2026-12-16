@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <random>
@@ -403,34 +404,90 @@ TEST_CASE("reverb tail that plays falls in the new decay time after a change") {
     CHECK(std::abs(decay_time(channel_of(tail, 0)) - 1.0) < 0.1);
 }
 
-TEST_CASE("reverb change of its settings does not click") {
-    // The tail of a low tone is smooth: the largest step between two frames
-    // shows a click.
-    const auto largest_step = [](bool change) {
-        TestReverb reverb({.decay_seconds = 0.5, .damping = 0.0});
-        std::vector<float> tone(std::size_t{48000} * 2);
-        for (std::size_t sample = 0; sample < tone.size(); ++sample) {
-            const std::size_t frame = sample / 2;
-            const double angle =
-                2.0 * std::numbers::pi * 100.0 * static_cast<double>(frame) / sample_rate;
-            // It starts slowly, so that the start is smooth too.
-            const double level = std::min(1.0, static_cast<double>(sample) / 48000.0);
-            tone[sample] = static_cast<float>(level * std::sin(angle));
-        }
-        const auto middle = tone.begin() + 48000;
-        static_cast<void>(reverb.process({tone.begin(), middle}));
-        if (change) {
-            reverb.reverb.set_decay_seconds(8.0, 240);
-            reverb.reverb.set_damping(1.0, 240);
-        }
-        const std::vector<double> output = channel_of(reverb.process({middle, middle + 4800}), 0);
-        double largest = 0.0;
-        for (std::size_t index = 1; index < output.size(); ++index) {
-            largest = std::max(largest, std::abs(output[index] - output[index - 1]));
-        }
-        return largest;
+TEST_CASE("reverb keeps its loudness when the decay time changes") {
+    struct Case {
+        double from;
+        double to;
+        double room_size;
+        bool plays;
+        double damping = 0.0;
+        // The largest rise in dB for 20 ms of noise, which is not even.
+        double limit = 2.0;
     };
-    CHECK(largest_step(true) < largest_step(false) * 1.5);
+    for (const Case& test : {
+             Case{.from = 20.0, .to = 0.1, .room_size = 0.0, .plays = true},
+             Case{.from = 20.0, .to = 0.1, .room_size = 0.0, .plays = false},
+             Case{.from = 5.0, .to = 0.5, .room_size = 0.5, .plays = true},
+             Case{.from = 0.5, .to = 5.0, .room_size = 0.5, .plays = true},
+             // A longer decay damps less, so the high part of the noise rises.
+             Case{.from = 0.5,
+                  .to = 5.0,
+                  .room_size = 0.5,
+                  .plays = true,
+                  .damping = 0.5,
+                  .limit = 3.5},
+         }) {
+        TestReverb reverb({.decay_seconds = test.from,
+                           .room_size = test.room_size,
+                           .damping = test.damping,
+                           .pre_delay_ms = 0.0});
+        constexpr std::size_t part = 960;
+        // Four seconds, half a second that gives the level, then the parts.
+        const std::vector<float> sound = noise(std::size_t{48000} * 2 * 5);
+        const auto frames_from = [&](std::size_t first, std::size_t count) {
+            const std::span<const float> frames = std::span(sound).subspan(first * 2, count * 2);
+            return std::vector<float>(frames.begin(), frames.end());
+        };
+        static_cast<void>(reverb.process(frames_from(0, 192000)));
+        const double before =
+            energy_of(channel_of(reverb.process(frames_from(192000, 24000)), 0)) / 24000.0;
+        reverb.reverb.set_decay_seconds(test.to, 240);
+        for (std::size_t index = 0; index < 10; ++index) {
+            const std::vector<float> input = test.plays ? frames_from(216000 + (index * part), part)
+                                                        : std::vector<float>(part * 2, 0.0F);
+            const double after =
+                energy_of(channel_of(reverb.process(input), 0)) / static_cast<double>(part);
+            const double change = 10.0 * std::log10(after / before);
+            CHECK(change < test.limit);
+            // The sound that plays does not drop out either.
+            CHECK((!test.plays || change > -4.0));
+        }
+    }
+}
+
+TEST_CASE("reverb change of its settings moves in a straight line and does not click") {
+    // Two reverbs play the same tone, then one gets a much longer decay. The
+    // echoes of the shortest line on the left are the first with the new
+    // gains, and the ones of the next line come more than 240 frames later.
+    TestReverb changed({.decay_seconds = 0.2, .damping = 0.0});
+    TestReverb fixed({.decay_seconds = 0.2, .damping = 0.0});
+    std::vector<float> tone(std::size_t{48000} * 2);
+    for (std::size_t sample = 0; sample < tone.size(); ++sample) {
+        const std::size_t frame = sample / 2;
+        tone[sample] = static_cast<float>(
+            std::cos(2.0 * std::numbers::pi * 100.0 * static_cast<double>(frame) / sample_rate));
+    }
+    static_cast<void>(changed.process(tone));
+    static_cast<void>(fixed.process(tone));
+    changed.reverb.set_decay_seconds(10.0, 240);
+    const std::vector<double> after = channel_of(changed.process(tone), 0);
+    const std::vector<double> before = channel_of(fixed.process(tone), 0);
+    std::vector<double> change(after.size());
+    std::ranges::transform(after, before, change.begin(), std::minus<>());
+    const std::size_t first = first_sound(change);
+    REQUIRE(first + 240 < change.size());
+    double largest = 0.0;
+    for (const double sample : before) {
+        largest = std::max(largest, std::abs(sample));
+    }
+    double largest_change = 0.0;
+    for (std::size_t frame = 0; frame < 240; ++frame) {
+        // The part of the move that passed, with some room.
+        const double size = std::abs(change[first + frame]);
+        CHECK(size < largest * 1.2 * static_cast<double>(frame + 1) / 240.0);
+        largest_change = std::max(largest_change, size);
+    }
+    CHECK(largest_change > largest * 0.1);
 }
 
 TEST_CASE("reverb stays stable for loud sounds at the limits of its settings") {

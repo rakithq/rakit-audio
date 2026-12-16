@@ -57,9 +57,9 @@ class Reverb {
     void process(float* frames, std::uint32_t frame_count) noexcept;
 
     // Moves the decay time or the damping to a new value, in the limits of the
-    // mix file, over `frames` frames, 1 or more. The tail that plays takes
-    // the new value too. The gains of the lines move in a straight line, so
-    // the tail stays stable and does not click.
+    // mix file, over `frames` frames, 1 or more. The tail that plays keeps
+    // its level, and then falls in the new time. The gains move in a straight
+    // line, so the tail stays stable and does not click.
     void set_decay_seconds(double decay_seconds, std::uint32_t frames) noexcept;
     void set_damping(double damping, std::uint32_t frames) noexcept;
 
@@ -103,7 +103,7 @@ class Reverb {
         std::array<float, line_count> damping{};
         // The gain of each line.
         std::array<float, line_count> gains{};
-        float output_gain = 0.0F;
+        float input_gain = 0.0F;
     };
 
     // The levels of the settings of now.

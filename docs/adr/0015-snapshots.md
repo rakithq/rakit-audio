@@ -76,8 +76,8 @@ ducking does (ADR 0014).
 - A fade is a straight line between two updates. With 100 ms between two
   updates, a cutoff and two snapshots that fade at the same time follow
   their exact lines only at the updates.
-- A longer decay has a lower output gain (ADR 0014, point 2), so the tail
-  that plays at a change also changes its level.
+- The tail that plays at a change of the decay time keeps its level and then
+  falls in the new time.
 - The sends and the limiter cannot change in a snapshot. A later change can
   add them with no change of the file format.
 - Hot reload of the mix keeps the active snapshots by name; that is a later
