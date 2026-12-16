@@ -55,8 +55,31 @@ cmake --build --preset samples
 build/samples/samples/tiny
 ```
 
+It loads its files again when you save them: press 1, change `tiny.toml` next
+to the program, and hear the hum change.
+
 Set `SDL3_DIR` or `SDL3_ROOT` when CMake cannot find SDL3. On Windows, the
 build copies `SDL3.dll` next to the sample.
+
+## Hot reload
+
+Tell the context which file changed, and the sounds that play go on with the
+new values. The watch of the desktop helpers
+([include/rakit_audio_desktop.h](include/rakit_audio_desktop.h)) is an
+optional way to find the changed files:
+
+```c
+/* in place of the interface of rkau_desktop_files, in rkau_context_desc.files */
+rkau_desktop_watch_create(files, &watch);
+rkau_desktop_watch_get_interface(watch, &desc.files);
+/* each frame, before rkau_context_update */
+while (rkau_desktop_watch_poll(watch, &path, &length) == RKAU_OK && path != NULL) {
+    rkau_file_changed(context, path, length);
+}
+```
+
+A file with an error changes nothing, and the diagnostics callback gets its
+errors. See [docs/adr/0017-hot-reload.md](docs/adr/0017-hot-reload.md).
 
 ## Code style
 

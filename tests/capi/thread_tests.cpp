@@ -613,6 +613,150 @@ TEST_CASE("thread stress: a mix load, bus pauses and plays on buses while render
 
 namespace {
 
+// The files that the reload test changes, each one with the texts that it
+// gets in turns. Some of them are broken.
+struct ChangedFile {
+    std::string path;
+    std::vector<std::string> texts;
+};
+
+std::vector<ChangedFile> changed_files(const std::string& tone, const std::string& vorbis) {
+    const std::string start = "[events.e0]\nsounds = ['tone.wav']\nloop = true\n";
+    return {
+        ChangedFile{
+            .path = "mix.toml",
+            .texts =
+                {
+                    "[bus.game]\n[bus.steps]\nparent = 'game'\nlow_pass_hz = 2000\n"
+                    "[bus.music]\n[bus.steps.sends]\nhall = -6\n"
+                    "[bus.hall.reverb]\ndecay_seconds = 0.5\n"
+                    "[bus.master.limiter]\nceiling_db = -3\n"
+                    "[snapshot.pause]\nbus.game.volume_db = -20\n",
+                    // The same way through the buses, with other values.
+                    "[bus.music]\nvolume_db = -6\n[bus.game]\nhigh_pass_hz = 100\n"
+                    "[bus.steps]\nparent = 'game'\n[bus.steps.sends]\nhall = -12\n"
+                    "[bus.hall.reverb]\ndecay_seconds = 2\n"
+                    "[bus.master.limiter]\nceiling_db = -6\n"
+                    "[[ducking]]\nwhen = 'game'\ntarget = 'music'\namount_db = 12\n"
+                    "[snapshot.pause]\nbus.game.low_pass_hz = 300\n",
+                    "[bus.game]\nvolume_db = 'broken'\n",
+                    // Buses that are gone.
+                    "[bus.music]\n",
+                },
+        },
+        ChangedFile{
+            .path = "events.toml",
+            .texts =
+                {
+                    start + "bus = 'steps'\n[events.e1]\nsounds = ['tone.ogg']\n"
+                            "bus = 'music'\nvolume_db = [-6, 0]\n"
+                            "[events.e2]\nsounds = ['tone.ogg']\nload = 'stream'\n"
+                            "bus = 'game'\n",
+                    start + "bus = 'game'\npitch_semitones = 3\n"
+                            "[events.e2]\nsounds = ['tone.wav']\n",
+                    start + "volume_db = \n",
+                },
+        },
+        ChangedFile{.path = "tone.wav", .texts = {tone, "not a sound file", tone}},
+        ChangedFile{.path = "tone.ogg", .texts = {vorbis, tone}},
+    };
+}
+
+// The game thread of the reload test: plays three events, stops some
+// instances, pauses a bus, and changes a file every few steps, until it made
+// 400 changes and the audio thread rendered 2000 blocks. Gives the count of
+// results that are not allowed.
+std::size_t play_and_reload(TestHost& host, rkau_context* context,
+                            const std::vector<ChangedFile>& files,
+                            const std::atomic<std::size_t>& blocks) {
+    std::size_t unexpected_results = 0;
+    const auto expect = [&](bool allowed) { unexpected_results += allowed ? 0 : 1; };
+    std::vector<rkau_event_id> events(3);
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        const std::string name = "e" + std::to_string(index);
+        expect(rkau_event_find(context, name.data(), name.size(), &events[index]) == RKAU_OK);
+    }
+    rkau_bus_id game = 0;
+    expect(rkau_bus_find(context, "game", 4, &game) == RKAU_OK);
+    std::vector<rkau_instance> recent(8);
+    std::size_t changes = 0;
+    for (std::size_t step = 0; changes < 400 || blocks.load(std::memory_order_relaxed) < 2000;
+         ++step) {
+        rkau_instance& place = recent[step % recent.size()];
+        const rkau_result stopped = rkau_instance_stop(context, place, 0.001F);
+        expect(place == 0 || stopped == RKAU_OK || stopped == RKAU_ERROR_STALE_HANDLE);
+        place = 0;
+        const rkau_result played = rkau_event_play(context, events[step % 3], &place);
+        expect(played == RKAU_OK || played == RKAU_ERROR_POOL_FULL);
+        expect(rkau_bus_set_paused(context, game, (step / 16) % 4 == 0 ? 1 : 0) == RKAU_OK);
+        expect(rkau_snapshot_set_active(context, 1, (step / 32) % 2 == 0 ? 1 : 0) == RKAU_OK);
+        if (step % 5 == 0) {
+            const ChangedFile& file = files[changes % files.size()];
+            host.files.add(file.path, file.texts[(changes / files.size()) % file.texts.size()]);
+            const rkau_result changed =
+                rkau_file_changed(context, file.path.data(), file.path.size());
+            expect(changed == RKAU_OK || changed == RKAU_ERROR_INVALID_FILE);
+            ++changes;
+        }
+        expect(rkau_context_update(context, 1.0F / 120.0F) == RKAU_OK);
+        if (step % 64 == 0) {
+            std::this_thread::yield();
+        }
+    }
+    expect(rkau_bus_set_paused(context, game, 0) == RKAU_OK);
+    expect(stop_and_wait(context, recent));
+    return unexpected_results;
+}
+
+} // namespace
+
+TEST_CASE("thread stress: changed event, mix and sound files while rendering") {
+    TestHost host;
+    const std::optional<std::string> tone = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_tone_16bit_mono.wav");
+    REQUIRE(tone.has_value());
+    const std::optional<std::string> vorbis = rakit::test::read_file_bytes(
+        std::string(RAKIT_AUDIO_GOLDEN_DIR) + "/input_vorbis_tone_mono.ogg");
+    REQUIRE(vorbis.has_value());
+    const std::vector<ChangedFile> files = changed_files(*tone, *vorbis);
+    for (const ChangedFile& file : files) {
+        host.files.add(file.path, file.texts.front());
+    }
+    host.streams.add("tone.ogg", *vorbis);
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
+    rkau_context_desc desc = host.context_desc();
+    desc.max_voices = 16;
+    desc.max_instances = 32;
+    desc.max_decoders = 4;
+    desc.max_commands = 8;
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_mix_load(context, "mix.toml", 8) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    const std::size_t unexpected_results = play_and_reload(host, context, files, blocks);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    for (int round = 0; round < 30000 && host.streams.open_streams() > 0; ++round) {
+        rkau_context_update(context, 0.0F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(rkau_context_destroy(context) == RKAU_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.files.live_files() == 0);
+    CHECK(host.streams.errors() == 0);
+}
+
+namespace {
+
 // A mono 16-bit WAV file of 4000 frames with cue points at 0, 1000, 2000
 // and 3999 after its samples, with names.
 std::string wav_with_markers() {

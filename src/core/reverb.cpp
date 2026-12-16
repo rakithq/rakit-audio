@@ -256,6 +256,19 @@ void Reverb::set_damping(double damping, std::uint32_t frames) noexcept {
     move_levels(frames);
 }
 
+void Reverb::set_levels(double decay_seconds, double damping, std::uint32_t frames) noexcept {
+    if (decay_seconds != decay_seconds_ || damping != damping_) {
+        decay_seconds_ = decay_seconds;
+        damping_ = damping;
+        move_levels(frames);
+    }
+}
+
+void Reverb::fade_in(std::uint32_t frames) noexcept {
+    levels_.fade = 0.0F;
+    move_levels(frames);
+}
+
 void Reverb::move_levels(std::uint32_t frames) noexcept {
     target_ = find_levels();
     frames_left_ = frames;
@@ -265,6 +278,7 @@ void Reverb::move_levels(std::uint32_t frames) noexcept {
     std::ranges::transform(levels_.damping, target_.damping, step_.damping.begin(), step);
     std::ranges::transform(levels_.gains, target_.gains, step_.gains.begin(), step);
     step_.input_gain = step(levels_.input_gain, target_.input_gain);
+    step_.fade = step(levels_.fade, target_.fade);
 }
 
 void Reverb::step_levels() noexcept {
@@ -276,6 +290,7 @@ void Reverb::step_levels() noexcept {
     std::ranges::transform(target_.damping, step_.damping, levels_.damping.begin(), value);
     std::ranges::transform(target_.gains, step_.gains, levels_.gains.begin(), value);
     levels_.input_gain = value(target_.input_gain, step_.input_gain);
+    levels_.fade = value(target_.fade, step_.fade);
 }
 
 float Reverb::diffuse(Input& input, float sample, float& written) noexcept {
@@ -308,11 +323,14 @@ template <bool Moving> void Reverb::run(float* frames, std::uint32_t frame_count
         const std::span<float> channels(frames + (std::size_t{frame} * channel_count_),
                                         channel_count_);
         const Sides input = inputs_of(channels);
+        const float fade = Moving ? levels_.fade : 1.0F;
         // The sum of the sizes of all values that stay in the reverb: zero
         // only when each one is zero.
         float written = 0.0F;
-        const float left = diffuse(inputs_[0], without_tiny(checked_input(input.left)), written);
-        const float right = diffuse(inputs_[1], without_tiny(checked_input(input.right)), written);
+        const float left =
+            diffuse(inputs_[0], without_tiny(checked_input(input.left * fade)), written);
+        const float right =
+            diffuse(inputs_[1], without_tiny(checked_input(input.right * fade)), written);
 
         std::array<float, line_count> values{};
         const std::span<float> line(values);

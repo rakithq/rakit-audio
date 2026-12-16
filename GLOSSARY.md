@@ -162,6 +162,14 @@ _Avoid_: Sample (for all channels together)
 A small separate library that connects the mixer output to one audio device API, for example SDL3.
 _Avoid_: Driver, device backend
 
+**Hot reload**:
+A load of a changed event, mix or sound file while the game runs. The sounds that play go on with the new values, and a file with an error changes nothing.
+_Avoid_: Live edit, refresh
+
+**Watch**:
+An optional desktop helper that tells the game which of its files changed on the disk.
+_Avoid_: File monitor, file listener
+
 ## Relationships
 
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them

@@ -1,16 +1,28 @@
+#include "desktop/file_system.hpp"
 #include "desktop/native_path.hpp"
 #include "rakit_audio.h"
 #include "rakit_audio_desktop.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <new>
 #include <string_view>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
 namespace {
 
+using rakit::audio::desktop::FileStamp;
 using rakit::audio::desktop::NativePath;
 using rakit::audio::desktop::open_for_read;
 
@@ -120,6 +132,43 @@ bool is_absolute(std::string_view path) noexcept {
 #endif
 }
 
+// The state of the file `name` now.
+FileStamp stamp_of(const NativePath& name) noexcept {
+    if (name.get() == nullptr) {
+        return {};
+    }
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (GetFileAttributesExW(name.get(), GetFileExInfoStandard, &data) == 0) {
+        return {};
+    }
+    const std::uint64_t time = (std::uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32U) |
+                               data.ftLastWriteTime.dwLowDateTime;
+    return FileStamp{
+        .exists = true,
+        .time = static_cast<std::int64_t>(time),
+        .size = (std::uint64_t{data.nFileSizeHigh} << 32U) | data.nFileSizeLow,
+    };
+#else
+    struct stat status{};
+    if (stat(name.get(), &status) != 0) {
+        return {};
+    }
+    constexpr std::int64_t nanoseconds_per_second = 1000000000;
+#ifdef __APPLE__
+    const timespec& changed = status.st_mtimespec;
+#else
+    const timespec& changed = status.st_mtim;
+#endif
+    return FileStamp{
+        .exists = true,
+        .time = (static_cast<std::int64_t>(changed.tv_sec) * nanoseconds_per_second) +
+                static_cast<std::int64_t>(changed.tv_nsec),
+        .size = static_cast<std::uint64_t>(status.st_size),
+    };
+#endif
+}
+
 // The desktop file interface: the root folder, with a separator at its end,
 // or empty.
 class DesktopFiles {
@@ -133,21 +182,40 @@ class DesktopFiles {
 
     [[nodiscard]] rkau_result load(std::string_view path, const void** out_data,
                                    std::size_t* out_size) const noexcept {
-        if (root_size_ == 0 || is_absolute(path)) {
-            return read_file(path, out_data, out_size);
-        }
-        HeapBlock full;
-        if (!full.resize(root_size_ + path.size())) {
+        HeapBlock memory;
+        std::string_view full = path;
+        if (!add_root(full, memory)) {
             return RKAU_ERROR_OUT_OF_MEMORY;
         }
-        std::memcpy(full.get(), root_, root_size_);
-        std::memcpy(full.get() + root_size_, path.data(), path.size());
-        return read_file(
-            std::string_view(reinterpret_cast<const char*>(full.get()), root_size_ + path.size()),
-            out_data, out_size);
+        return read_file(full, out_data, out_size);
+    }
+
+    [[nodiscard]] FileStamp stamp(std::string_view path) const noexcept {
+        HeapBlock memory;
+        std::string_view full = path;
+        if (!add_root(full, memory)) {
+            return {};
+        }
+        return stamp_of(NativePath(full));
     }
 
   private:
+    // Puts the root folder in front of a relative `path`, in `memory`. Gives
+    // false when the C heap has no memory.
+    [[nodiscard]] bool add_root(std::string_view& path, HeapBlock& memory) const noexcept {
+        if (root_size_ == 0 || is_absolute(path)) {
+            return true;
+        }
+        const std::size_t size = root_size_ + path.size();
+        if (!memory.resize(size)) {
+            return false;
+        }
+        std::memcpy(memory.get(), root_, root_size_);
+        std::memcpy(memory.get() + root_size_, path.data(), path.size());
+        path = std::string_view(reinterpret_cast<const char*>(memory.get()), size);
+        return true;
+    }
+
     static rkau_result read_file(std::string_view path, const void** out_data,
                                  std::size_t* out_size) noexcept {
         const NativePath name(path);
@@ -174,6 +242,10 @@ DesktopFiles* from_handle(rkau_desktop_files* files) noexcept {
     return reinterpret_cast<DesktopFiles*>(files);
 }
 
+const DesktopFiles* from_handle(const rkau_desktop_files* files) noexcept {
+    return reinterpret_cast<const DesktopFiles*>(files);
+}
+
 // NOLINTNEXTLINE(misc-const-correctness): the type must be the type of rkau_file_interface.load.
 rkau_result load(void* user_data, const char* path, std::size_t path_length, const void** out_data,
                  std::size_t* out_size) noexcept {
@@ -196,6 +268,14 @@ void release(void* /*user_data*/, const void* data, std::size_t /*size*/) noexce
 }
 
 } // namespace
+
+namespace rakit::audio::desktop {
+
+FileStamp stamp_file(const rkau_desktop_files* files, std::string_view path) noexcept {
+    return from_handle(files)->stamp(path);
+}
+
+} // namespace rakit::audio::desktop
 
 extern "C" rkau_result rkau_desktop_files_create(const char* root, std::size_t root_length,
                                                  rkau_desktop_files** out_files) {

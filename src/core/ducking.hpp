@@ -54,6 +54,14 @@ class Ducking {
     // quietest counts.
     void step(std::span<const bool> playing, double seconds) noexcept;
 
+    // Sets the volume of each bus from the levels of its rules, for a bus
+    // graph that starts with gain_of() for each bus: send_commands() has
+    // nothing to send.
+    void start_from_levels() noexcept;
+
+    // The volume from the rules for the bus with the index `bus`.
+    [[nodiscard]] float gain_of(std::uint32_t bus) const noexcept;
+
     // Multiplies `gains`, one for each bus index, by the volumes of the
     // rules.
     void apply(std::span<float> gains) const noexcept;

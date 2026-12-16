@@ -279,6 +279,18 @@ for play in range(8):
 write_float_wav("event_variants_seed_2024", 2, [(value, value) for value in mix])
 
 
+# A loop of a 1 kHz tone (a sine of 0.5) whose event gets the volume -12 dB
+# after 3000 frames: a straight ramp over 240 frames.
+def reload_gain(frame):
+    end = db_to_gain(-12.0)
+    part = min(max((frame - 2999) / 240.0, 0.0), 1.0)
+    return 1.0 + (end - 1.0) * part
+
+
+write_float_wav("reload_event_volume", 2,
+                [(sine(0.5, 1000.0, i) * reload_gain(i),) * 2 for i in range(4800)])
+
+
 # ---------------------------------------------------------------------------
 # The limiter of the master bus (docs/adr/0010). It delays the output by its
 # look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that

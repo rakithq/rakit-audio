@@ -33,8 +33,9 @@ the same position.
    full, the commands of the update wait. After the command, only the audio
    thread uses the graph, until `rkau_context_destroy` releases it. Before a
    mix loads, the mixer uses a graph of its own with only the master bus. A
-   second load gives `RKAU_ERROR_INVALID_ARGUMENT`; hot reload (a later
-   change) adds a way to give an old graph back to the game thread.
+   second load gives `RKAU_ERROR_INVALID_ARGUMENT`. (Amended 2026-12-16: a
+   reload of the mix file sends a new graph, and the old one goes back to the
+   game thread, ADR 0017.)
 2. The buses are in an order where each parent comes before its children.
    For each block, the mixer adds each voice to the buffer of its bus, then
    goes through the buses from the last to the first: each bus runs its
@@ -107,6 +108,6 @@ the same position.
 - The work memory of the buses is 256 frames × channels × 4 bytes for each
   bus other than master: 2 MiB at most, with 256 buses and 7.1 output.
 - Hot reload of the mix needs a second graph and a way back for the old
-  one; snapshots change bus volumes through the ramps of point 6 (amended
+  one (ADR 0017); snapshots change bus volumes through the ramps of point 6 (amended
   2026-12-16: ducking has a volume and a ramp of its own, ADR 0014, and the
   time of a ramp is the one of the change, ADR 0015).

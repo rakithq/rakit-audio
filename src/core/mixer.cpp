@@ -26,8 +26,13 @@ float ramp_value(float start, float end, std::uint32_t left, std::uint32_t frame
 } // namespace
 
 void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
+    if (next_graph_ != nullptr && output_level_ == 0) {
+        silent_frames_ = next_graph_->added_delay(*graph_);
+        take_graph(*next_graph_);
+        next_graph_ = nullptr;
+    }
     Command command;
-    while (commands_->pop(command)) {
+    while (next_graph_ == nullptr && commands_->pop(command)) {
         apply(command);
     }
     graph_->begin_block(block, frame_count);
@@ -37,6 +42,40 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
         }
     }
     graph_->end_block(block, frame_count);
+    if (next_graph_ != nullptr || output_level_ < ramp_frames_) {
+        fade_output(block, frame_count);
+    }
+}
+
+void Mixer::take_graph(BusGraph& graph) noexcept {
+    if (graph_ == &default_graph_) {
+        graph.take_master_state(*graph_);
+    } else {
+        graph.take_state(*graph_);
+    }
+    for (VoiceSlot& slot : voices_) {
+        slot.voice.bus = graph.moved_bus(slot.voice.bus);
+        slot.move.bus = graph.moved_bus(slot.move.bus);
+    }
+    graph_ = &graph;
+    graphs_taken_.fetch_add(1, std::memory_order_release);
+}
+
+void Mixer::fade_output(float* block, std::uint32_t frame_count) noexcept {
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        if (next_graph_ != nullptr) {
+            output_level_ -= std::min(output_level_, 1U);
+        } else if (silent_frames_ > 0) {
+            --silent_frames_;
+        } else if (output_level_ < ramp_frames_) {
+            ++output_level_;
+        }
+        const float gain = static_cast<float>(output_level_) / static_cast<float>(ramp_frames_);
+        float* samples = block + (std::size_t{frame} * channel_count_);
+        for (std::uint32_t channel = 0; channel < channel_count_; ++channel) {
+            samples[channel] *= gain;
+        }
+    }
 }
 
 void Mixer::play(VoiceSlot& slot) noexcept {
@@ -70,6 +109,8 @@ void Mixer::play(VoiceSlot& slot) noexcept {
         finish(slot);
     } else if (voice.presence != Presence::real && (silent || voice.presence_level == 0)) {
         leave(slot);
+    } else if (voice.moves && (silent || voice.presence_level == 0)) {
+        finish_move(slot);
     }
 }
 
@@ -77,6 +118,9 @@ void Mixer::leave(VoiceSlot& slot) noexcept {
     if (slot.voice.stopping) {
         finish(slot);
         return;
+    }
+    if (slot.voice.moves) {
+        finish_move(slot);
     }
     slot.voice.presence = Presence::is_virtual;
     slot.voice.presence_level = 0;
@@ -119,8 +163,11 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
 
 void Mixer::apply(const Command& command) noexcept {
     if (command.type == CommandType::set_bus_graph) {
-        command.graph->take_master_state(*graph_);
-        graph_ = command.graph;
+        if (command.graph->fades()) {
+            next_graph_ = command.graph;
+        } else {
+            take_graph(*command.graph);
+        }
         return;
     }
     if (command.type == CommandType::set_bus_paused) {
@@ -148,12 +195,12 @@ void Mixer::apply(const Command& command) noexcept {
     if (command.type == CommandType::stop) {
         stop(slot, command.fade_frames);
     } else if (command.type == CommandType::set_values) {
-        set_values(voice, command.start);
+        set_values(slot, command.start);
     } else if (command.type == CommandType::make_virtual) {
         voice.presence = Presence::leaving;
         voice.leave_number = command.leave_number;
     } else {
-        make_real(voice, command.start);
+        make_real(slot, command.start);
     }
 }
 
@@ -184,6 +231,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .active = true,
         .presence = start.real ? Presence::real : Presence::is_virtual,
         .late = false,
+        .moves = false,
         .start_number = command.start_number,
         .bus = start.bus,
         .source = VoiceSource(),
@@ -230,7 +278,34 @@ void Mixer::stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept {
     voice.stopping = true;
 }
 
-void Mixer::set_values(Voice& voice, const VoiceStart& values) const noexcept {
+void Mixer::set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept {
+    Voice& voice = slot.voice;
+    if (voice.presence == Presence::is_virtual) {
+        // It gets its other values when it is real.
+        voice.bus = values.bus;
+        return;
+    }
+    if (voice.moves || voice.bus != values.bus ||
+        !voice.filter.has_filters(static_cast<double>(values.low_pass_hz),
+                                  static_cast<double>(values.high_pass_hz))) {
+        voice.step = values.step;
+        voice.moves = true;
+        slot.move = VoiceMove{
+            .gain = values.gain,
+            .pans = values.pans,
+            .low_pass_hz = values.low_pass_hz,
+            .high_pass_hz = values.high_pass_hz,
+            .bus = values.bus,
+        };
+        if (!voice.played) {
+            // The start of a sound plays as it is.
+            finish_move(slot);
+            voice.presence_level = ramp_frames_;
+        } else if (graph_->is_stopped(voice.bus)) {
+            finish_move(slot);
+        }
+        return;
+    }
     voice.gain_start = voice.gain;
     voice.gain_end = values.gain;
     voice.gain_left = ramp_frames_;
@@ -244,14 +319,30 @@ void Mixer::set_values(Voice& voice, const VoiceStart& values) const noexcept {
                      static_cast<double>(values.high_pass_hz));
 }
 
-void Mixer::make_real(Voice& voice, const VoiceStart& values) noexcept {
+void Mixer::finish_move(VoiceSlot& slot) const noexcept {
+    Voice& voice = slot.voice;
+    const VoiceMove& move = slot.move;
+    voice.moves = false;
+    voice.presence_level = 0;
+    voice.bus = move.bus;
+    voice.gain = move.gain;
+    voice.gain_left = 0;
+    voice.pans = move.pans;
+    voice.pans_left = 0;
+    voice.filter.start(static_cast<double>(move.low_pass_hz),
+                       static_cast<double>(move.high_pass_hz), sample_rate_, ramp_frames_);
+}
+
+void Mixer::make_real(VoiceSlot& slot, const VoiceStart& values) noexcept {
+    Voice& voice = slot.voice;
     if (voice.presence != Presence::is_virtual) {
         // It still plays: the volume goes up again from where it is.
         voice.presence = Presence::real;
-        set_values(voice, values);
+        set_values(slot, values);
         return;
     }
     voice.presence = Presence::real;
+    voice.bus = values.bus;
     voice.step = values.step;
     voice.gain = values.gain;
     voice.gain_left = 0;
@@ -429,7 +520,7 @@ void Mixer::mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target,
 float Mixer::ramp_fades(Voice& voice, const VoiceTarget& target,
                         std::uint32_t frame) const noexcept {
     float presence = 1.0F;
-    if (voice.presence == Presence::fading) {
+    if (voice.presence == Presence::fading || voice.moves) {
         voice.presence_level -= std::min(voice.presence_level, 1U);
     } else if (voice.presence == Presence::real && voice.presence_level < ramp_frames_) {
         ++voice.presence_level;

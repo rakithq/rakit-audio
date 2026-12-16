@@ -55,7 +55,14 @@ struct EventCurve {
 
 // The value of one game parameter of an instance.
 struct ParamState {
-    // The value that the curves use now, and the value that the game set.
+    // The index of the name of the parameter in ParamNames, and its kind.
+    std::uint32_t name_index = 0;
+    ParamKind kind = ParamKind::number;
+    // The game set the value: it is not the default of the event file.
+    bool set = false;
+    // The value that the curves use now, and the value that it moves to. For
+    // a named parameter, the index of the value in the parameter of the
+    // event, which counts only at the play.
     double value = 0.0;
     double target = 0.0;
     // How far the value moves to the target in one second: the full range

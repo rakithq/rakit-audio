@@ -101,6 +101,9 @@ rakit_add_test(rakit_audio_capi_tests
         capi/mix_tests.cpp
         capi/param_tests.cpp
         capi/spatial_tests.cpp
+        capi/reload_event_tests.cpp
+        capi/reload_mix_tests.cpp
+        capi/reload_sound_tests.cpp
         capi/render_tests.cpp
         capi/snapshot_tests.cpp
         capi/source_rules_tests.cpp
@@ -132,6 +135,7 @@ target_include_directories(rakit_audio_thread_tests PRIVATE ${PROJECT_SOURCE_DIR
 rakit_add_test(rakit_audio_desktop_tests
     SOURCES
         desktop/files_tests.cpp
+        desktop/watch_tests.cpp
         desktop/wav_writer_tests.cpp
     LIBRARIES rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav)
 target_compile_definitions(rakit_audio_desktop_tests PRIVATE

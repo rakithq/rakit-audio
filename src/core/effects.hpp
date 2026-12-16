@@ -64,6 +64,11 @@ class Filter {
     // until it is fully open, and then turns it off.
     void set_cutoff(double cutoff_hz, std::uint32_t frames) noexcept;
 
+    // Goes on from `old`, a filter of the same kind: with its move when the
+    // cutoff is the same, else with a move of `frames` frames or more to the
+    // cutoff of this one.
+    void take_over(const Filter& old, std::uint32_t frames) noexcept;
+
     // Filters `frame_count` interleaved frames of `channel_count` channels
     // (at most max_channels) in place. Each channel has its own state.
     void process(float* frames, std::uint32_t frame_count, std::uint32_t channel_count) noexcept;
@@ -76,6 +81,8 @@ class Filter {
     [[nodiscard]] bool is_moving() const noexcept;
 
   private:
+    // The cutoff at the end of the moves, or 0 for a filter that is off then.
+    [[nodiscard]] double wanted_cutoff() const noexcept { return on_ && !closing_ ? target_ : 0.0; }
     // The cutoff at which the filter changes the sound the least.
     [[nodiscard]] double open_cutoff() const noexcept;
     // Moves the cutoff on by `frames` frames.
@@ -114,7 +121,7 @@ class Filter {
 };
 
 // The filters of one voice: a low-pass and a high-pass filter, each one on
-// or off for the life of the voice, on the two channels of the voice. Each
+// or off from start() on, on the two channels of the voice. Each
 // one is the 2-pole Butterworth filter of Filter. A change of a cutoff moves in
 // octaves, at most one octave for each ramp length, with new coefficients
 // for each part of step_frames frames.
@@ -134,6 +141,10 @@ class VoiceFilter {
     void set(double low_pass_hz, double high_pass_hz) noexcept;
     // True when the cutoffs are these values, or move to them.
     [[nodiscard]] bool has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept;
+    // True when the filters that are on are the ones that these cutoffs need.
+    [[nodiscard]] bool has_filters(double low_pass_hz, double high_pass_hz) const noexcept {
+        return low_.on == (low_pass_hz > 0.0) && high_.on == (high_pass_hz > 0.0);
+    }
     // True when a filter is on.
     [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }
     // Filters `frame_count` interleaved frames of 2 channels in place. When
@@ -196,6 +207,11 @@ class Limiter {
     // are the input frames of delay_frames() earlier.
     void process(float* frames, std::uint32_t frame_count) noexcept;
 
+    // Goes on from `old`, a limiter of the same output: with the frames in
+    // its delay and its gain, and a ceiling that moves to the one of this
+    // limiter over `frames` frames, 1 or more.
+    void take_over(const Limiter& old, std::uint32_t frames) noexcept;
+
     // The delay of the output in frames.
     [[nodiscard]] std::uint32_t delay_frames() const noexcept { return lookahead_; }
 
@@ -203,8 +219,21 @@ class Limiter {
     // The lowest gain that the look-ahead window needs, after `needed` is
     // the gain that the newest frame needs.
     [[nodiscard]] double window_minimum(double needed) noexcept;
+    // Moves the ceiling on by one frame.
+    void step_ceiling() noexcept;
 
     float ceiling_;
+    // The highest level of the frame that leaves the delay now: the ceiling,
+    // or while it falls, the one when the frame came.
+    float highest_;
+    // A straight move of the ceiling: its ends, its length, and its frames so
+    // far, which count on until the last frame from before its end left the
+    // delay.
+    float ceiling_start_;
+    float ceiling_end_;
+    std::uint32_t ceiling_frames_ = 0;
+    std::uint32_t ceiling_frame_ = 0;
+    bool ceiling_moves_ = false;
     double release_;
     std::uint32_t channel_count_;
     std::uint32_t lookahead_;

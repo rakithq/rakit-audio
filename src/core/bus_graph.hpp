@@ -48,14 +48,22 @@ class RampedGain {
     // gain of now.
     void move_to(float target, std::uint32_t frames) noexcept;
 
+    // Adds interleaved frames, times the gain, to `sum`, and moves the ramp
+    // forward.
+    void add(const float* frames, float* sum, std::uint32_t frame_count,
+             std::uint32_t channel_count) noexcept;
+
     // Multiplies interleaved frames by the gain, and moves the ramp forward.
     void apply(float* frames, std::uint32_t frame_count, std::uint32_t channel_count) noexcept;
 
-    // Starts from the gain of `old`, with a ramp of `frames` frames to the
-    // target of this one.
+    // Goes on from `old`: with its ramp when the target is the same, else
+    // with a ramp of `frames` frames from its gain to the target of this one.
     void take_over(const RampedGain& old, std::uint32_t frames) noexcept;
 
   private:
+    // Moves the ramp on by one frame.
+    void step() noexcept;
+
     float gain_ = 1.0F;
     float target_ = 1.0F;
     // The change for each frame, and the frames left.
@@ -68,23 +76,32 @@ class RampedGain {
 struct BusSend {
     std::uint32_t target = 0;
     float gain = 1.0F;
+    // The gain of now, which the audio thread moves to `gain`.
+    RampedGain level;
 };
 
 // The settings and the state of one bus. Only the audio thread uses it,
 // after the game thread made it.
 struct BusState {
-    // The value of `parent` for the master bus.
-    static constexpr std::uint32_t no_parent = 0xFFFFFFFFU;
+    // No bus: the value of `parent` for the master bus.
+    static constexpr std::uint32_t no_bus = 0xFFFFFFFFU;
 
     // The index of the parent bus, always lower than the index of this bus.
-    std::uint32_t parent = no_parent;
+    std::uint32_t parent = no_bus;
+    // The index of this bus in the graph that this one replaces, or no_bus
+    // for a new bus.
+    std::uint32_t previous = no_bus;
     Filter high_pass;
     Filter low_pass;
     // The reverb of the bus, or null. The bus then plays only its echoes.
     Reverb* reverb = nullptr;
+    // The settings that the reverb moves to when this graph replaces another
+    // one with the same reverb.
+    double reverb_decay_seconds = 0.0;
+    double reverb_damping = 0.0;
     // The sends of the bus. Like the parent, each target has a lower index
     // than this bus.
-    std::span<const BusSend> sends;
+    std::span<BusSend> sends;
     // The volume of the mix file or the snapshots, and the one of the
     // ducking rules on top of it.
     RampedGain volume;
@@ -143,9 +160,34 @@ class BusGraph {
     // or a parent was paused and the ramp out had ended.
     [[nodiscard]] bool is_stopped(std::uint32_t bus) const noexcept;
 
+    // Tells how the graph replaces the one before. `moved_buses` gives for
+    // each bus index of that graph the index here, or 0 for a bus that is
+    // gone. `fades` is true when the change clicks without a fade of the
+    // output.
+    void set_replacement(std::span<const std::uint16_t> moved_buses, bool fades) noexcept {
+        moved_buses_ = moved_buses;
+        fades_ = fades;
+    }
+    [[nodiscard]] bool fades() const noexcept { return fades_; }
+    // The index here of the bus `bus` of the graph that this one replaces.
+    [[nodiscard]] std::uint32_t moved_bus(std::uint32_t bus) const noexcept {
+        return bus < moved_buses_.size() ? moved_buses_[bus] : 0;
+    }
+
     // Takes the pause and the volume of the master bus of the graph that this
-    // one replaces, so that the change does not click.
+    // one replaces, so that the change does not click: for the first mix,
+    // after a graph with only the master bus.
     void take_master_state(const BusGraph& old) noexcept;
+
+    // Takes the state of each bus that `old`, the graph that this one
+    // replaces, has too, and moves from its values to the ones of this graph.
+    void take_state(const BusGraph& old) noexcept;
+
+    // The frames that this graph gives its sound later than `old`: the
+    // look-ahead of a new limiter, which is silence at first.
+    [[nodiscard]] std::uint32_t added_delay(const BusGraph& old) const noexcept {
+        return limiter_ != nullptr && old.limiter_ == nullptr ? limiter_->delay_frames() : 0;
+    }
 
     // Starts a block of `frame_count` frames: `out` is the output, with
     // silence. It moves the pause ramps forward.
@@ -173,9 +215,11 @@ class BusGraph {
     void prepare(std::uint32_t bus) noexcept;
     // True when the bus gives silence for silence, and nothing in it moves.
     [[nodiscard]] static bool is_idle(const BusState& bus) noexcept;
-    // Adds the buffer of a bus, with `gain`, to the buffer of the bus
-    // `target`.
-    void add(const float* buffer, float gain, std::uint32_t target) noexcept;
+    // Adds the buffer of a bus to the buffer of the bus `target`.
+    void add(const float* buffer, std::uint32_t target) noexcept;
+    // The parts of take_state() for one bus.
+    void take_bus_state(const BusGraph& old, BusState& bus) const noexcept;
+    void take_send_levels(std::span<const BusSend> old, std::span<BusSend> sends) const noexcept;
     // Filters the buffer of a bus, plays it through its reverb and applies
     // its volumes.
     void process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept;
@@ -185,6 +229,8 @@ class BusGraph {
     Limiter* limiter_ = nullptr;
     std::uint32_t channel_count_ = 2;
     std::uint32_t ramp_frames_ = 1;
+    std::span<const std::uint16_t> moved_buses_;
+    bool fades_ = false;
     float* out_ = nullptr;
     std::uint32_t frame_count_ = 0;
 };

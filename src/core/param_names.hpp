@@ -55,15 +55,20 @@ class ParamNames {
     // kind: one name has one kind in all events.
     [[nodiscard]] std::expected<std::uint32_t, Error> add(std::string_view name,
                                                           ParamKind kind) noexcept;
+    // Gives the parameter `param` the other kind, when no event uses the old
+    // one any more.
+    void change_kind(std::uint32_t param, ParamKind kind) noexcept {
+        params_[param].kind = kind;
+        params_[param].kind_changed = !params_[param].kind_changed;
+    }
     // The number of the value `name` of the parameter `param`, which is
     // added when it is new.
     [[nodiscard]] std::expected<std::uint32_t, Error> add_value(std::uint32_t param,
                                                                 std::string_view name) noexcept;
 
-    [[nodiscard]] Mark mark() const noexcept {
-        return Mark{.params = params_.size(), .values = values_.size()};
-    }
-    // Removes the names that were added after `mark`.
+    [[nodiscard]] Mark mark() noexcept;
+    // Removes the names that were added after `mark`, the result of the last
+    // mark(), and undoes the changes of kinds after it.
     void undo(const Mark& mark) noexcept;
 
   private:
@@ -75,6 +80,8 @@ class ParamNames {
     struct Param {
         Name name;
         ParamKind kind = ParamKind::number;
+        // The kind is not the one of the last mark().
+        bool kind_changed = false;
         // The value names of the parameter so far.
         std::uint32_t value_count = 0;
     };

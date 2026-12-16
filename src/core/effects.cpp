@@ -102,6 +102,14 @@ void Filter::set_cutoff(double cutoff_hz, std::uint32_t frames) noexcept {
             : std::max(frames, static_cast<std::uint32_t>(std::ceil(octaves * ramp_frames_)));
 }
 
+void Filter::take_over(const Filter& old, std::uint32_t frames) noexcept {
+    const double cutoff = wanted_cutoff();
+    *this = old;
+    if (wanted_cutoff() != cutoff) {
+        set_cutoff(cutoff, frames);
+    }
+}
+
 void Filter::glide(std::uint32_t frames) noexcept {
     // The part of the distance in octaves that these frames cover.
     const double part = static_cast<double>(frames) / static_cast<double>(glide_left_);
@@ -250,7 +258,8 @@ void VoiceFilter::set(double low_pass_hz, double high_pass_hz) noexcept {
 
 bool VoiceFilter::has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept {
     const auto has = [this](const Stage& stage, double cutoff_hz) noexcept {
-        return stage.on ? stage.target == clamp_cutoff(cutoff_hz) : cutoff_hz <= 0.0;
+        return stage.on ? cutoff_hz > 0.0 && stage.target == clamp_cutoff(cutoff_hz)
+                        : cutoff_hz <= 0.0;
     };
     return has(low_, low_pass_hz) && has(high_, high_pass_hz);
 }
@@ -319,7 +328,8 @@ void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame
 
 Limiter::Limiter(const LimiterSettings& settings, double sample_rate,
                  std::uint32_t channel_count) noexcept
-    : ceiling_(gain_of_db(settings.ceiling_db)),
+    : ceiling_(gain_of_db(settings.ceiling_db)), highest_(ceiling_), ceiling_start_(ceiling_),
+      ceiling_end_(ceiling_),
       release_(std::exp(-1.0 / (settings.release_ms / milliseconds_per_second * sample_rate))),
       channel_count_(channel_count),
       lookahead_(std::clamp(
@@ -328,6 +338,34 @@ Limiter::Limiter(const LimiterSettings& settings, double sample_rate,
       window_(lookahead_ + 1), average_sum_(window_) {
     // Before the first frame, the window holds silence, which needs gain 1.
     std::ranges::fill(average_values_, 1.0);
+}
+
+void Limiter::take_over(const Limiter& old, std::uint32_t frames) noexcept {
+    const float ceiling = ceiling_end_;
+    const double release = release_;
+    *this = old;
+    release_ = release;
+    if (ceiling_end_ != ceiling) {
+        ceiling_start_ = ceiling_;
+        ceiling_end_ = ceiling;
+        ceiling_frames_ = frames;
+        ceiling_frame_ = 0;
+        ceiling_moves_ = true;
+    }
+}
+
+void Limiter::step_ceiling() noexcept {
+    const auto ceiling_at = [this](std::uint32_t frame) noexcept {
+        return frame >= ceiling_frames_
+                   ? ceiling_end_
+                   : ceiling_start_ + ((ceiling_end_ - ceiling_start_) * static_cast<float>(frame) /
+                                       static_cast<float>(ceiling_frames_));
+    };
+    ++ceiling_frame_;
+    ceiling_ = ceiling_at(ceiling_frame_);
+    highest_ =
+        std::max(ceiling_, ceiling_at(ceiling_frame_ - std::min(ceiling_frame_, lookahead_)));
+    ceiling_moves_ = ceiling_frame_ < ceiling_frames_ + lookahead_;
 }
 
 double Limiter::window_minimum(double needed) noexcept {
@@ -353,15 +391,18 @@ double Limiter::window_minimum(double needed) noexcept {
 }
 
 void Limiter::process(float* frames, std::uint32_t frame_count) noexcept {
-    const auto ceiling = static_cast<double>(ceiling_);
     const std::span<double> averages(average_values_);
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        if (ceiling_moves_) {
+            step_ceiling();
+        }
         float* samples = frames + (std::size_t{frame} * channel_count_);
         float peak = 0.0F;
         for (std::uint32_t channel = 0; channel < channel_count_; ++channel) {
             peak = std::max(peak, std::abs(samples[channel]));
         }
-        const double needed = peak > ceiling_ ? ceiling / static_cast<double>(peak) : 1.0;
+        const double needed =
+            peak > ceiling_ ? static_cast<double>(ceiling_) / static_cast<double>(peak) : 1.0;
         // The average of the window minimum over the window falls in a
         // straight line before each peak, and each value in it is not above
         // the gain of the frame that leaves the delay now.
@@ -375,7 +416,7 @@ void Limiter::process(float* frames, std::uint32_t frame_count) noexcept {
         for (std::uint32_t channel = 0; channel < channel_count_; ++channel) {
             const auto out = static_cast<float>(static_cast<double>(delayed[channel]) * gain_);
             delayed[channel] = samples[channel];
-            samples[channel] = std::clamp(out, -ceiling_, ceiling_);
+            samples[channel] = std::clamp(out, -highest_, highest_);
         }
         delay_position_ = (delay_position_ + 1) % lookahead_;
     }

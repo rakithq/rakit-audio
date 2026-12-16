@@ -13,7 +13,9 @@
  * that a test can run it (with the dummy audio and video drivers of SDL3).
  *
  * The sample reads tiny.toml and the sounds/ folder next to its program file,
- * through the desktop file interface.
+ * through the desktop file interface. It watches these files: save a change of
+ * one while the sample runs, for example a new volume_db of the hum, to hear
+ * it at once. A broken file prints its errors, and the old data plays on.
  */
 #include "rakit_audio.h"
 #include "rakit_audio_desktop.h"
@@ -84,7 +86,7 @@ static void report(void* user_data, const rkau_diagnostic* diagnostic) {
             (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
 }
 
-/* The desktop file interface, with a count of the loads that failed: a
+/* The file interface of the watch, with a count of the loads that failed: a
  * missing sound file is only a warning for the library. */
 typedef struct CountedFiles {
     rkau_file_interface files;
@@ -204,9 +206,21 @@ static int key_of(SDL_Keycode code) {
     }
 }
 
+/* Loads the files again that changed on the disk. The report callback prints
+ * the errors in them. */
+static void reload_changed_files(rkau_desktop_watch* watch, Sample* sample) {
+    const char* path = NULL;
+    size_t length = 0;
+    while (rkau_desktop_watch_poll(watch, &path, &length) == RKAU_OK && path != NULL) {
+        const rkau_result result = rkau_file_changed(sample->context, path, length);
+        printf("%s %.*s\n", result == RKAU_OK ? "loaded again:" : "kept the old data of",
+               (int)length, path);
+    }
+}
+
 /* Runs the window until Esc, a close of the window, or the end of the
  * --auto script. Gives 1 when the --auto script ran to its end. */
-static int run(SDL_Renderer* renderer, Sample* sample, int automatic) {
+static int run(SDL_Renderer* renderer, Sample* sample, rkau_desktop_watch* watch, int automatic) {
     const uint64_t start = SDL_GetTicksNS();
     uint64_t last = start;
     size_t next_step = 0;
@@ -238,7 +252,8 @@ static int run(SDL_Renderer* renderer, Sample* sample, int automatic) {
                 running = 0;
             }
         }
-        /* The plays and stops reach the audio thread at the update. */
+        reload_changed_files(watch, sample);
+        /* The plays, stops and changes reach the audio thread at the update. */
         check(sample,
               rkau_context_update(sample->context, (float)(now - last) / (float)SDL_NS_PER_SECOND),
               "rkau_context_update");
@@ -292,11 +307,14 @@ int main(int argc, char** argv) {
     /* The files are next to the program file. */
     const char* base = SDL_GetBasePath();
     rkau_desktop_files* files = NULL;
+    rkau_desktop_watch* watch = NULL;
     CountedFiles counted;
     memset(&counted, 0, sizeof(counted));
     if (rkau_desktop_files_create(base, base == NULL ? 0 : strlen(base), &files) != RKAU_OK ||
-        rkau_desktop_files_get_interface(files, &counted.files) != RKAU_OK) {
+        rkau_desktop_watch_create(files, &watch) != RKAU_OK ||
+        rkau_desktop_watch_get_interface(watch, &counted.files) != RKAU_OK) {
         fprintf(stderr, "cannot make the desktop file interface\n");
+        rkau_desktop_watch_destroy(watch);
         rkau_desktop_files_destroy(files);
         SDL_Quit();
         return 1;
@@ -344,7 +362,7 @@ int main(int argc, char** argv) {
         goto done;
     }
 
-    const int finished = run(renderer, &sample, automatic);
+    const int finished = run(renderer, &sample, watch, automatic);
     status = 0;
     if (sample.failures != 0) {
         fprintf(stderr, "%d calls failed\n", sample.failures);
@@ -361,6 +379,7 @@ done:
     /* The device stops its renders before the context goes. */
     rkau_sdl3_device_close(device);
     rkau_context_destroy(sample.context);
+    rkau_desktop_watch_destroy(watch);
     rkau_desktop_files_destroy(files);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

@@ -82,6 +82,10 @@ class Snapshots {
     // effect moves the value towards its own by its amount.
     void step(double seconds) noexcept;
 
+    // Blends the values at the amounts of now, for a bus graph that starts
+    // with them: send_commands() has nothing to send.
+    void start_from_amounts() noexcept;
+
     // Sets each volume that the snapshots can change in `gains`, which has
     // one gain for each bus index.
     void set_volumes(std::span<float> gains) const noexcept;
@@ -94,6 +98,8 @@ class Snapshots {
   private:
     // Moves the fades. Gives false when no fade moves.
     bool step_fades(double seconds) noexcept;
+    // Blends the values at the amounts of now.
+    void blend() noexcept;
 
     std::span<Snapshot> snapshots_;
     std::span<BlendedValue> values_;

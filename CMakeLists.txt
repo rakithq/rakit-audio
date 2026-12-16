@@ -48,6 +48,8 @@ add_library(rakit_audio_core OBJECT
     src/core/param_names.cpp
     src/core/instance_pool.cpp
     src/core/mix.cpp
+    src/core/mix_data.cpp
+    src/core/mix_names.cpp
     src/core/mixer.cpp
     src/core/reverb.cpp
     src/core/snapshots.cpp
@@ -78,6 +80,7 @@ add_library(rakit_audio
     src/capi/param.cpp
     src/capi/spatial.cpp
     src/capi/mix.cpp
+    src/capi/reload.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)
@@ -89,6 +92,7 @@ rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 add_library(rakit_audio_desktop
     src/desktop/files.cpp
     src/desktop/native_path.cpp
+    src/desktop/watch.cpp
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
 target_include_directories(rakit_audio_desktop PRIVATE src)

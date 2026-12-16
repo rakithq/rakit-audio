@@ -44,8 +44,8 @@ struct Voice {
     float gain_start = 1.0F;
     float gain_end = 1.0F;
     std::uint32_t gain_left = 0;
-    // The volume of a change between real and virtual, in frames of the ramp
-    // of the mixer: all of them for the full volume.
+    // The volume of a change between real and virtual and of a move, in
+    // frames of the ramp of the mixer: all of them for the full volume.
     std::uint32_t presence_level = 0;
     // The number of the last make_virtual command.
     std::uint32_t leave_number = 0;
@@ -66,6 +66,9 @@ struct Voice {
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
     bool late = false;
+    // The voice fades out for the values of VoiceSlot::move, then takes them
+    // and fades in.
+    bool moves = false;
     std::uint32_t start_number = 0;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
@@ -116,11 +119,23 @@ struct Voice {
     static constexpr std::uint64_t unknown_length = ~std::uint64_t{0};
 };
 
+// The values that a voice takes when it makes no sound: a change of them
+// would click.
+struct VoiceMove {
+    float gain = 1.0F;
+    ChannelGains pans{};
+    float low_pass_hz = 0.0F;
+    float high_pass_hz = 0.0F;
+    std::uint32_t bus = 0;
+};
+
 // The voice of one instance, and the values that both threads use. The
 // numbers are in place of flags, so that a late value of an earlier start or
 // change cannot count for a later one.
 struct VoiceSlot {
     Voice voice;
+    // The next values of the voice while Voice::moves is true.
+    VoiceMove move;
     // The audio thread sets it to the start number of the voice when the
     // voice stops.
     std::atomic<std::uint32_t> finished{0};
@@ -148,7 +163,7 @@ class Mixer {
           std::uint32_t channel_count, std::uint32_t sample_rate,
           std::uint32_t ramp_frames) noexcept
         : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
-          sample_rate_(sample_rate), ramp_frames_(ramp_frames),
+          sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -177,13 +192,28 @@ class Mixer {
         return dropped_markers_.load(std::memory_order_relaxed);
     }
 
+    // The bus graphs that the mixer took from set_bus_graph commands, since
+    // the context was made. Any thread can read it. The mixer does not use the
+    // graph before the last one that it took any more.
+    [[nodiscard]] std::uint32_t graphs_taken() const noexcept {
+        return graphs_taken_.load(std::memory_order_acquire);
+    }
+
   private:
     void apply(const Command& command) noexcept;
+    // Uses the buses of `graph` from now on, with the state of the buses of
+    // now, and moves the voices to them.
+    void take_graph(BusGraph& graph) noexcept;
+    // Fades the output out while a graph waits for it, and else in.
+    void fade_output(float* block, std::uint32_t frame_count) noexcept;
     // The commands of one voice.
     void start(VoiceSlot& slot, const Command& command) noexcept;
     void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
-    void set_values(Voice& voice, const VoiceStart& values) const noexcept;
-    void make_real(Voice& voice, const VoiceStart& values) noexcept;
+    void set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept;
+    void make_real(VoiceSlot& slot, const VoiceStart& values) noexcept;
+    // Gives a voice that makes no sound now the values of its move, so that
+    // it fades in with them.
+    void finish_move(VoiceSlot& slot) const noexcept;
     // Plays the block of an active voice, or moves a virtual one on.
     void play(VoiceSlot& slot) noexcept;
     // Moves a virtual voice `frames` frames on, as if it played them.
@@ -244,7 +274,7 @@ class Mixer {
     // Whether the presence of `voice` or the pause volume of `target` ramps in
     // the block.
     [[nodiscard]] bool fades(const Voice& voice, const VoiceTarget& target) const noexcept {
-        return target.pause_step != 0.0F || voice.presence == Presence::fading ||
+        return target.pause_step != 0.0F || voice.presence == Presence::fading || voice.moves ||
                voice.presence_level < ramp_frames_;
     }
     // The presence of `voice` times the pause volume of `target` at `frame` of
@@ -273,6 +303,11 @@ class Mixer {
     std::uint32_t sample_rate_;
     // The length of the value ramps of the voices.
     std::uint32_t ramp_frames_;
+    // The volume of the output for a change of the graph, in frames of the
+    // ramp: all of them for the full volume.
+    std::uint32_t output_level_;
+    // The frames that the output stays silent before it fades in.
+    std::uint32_t silent_frames_ = 0;
     // The work buffer of a voice with a filter: one block of 2 channels.
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     // The frames of the voice that decodes now.
@@ -283,6 +318,10 @@ class Mixer {
     BusState default_master_;
     BusGraph default_graph_;
     BusGraph* graph_;
+    // A graph that waits until the output is silent. No command applies until
+    // then, as the later ones are for this graph.
+    BusGraph* next_graph_ = nullptr;
+    std::atomic<std::uint32_t> graphs_taken_{0};
 };
 
 } // namespace rakit::audio

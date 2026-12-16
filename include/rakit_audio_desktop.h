@@ -87,6 +87,86 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_files_get_interface(rkau_desktop_files
                                                               rkau_file_interface* out_interface);
 
 /**
+ * @brief A watch of the files of a context, for hot reload.
+ *
+ * Its file interface reads files through a desktop file interface, and
+ * records the time of the last change and the size of each file before it
+ * reads it for the first time. A poll gives the recorded files that changed. The watch
+ * does not know the context: give the paths to rkau_file_changed. It does not
+ * watch the files of a stream interface.
+ *
+ * The watch is for the time of development: a poll asks the operating system
+ * for the state of each recorded file. The watch gets its memory from the C
+ * heap. One thread uses a watch at a time, its file interface included, so
+ * use one watch for each context.
+ */
+typedef struct rkau_desktop_watch rkau_desktop_watch;
+
+/**
+ * @brief Makes a watch with no recorded files.
+ *
+ * @param files The file interface that reads the files. Destroy it after the
+ * watch.
+ * @param out_watch Gets the new watch on success, and null on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
+ * RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_watch_create(rkau_desktop_files* files,
+                                                       rkau_desktop_watch** out_watch);
+
+/**
+ * @brief Destroys a watch. Destroy the contexts that use its file interface
+ * first.
+ *
+ * @param watch The watch, or null. A null watch does nothing.
+ * @return RKAU_OK.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_watch_destroy(rkau_desktop_watch* watch);
+
+/**
+ * @brief Gives the callbacks of a watch, for rkau_context_desc.files.
+ *
+ * A load gives the results of rkau_desktop_files_get_interface, and
+ * RKAU_ERROR_OUT_OF_MEMORY also when the C heap has no memory for the record.
+ *
+ * @param watch The watch.
+ * @param out_interface Gets the callbacks. On failure, it gets all zero.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_watch_get_interface(rkau_desktop_watch* watch,
+                                                              rkau_file_interface* out_interface);
+
+/**
+ * @brief Gives the next recorded file that changed.
+ *
+ * Call it in each frame, before rkau_context_update, until it gives a null
+ * path:
+ *
+ * @code
+ * const char* path = NULL;
+ * size_t length = 0;
+ * while (rkau_desktop_watch_poll(watch, &path, &length) == RKAU_OK && path != NULL) {
+ *     rkau_file_changed(context, path, length);
+ * }
+ * @endcode
+ *
+ * A file counts as changed when its time of change or its size is not the
+ * recorded one, or when it is gone or back, and it stays the same for 100 ms
+ * after that: an editor can write a file in more than one step. Each change
+ * comes once, also when a load read the changed file before the report.
+ *
+ * @param watch The watch.
+ * @param out_path Gets the path of the file, the same text that the load got
+ * (UTF-8, with no terminating zero), or null when no more files changed. It
+ * stays valid until the watch is destroyed.
+ * @param out_path_length Gets the length of the path in bytes, or 0.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_watch_poll(rkau_desktop_watch* watch,
+                                                     const char** out_path,
+                                                     size_t* out_path_length);
+
+/**
  * @brief A WAV file that gets frames block by block, for example from an
  * offline render with rkau_context_render.
  *

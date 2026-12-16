@@ -59,7 +59,8 @@ std::expected<std::uint32_t, Error> ParamNames::add(std::string_view name,
         return std::unexpected(text.error());
     }
     const auto position = static_cast<std::uint32_t>(params_.size());
-    params_.push_back_within_capacity(Param{.name = *text, .kind = kind, .value_count = 0});
+    params_.push_back_within_capacity(
+        Param{.name = *text, .kind = kind, .kind_changed = false, .value_count = 0});
     param_index_.insert(position);
     return position;
 }
@@ -81,7 +82,20 @@ std::expected<std::uint32_t, Error> ParamNames::add_value(std::uint32_t param,
     return number;
 }
 
+ParamNames::Mark ParamNames::mark() noexcept {
+    for (Param& param : params_.span()) {
+        param.kind_changed = false;
+    }
+    return Mark{.params = params_.size(), .values = values_.size()};
+}
+
 void ParamNames::undo(const Mark& mark) noexcept {
+    for (Param& param : params_.span()) {
+        if (param.kind_changed) {
+            param.kind = param.kind == ParamKind::number ? ParamKind::named : ParamKind::number;
+            param.kind_changed = false;
+        }
+    }
     for (std::size_t index = mark.values; index < values_.size(); ++index) {
         --params_[values_[index].param].value_count;
         release(values_[index].name);
