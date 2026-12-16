@@ -1236,8 +1236,9 @@ typedef uint32_t rkau_bus_id;
  *   key must be there.
  * - `attack_ms`, `release_ms`: the time to the full amount, and the time
  *   back, from 0 to 10000. The defaults are 100 and 500. The time is the
- *   game time of rkau_context_update. Of the rules with the same target,
- *   the one that makes it the quietest counts.
+ *   game time of rkau_context_update, and one update moves a rule by 100 ms
+ *   at most. Of the rules with the same target, the one that makes it the
+ *   quietest counts.
  *
  * A mix has at most 256 buses, the master bus included, and at most 16
  * levels. An unknown bus, a loop of parents or sends, a limiter on another

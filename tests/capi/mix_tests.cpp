@@ -51,7 +51,6 @@ std::vector<float> expected_resume(std::size_t position, std::size_t frames) {
     return expected;
 }
 
-// The largest step between two frames that follow each other.
 constexpr std::string_view game_and_menu_mix = "[bus.game]\n"
                                                "[bus.steps]\n"
                                                "parent = 'game'\n"

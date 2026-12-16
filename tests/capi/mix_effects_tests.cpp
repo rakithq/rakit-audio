@@ -452,7 +452,7 @@ TEST_CASE("mix ducking moves in a smooth line inside each game frame") {
     CHECK(std::abs(decibels(static_cast<double>(all.back())) + 20.0) < 0.001);
 }
 
-TEST_CASE("mix ducking after a long update moves on at the speed of the rule") {
+TEST_CASE("mix ducking moves by 100 ms at most in a long update") {
     MixContext context;
     load_ducking(context, std::string(ducking_buses) +
                               "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
@@ -461,46 +461,92 @@ TEST_CASE("mix ducking after a long update moves on at the speed of the rule") {
     const rkau_instance line = context.play("long_line");
     static_cast<void>(levels_after(context, 20));
     REQUIRE(rkau_instance_stop(context.get(), line, 0.0F) == RKAU_OK);
-    context.update(0.25F);
-    const std::vector<float> ramp = context.render_left(480);
-    // 12 dB in 500 ms are 0.24 dB in 10 ms. The ramp is a straight line in
-    // gain and not in dB, so the two differ by up to 0.72 dB here.
-    CHECK(std::abs(decibels(static_cast<double>(ramp.back())) + 11.76) < 0.8);
-    CHECK(count_wrong(
-              levels_after(context, 10), [](double index) { return -11.52 + (0.24 * index); },
-              0.8) == 0);
+    context.update(1.0F);
+    const std::vector<float> ramp = context.render_left(4800);
+    // 12 dB in 500 ms are 2.4 dB in 100 ms, with a ramp over all of them.
+    CHECK(std::abs(decibels(static_cast<double>(ramp[479])) + 11.72) < 0.02);
+    CHECK(std::abs(decibels(static_cast<double>(ramp.back())) + 9.6) < 0.001);
 
-    // A line that starts now finds the music still quiet.
+    // So a line that starts right after a long update finds the music quiet.
+    context.update(1.0F);
+    context.skip(480);
     REQUIRE(context.play("long_line") != 0);
-    const double before = levels_after(context, 1).back();
-    CHECK(before < -9.0);
-    CHECK(std::abs(levels_after(context, 10).back() + 12.0) < 0.001);
+    CHECK(levels_after(context, 1).back() < -8.0);
 }
 
-TEST_CASE("mix ducking takes the time of the rule that sets the volume") {
+TEST_CASE("mix ducking keeps its level when a pause comes with no game time") {
     MixContext context;
     load_ducking(context, std::string(ducking_buses) +
                               "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
-                              "amount_db = 20\nattack_ms = 5\nrelease_ms = 5\n"
-                              "[[ducking]]\nwhen = 'sfx'\ntarget = 'music'\n"
-                              "amount_db = 1\nattack_ms = 10000\nrelease_ms = 10000\n");
-    REQUIRE(context.load_events("[events.hum]\nsounds = ['long.wav']\nbus = 'sfx'\n", "hum.toml") ==
-            RKAU_OK);
+                              "amount_db = 20\nattack_ms = 100\n");
     REQUIRE(context.play("music") != 0);
-    const rkau_instance hum = context.play("hum");
-    static_cast<void>(levels_after(context, 100));
+    REQUIRE(context.play("long_line") != 0);
+    context.update(0.033F);
+    context.skip(1584);
+    context.update(0.033F);
+    const double before = decibels(static_cast<double>(context.render_left(1584).back()));
+    CHECK(std::abs(before + 13.2) < 0.001);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("dialog"), 1) == RKAU_OK);
+    context.update(0.0F);
+    CHECK(std::abs(decibels(static_cast<double>(context.render_left(1584).back())) - before) <
+          0.001);
+}
 
-    // The slow rule goes back while the fast one starts, in a long update.
-    REQUIRE(rkau_instance_stop(context.get(), hum, 0.0F) == RKAU_OK);
-    const rkau_instance line = context.play("long_line");
-    context.update(0.5F);
+TEST_CASE("mix ducking falls as fast as the rule that sets the volume") {
+    // The slow rule goes back while the fast one starts.
+    for (const bool fast_first : {true, false}) {
+        const std::string fast = "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                                 "amount_db = 20\nattack_ms = 5\n";
+        const std::string slow = "[[ducking]]\nwhen = 'sfx'\ntarget = 'music'\n"
+                                 "amount_db = 1\nrelease_ms = 10000\n";
+        MixContext context;
+        load_ducking(context,
+                     std::string(ducking_buses) + (fast_first ? fast + slow : slow + fast));
+        REQUIRE(context.load_events("[events.hum]\nsounds = ['long.wav']\nbus = 'sfx'\n",
+                                    "hum.toml") == RKAU_OK);
+        REQUIRE(context.play("music") != 0);
+        const rkau_instance hum = context.play("hum");
+        static_cast<void>(levels_after(context, 20));
+        REQUIRE(rkau_instance_stop(context.get(), hum, 0.0F) == RKAU_OK);
+        REQUIRE(context.play("long_line") != 0);
+        context.update(0.05F);
+        CHECK(std::abs(decibels(static_cast<double>(context.render_left(480).back())) + 20.0) <
+              0.001);
+    }
+}
+
+TEST_CASE("mix ducking falls as fast as the faster of two rules with one amount") {
+    MixContext context;
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 50\n"
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 5\n");
+    REQUIRE(context.play("music") != 0);
+    REQUIRE(context.play("long_line") != 0);
+    context.update(0.05F);
     CHECK(std::abs(decibels(static_cast<double>(context.render_left(480).back())) + 20.0) < 0.001);
+}
 
-    // And the other way round.
-    REQUIRE(rkau_instance_stop(context.get(), line, 0.0F) == RKAU_OK);
-    REQUIRE(context.play("hum") != 0);
-    context.update(0.5F);
-    CHECK(decibels(static_cast<double>(context.render_left(480).back())) > -0.5);
+TEST_CASE("mix ducking rises as slowly as the slowest rule of the target") {
+    // The fast rule ends in this update, and the slow one holds the volume.
+    for (const bool fast_first : {true, false}) {
+        const std::string fast = "[[ducking]]\nwhen = 'shouts'\ntarget = 'music'\n"
+                                 "amount_db = 18\nattack_ms = 5\nrelease_ms = 5\n";
+        const std::string slow = "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                                 "amount_db = 12\nattack_ms = 5\nrelease_ms = 100\n";
+        MixContext context;
+        load_ducking(context,
+                     std::string(ducking_buses) + (fast_first ? fast + slow : slow + fast));
+        REQUIRE(context.play("music") != 0);
+        const rkau_instance shout = context.play("shout");
+        static_cast<void>(levels_after(context, 5));
+        REQUIRE(rkau_instance_stop(context.get(), shout, 0.0F) == RKAU_OK);
+        context.update(0.1F);
+        const std::vector<float> ramp = context.render_left(4800);
+        CHECK(decibels(static_cast<double>(ramp[479])) < -12.0);
+        CHECK(std::abs(decibels(static_cast<double>(ramp.back()))) < 0.001);
+    }
 }
 
 TEST_CASE("mix ducking ends when the sound stops, also while it fades out") {
@@ -644,17 +690,21 @@ TEST_CASE("mix ducking waits while no game time passes, and a long update ends t
     CHECK(largest_step(left) < 0.0002F);
 }
 
-TEST_CASE("mix ducking ends a ramp of 10 s without a step") {
+TEST_CASE("mix ducking ends an attack of 4 s without a step") {
     MixContext context;
     load_ducking(context, std::string(ducking_buses) +
                               "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
-                              "amount_db = 20\nattack_ms = 10000\n");
+                              "amount_db = 20\nattack_ms = 4000\n");
     REQUIRE(context.play("music") != 0);
     REQUIRE(context.play("long_line") != 0);
-    context.update(10.0F);
-    const std::vector<float> left = context.render_left(480000);
-    // 0.9 in 480000 frames is 0.0000019 for each frame.
-    CHECK(largest_step(left) < 0.000003F);
+    std::vector<float> left;
+    for (int call = 0; call < 40; ++call) {
+        context.update(0.1F);
+        const std::vector<float> part = context.render_left(4800);
+        left.insert(left.end(), part.begin(), part.end());
+    }
+    // The volume falls by 5.6% in 4800 frames: 0.0000117 for each frame.
+    CHECK(largest_step(left) < 0.000013F);
     CHECK(std::abs(left.back() - 0.1F) < 1e-6F);
 }
 
