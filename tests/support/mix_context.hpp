@@ -129,6 +129,15 @@ inline double amplitude_at(const std::vector<float>& samples, double frequency, 
     return amplitude_of(samples, frequency, first, mix_sample_rate);
 }
 
+// The largest difference of two samples in a row.
+inline float largest_step(const std::vector<float>& samples) {
+    float step = 0.0F;
+    for (std::size_t index = 1; index < samples.size(); ++index) {
+        step = std::max(step, std::abs(samples[index] - samples[index - 1]));
+    }
+    return step;
+}
+
 // The number of samples that differ by more than `tolerance`, and of samples
 // that only one side has.
 inline std::size_t count_differences(const std::vector<float>& actual,

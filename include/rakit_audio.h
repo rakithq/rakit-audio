@@ -1209,12 +1209,13 @@ typedef uint32_t rkau_bus_id;
  * the echoes of its sound, on all channels except the center and the low
  * frequency channel. Each reverb needs about 215 KiB of memory at 48 kHz.
  *
- * - `decay_seconds`: the time in which the echoes fall by 60 dB, from 0.1 to
- *   20. The default is 1.5.
+ * - `decay_seconds`: the time in which the low frequencies of the echoes
+ *   fall by 60 dB, from 0.1 to 20. The default is 1.5.
  * - `room_size`: the time between the echoes, from 0 (a small room) to 1 (a
  *   large hall). The default is 0.5.
  * - `damping`: how much faster the high frequencies fall, from 0 (not
- *   faster) to 1. The default is 0.5.
+ *   faster) to 1 (at 5 kHz in about a tenth of the time). The default is
+ *   0.5.
  * - `pre_delay_ms`: the time before the first echo, on top of the one of
  *   the room size, from 0 to 200. The default is 10.
  *
@@ -1286,7 +1287,9 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
  * that position. New instances on a paused bus start paused, also while
  * the bus fades out: they wait at their first frame for the resume. The state of
  * the instances stays RKAU_INSTANCE_STATE_PLAYING. The filters of the buses
- * keep running, so that their sound dies away. A stop of an instance that
+ * keep running, so that their sound dies away. A paused bus still plays the
+ * sends that other buses give it, and the echoes of its reverb: to silence
+ * those, pause the buses that send. A stop of an instance that
  * makes no sound because of a pause (also one that waits for the resume)
  * ends it at once, also when the bus resumes in an update before the next
  * render. An instance that fades out for a stop while its bus fades out for

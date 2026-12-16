@@ -87,8 +87,8 @@ ReadResult read(std::string_view text, double sample_rate = 48000.0,
             result.buses +=
                 std::string(bus.name) + "@" + std::to_string(bus.position.line) + ":" +
                 std::to_string(bus.position.column) + " parent=" +
-                (bus.parent == BusDefinition::no_parent ? std::string("none")
-                                                        : std::string(mix.buses[bus.parent].name)) +
+                (bus.parent == BusDefinition::no_bus ? std::string("none")
+                                                     : std::string(mix.buses[bus.parent].name)) +
                 " volume=" + number_text(bus.volume_db) + " low=" + number_text(bus.low_pass_hz) +
                 " high=" + number_text(bus.high_pass_hz) + "\n";
             for (const SendDefinition& send :

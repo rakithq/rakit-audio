@@ -40,8 +40,8 @@ struct SendDefinition {
 
 // One bus of a mix file. The name points into the TOML document.
 struct BusDefinition {
-    // The value of `parent` for the master bus.
-    static constexpr std::uint32_t no_parent = 0xFFFFFFFFU;
+    // No bus: the parent of the master bus, and a name that no bus has.
+    static constexpr std::uint32_t no_bus = 0xFFFFFFFFU;
 
     std::string_view name;
     // Where the name of the bus is. Line 0 for a master bus that the file
@@ -49,7 +49,7 @@ struct BusDefinition {
     SourcePosition position{};
     // The index of the parent bus in MixDefinition::buses, always lower
     // than the index of this bus.
-    std::uint32_t parent = no_parent;
+    std::uint32_t parent = no_bus;
     double volume_db = 0.0;
     // The cutoffs of the filters, or 0 for no filter.
     double low_pass_hz = 0.0;

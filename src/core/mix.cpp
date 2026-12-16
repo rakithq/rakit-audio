@@ -69,7 +69,7 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
         // The master bus has no parent: it is its own here.
         const std::uint32_t parent = definition.buses[bus].parent;
         parents[bus] =
-            static_cast<std::uint16_t>(parent == data::BusDefinition::no_parent ? 0 : parent);
+            static_cast<std::uint16_t>(parent == data::BusDefinition::no_bus ? 0 : parent);
     }
     find_paused_buses();
     graph_ = BusGraph(std::span(memory.buses, memory.bus_count),
@@ -114,8 +114,7 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
     for (std::size_t index = 0; index < buses.size(); ++index) {
         const data::BusDefinition& bus = buses[index];
         BusState& state = memory.buses[index];
-        state.parent =
-            bus.parent == data::BusDefinition::no_parent ? BusState::no_parent : bus.parent;
+        state.parent = bus.parent == data::BusDefinition::no_bus ? BusState::no_parent : bus.parent;
         if (bus.high_pass_hz > 0.0) {
             state.high_pass = Filter(FilterKind::high_pass, bus.high_pass_hz, sample_rate_);
         }
@@ -125,9 +124,9 @@ std::expected<void, Error> Mix::make(const data::MixDefinition& definition,
         state.volume = RampedGain(gain_of_db(bus.volume_db));
     }
     return make_sends(definition, memory)
-        .and_then([&] { return make_reverbs(definition, memory); })
-        .and_then([&] { return make_ducking(definition, memory); })
-        .and_then([&] { return make_names(definition, memory); });
+        .and_then([&] noexcept { return make_reverbs(definition, memory); })
+        .and_then([&] noexcept { return make_ducking(definition, memory); })
+        .and_then([&] noexcept { return make_names(definition, memory); });
 }
 
 std::expected<void, Error> Mix::make_sends(const data::MixDefinition& definition,
@@ -158,7 +157,7 @@ std::expected<void, Error> Mix::make_reverbs(const data::MixDefinition& definiti
                                              MixMemory& memory) const noexcept {
     const std::span<const data::BusDefinition> buses = definition.buses.span();
     const auto count = static_cast<std::size_t>(
-        std::ranges::count_if(buses, [](const auto& bus) { return bus.has_reverb; }));
+        std::ranges::count_if(buses, [](const auto& bus) noexcept { return bus.has_reverb; }));
     if (count == 0) {
         return {};
     }

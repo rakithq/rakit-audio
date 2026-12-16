@@ -89,9 +89,10 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
    0 over the release, in a straight line in dB. A rule that turns around
    goes on from its level. `rkau_context_update` moves the levels by its
    game time. Of the rules with one target, the largest reduction counts;
-   they do not add up. Each change goes to the audio thread as a volume of
-   its own, next to the volume of the mix file, with a straight ramp over
-   the time that the level moved, at least 5 ms. So the volume follows the
+   they do not add up, and the bus moves at the speed of that rule. Each
+   change goes to the audio thread as a volume of its own, next to the
+   volume of the mix file, with a straight ramp over the time that the
+   level moved, at least 5 ms. So the volume follows the
    attack with no steps between the updates, and an attack of 0 does not
    click. An update with no change sends nothing. The ducking commands
    come after the ones of the instances; when the command queue had no room
@@ -100,17 +101,21 @@ ones, and its eight lines give different echoes to each speaker of 5.1 and
 ## Consequences
 
 - A pause of a bus stops its voices and so its sends, but the tail of the
-  reverb plays on, as the filters do (ADR 0010, point 5).
+  reverb plays on, as the filters do (ADR 0010, point 5). A pause of the
+  bus with the reverb does not stop the sends of other buses to it.
 - The all-pass filters ring for about 0.1 s, so a decay below about 0.15 s
   is longer than its setting.
 - A pause of the bus `when` also ends the ducking. A game that pauses all
-  sound and updates with its time at 0 keeps the levels for the resume.
+  sound and updates with its time at 0 keeps the levels for the resume,
+  other than the ones of a rule with a release of 0.
 - The music goes back up at the first update after the dialog ended, not
   before its end.
 - The volume between two updates is a straight line in gain and not in dB.
   With 2 dB between two updates, the two lines differ by less than 0.1 dB.
 - An update with a long game time (a frame that took 1 s) moves the rule by
-  that time, but the ramp in the output takes no less than the attack.
+  that time, but the ramp in the output takes no less than the attack. The
+  next updates wait for the rest of that ramp, and a rule that turns around
+  in this time starts from the level that the output has reached.
 - The reverb settings and the levels of the sends are constant for now.
   Snapshots and game parameters that change them are later tickets.
 - Reverb from the level geometry, and impulse response files, are not part

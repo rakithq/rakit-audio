@@ -19,6 +19,7 @@ using rakit::test::butterworth_gain;
 using rakit::test::count_differences;
 using rakit::test::decibels;
 using rakit::test::FilterShape;
+using rakit::test::largest_step;
 using rakit::test::make_wav;
 using rakit::test::MixContext;
 using rakit::test::sine_at;
@@ -102,22 +103,15 @@ std::vector<rkau_instance> play_many(const MixContext& context, std::string_view
 
 // The number of levels that are not near `expected(index)`.
 template <class Expected>
-std::size_t count_wrong(const std::vector<double>& levels, const Expected& expected) {
+std::size_t count_wrong(const std::vector<double>& levels, const Expected& expected,
+                        double tolerance = 0.01) {
     std::size_t wrong = 0;
     for (std::size_t index = 0; index < levels.size(); ++index) {
-        if (std::abs(levels[index] - expected(static_cast<double>(index))) > 0.01) {
+        if (std::abs(levels[index] - expected(static_cast<double>(index))) > tolerance) {
             ++wrong;
         }
     }
     return wrong;
-}
-
-float largest_step(const std::vector<float>& samples) {
-    float step = 0.0F;
-    for (std::size_t index = 1; index < samples.size(); ++index) {
-        step = std::max(step, std::abs(samples[index] - samples[index - 1]));
-    }
-    return step;
 }
 
 double rms(const std::vector<float>& samples, std::size_t first, std::size_t count) {
@@ -440,7 +434,10 @@ TEST_CASE("mix ducking moves in a smooth line inside each game frame") {
     MixContext context;
     load_ducking(context, std::string(ducking_buses) +
                               "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
-                              "amount_db = 20\nattack_ms = 100\n");
+                              "amount_db = 20\nattack_ms = 100\n"
+                              // A rule that does not play changes nothing.
+                              "[[ducking]]\nwhen = 'sfx'\ntarget = 'music'\n"
+                              "amount_db = 30\n");
     REQUIRE(context.play("music") != 0);
     REQUIRE(context.play("long_line") != 0);
     std::vector<float> all;
@@ -453,6 +450,57 @@ TEST_CASE("mix ducking moves in a smooth line inside each game frame") {
     // frames: 0.000385 for each frame.
     CHECK(largest_step(all) < 0.0004F);
     CHECK(std::abs(decibels(static_cast<double>(all.back())) + 20.0) < 0.001);
+}
+
+TEST_CASE("mix ducking after a long update moves on at the speed of the rule") {
+    MixContext context;
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 12\nattack_ms = 100\nrelease_ms = 500\n");
+    REQUIRE(context.play("music") != 0);
+    const rkau_instance line = context.play("long_line");
+    static_cast<void>(levels_after(context, 20));
+    REQUIRE(rkau_instance_stop(context.get(), line, 0.0F) == RKAU_OK);
+    context.update(0.25F);
+    const std::vector<float> ramp = context.render_left(480);
+    // 12 dB in 500 ms are 0.24 dB in 10 ms. The ramp is a straight line in
+    // gain and not in dB, so the two differ by up to 0.72 dB here.
+    CHECK(std::abs(decibels(static_cast<double>(ramp.back())) + 11.76) < 0.8);
+    CHECK(count_wrong(
+              levels_after(context, 10), [](double index) { return -11.52 + (0.24 * index); },
+              0.8) == 0);
+
+    // A line that starts now finds the music still quiet.
+    REQUIRE(context.play("long_line") != 0);
+    const double before = levels_after(context, 1).back();
+    CHECK(before < -9.0);
+    CHECK(std::abs(levels_after(context, 10).back() + 12.0) < 0.001);
+}
+
+TEST_CASE("mix ducking takes the time of the rule that sets the volume") {
+    MixContext context;
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 20\nattack_ms = 5\nrelease_ms = 5\n"
+                              "[[ducking]]\nwhen = 'sfx'\ntarget = 'music'\n"
+                              "amount_db = 1\nattack_ms = 10000\nrelease_ms = 10000\n");
+    REQUIRE(context.load_events("[events.hum]\nsounds = ['long.wav']\nbus = 'sfx'\n", "hum.toml") ==
+            RKAU_OK);
+    REQUIRE(context.play("music") != 0);
+    const rkau_instance hum = context.play("hum");
+    static_cast<void>(levels_after(context, 100));
+
+    // The slow rule goes back while the fast one starts, in a long update.
+    REQUIRE(rkau_instance_stop(context.get(), hum, 0.0F) == RKAU_OK);
+    const rkau_instance line = context.play("long_line");
+    context.update(0.5F);
+    CHECK(std::abs(decibels(static_cast<double>(context.render_left(480).back())) + 20.0) < 0.001);
+
+    // And the other way round.
+    REQUIRE(rkau_instance_stop(context.get(), line, 0.0F) == RKAU_OK);
+    REQUIRE(context.play("hum") != 0);
+    context.update(0.5F);
+    CHECK(decibels(static_cast<double>(context.render_left(480).back())) > -0.5);
 }
 
 TEST_CASE("mix ducking ends when the sound stops, also while it fades out") {
@@ -679,7 +727,10 @@ TEST_CASE("mix ducking waits for a place in a full command queue") {
 TEST_CASE("mix ducking moves each target when the queue has room for one change") {
     MixContext context(2, 1);
     load_ducking(context, std::string(ducking_buses) +
+                              "[bus.wind]\n"
                               "[[ducking]]\nwhen = 'dialog'\ntarget = 'sfx'\n"
+                              "amount_db = 20\nattack_ms = 500\n"
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'wind'\n"
                               "amount_db = 20\nattack_ms = 500\n"
                               "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
                               "amount_db = 20\nattack_ms = 500\n");
@@ -690,6 +741,22 @@ TEST_CASE("mix ducking moves each target when the queue has room for one change"
     // Half of the attack gives half of the 20 dB, some updates late.
     CHECK(std::abs(levels[25] + 10.0) < 2.5);
     CHECK(std::abs(levels.back() + 20.0) < 0.001);
+}
+
+TEST_CASE("mix ducking keeps its ramp while it waits for a place in the queue") {
+    MixContext context(2, 1);
+    load_ducking(context, std::string(ducking_buses) +
+                              "[[ducking]]\nwhen = 'dialog'\ntarget = 'music'\n"
+                              "amount_db = 12\nattack_ms = 100\n");
+    REQUIRE(context.play("music") != 0);
+    static_cast<void>(levels_after(context, 5));
+    REQUIRE(context.play("long_line") != 0);
+    // The start takes the place, so the ducking waits over two updates.
+    context.update(0.1F);
+    context.update(0.001F);
+    context.skip(48);
+    context.update(0.001F);
+    CHECK(decibels(static_cast<double>(context.render_left(480).back())) > -2.0);
 }
 
 TEST_CASE("mix ducking that fills the queue does not hold back the start of a sound") {

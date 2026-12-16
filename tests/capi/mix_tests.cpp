@@ -25,6 +25,7 @@ using rakit::test::butterworth_gain;
 using rakit::test::count_differences;
 using rakit::test::decibels;
 using rakit::test::FilterShape;
+using rakit::test::largest_step;
 using rakit::test::matches_golden_wav;
 using rakit::test::mix_sample_rate;
 using rakit::test::MixContext;
@@ -51,14 +52,6 @@ std::vector<float> expected_resume(std::size_t position, std::size_t frames) {
 }
 
 // The largest step between two frames that follow each other.
-float largest_step(const std::vector<float>& samples) {
-    float step = 0.0F;
-    for (std::size_t index = 1; index < samples.size(); ++index) {
-        step = std::max(step, std::abs(samples[index] - samples[index - 1]));
-    }
-    return step;
-}
-
 constexpr std::string_view game_and_menu_mix = "[bus.game]\n"
                                                "[bus.steps]\n"
                                                "parent = 'game'\n"

@@ -152,14 +152,14 @@ void read_bus(const TomlValue& table, bool master, double sample_rate, BusDefini
     }
 }
 
-// The index of the bus with `name` in `buses`, or no_parent.
+// The index of the bus with `name` in `buses`, or no_bus.
 std::uint32_t find_bus(std::span<const BusDefinition> buses, std::string_view name) noexcept {
     for (std::size_t index = 0; index < buses.size(); ++index) {
         if (buses[index].name == name) {
             return static_cast<std::uint32_t>(index);
         }
     }
-    return BusDefinition::no_parent;
+    return BusDefinition::no_bus;
 }
 
 // Sets the parent of each bus other than the master bus from its `parent`
@@ -173,7 +173,7 @@ void read_parents(std::span<BusDefinition> buses, std::span<const TomlValue* con
             buses[index].parent = 0;
         } else if (parent->type == TomlType::string) {
             buses[index].parent = find_bus(buses, parent->string);
-            if (buses[index].parent == BusDefinition::no_parent) {
+            if (buses[index].parent == BusDefinition::no_bus) {
                 reporter.error(parent->position, MessageBuilder()
                                                      .append("unknown parent bus '")
                                                      .append(parent->string)
@@ -202,7 +202,7 @@ std::expected<void, Error> read_sends(MixDefinition& out, std::span<const TomlVa
                 .position = key->key_position,
             };
             read_number(*key, min_volume_db, max_volume_db, "-96 to 24", send.level_db, reporter);
-            if (send.target == BusDefinition::no_parent) {
+            if (send.target == BusDefinition::no_bus) {
                 reporter.error(key->key_position, MessageBuilder()
                                                       .append("unknown bus '")
                                                       .append(key->key)
@@ -220,16 +220,16 @@ std::expected<void, Error> read_sends(MixDefinition& out, std::span<const TomlVa
     return {};
 }
 
-// The bus that `value` names in a ducking rule, or no_parent after an error.
+// The bus that `value` names in a ducking rule, or no_bus after an error.
 std::uint32_t read_rule_bus(const TomlValue& value, std::span<const BusDefinition> buses,
                             Reporter& reporter) noexcept {
     if (value.type != TomlType::string) {
         reporter.error(value.position, MessageBuilder().append("'").append(value.key).append(
                                            "' must be the name of a bus"));
-        return BusDefinition::no_parent;
+        return BusDefinition::no_bus;
     }
     const std::uint32_t bus = find_bus(buses, value.string);
-    if (bus == BusDefinition::no_parent) {
+    if (bus == BusDefinition::no_bus) {
         reporter.error(value.position, MessageBuilder()
                                            .append("unknown bus '")
                                            .append(value.string)
@@ -244,7 +244,7 @@ bool is_below(std::span<const BusDefinition> buses, std::uint32_t bus,
               std::uint32_t above) noexcept {
     for (std::size_t steps = 0; steps < buses.size(); ++steps) {
         bus = buses[bus].parent;
-        if (bus == above || bus == BusDefinition::no_parent) {
+        if (bus == above || bus == BusDefinition::no_bus) {
             return bus == above;
         }
     }
@@ -276,8 +276,8 @@ void check_rule_buses(const DuckingDefinition& rule, std::span<const BusDefiniti
 DuckingDefinition read_rule(const TomlValue& table, std::span<const BusDefinition> buses,
                             Reporter& reporter) noexcept {
     DuckingDefinition rule;
-    rule.when = BusDefinition::no_parent;
-    rule.target = BusDefinition::no_parent;
+    rule.when = BusDefinition::no_bus;
+    rule.target = BusDefinition::no_bus;
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "when") {
             rule.when = read_rule_bus(*key, buses, reporter);
@@ -302,7 +302,7 @@ DuckingDefinition read_rule(const TomlValue& table, std::span<const BusDefinitio
                                                .append("'"));
         }
     }
-    if (rule.when != BusDefinition::no_parent && rule.target != BusDefinition::no_parent) {
+    if (rule.when != BusDefinition::no_bus && rule.target != BusDefinition::no_bus) {
         check_rule_buses(rule, buses, table.position, reporter);
     }
     return rule;
@@ -353,7 +353,7 @@ void check_send_loops(const MixDefinition& mix, Reporter& reporter) noexcept {
     std::array<BusSet, max_buses> reached_storage{};
     const std::span<BusSet> reached(reached_storage.data(), buses.size());
     for (std::size_t index = 0; index < buses.size(); ++index) {
-        if (buses[index].parent != BusDefinition::no_parent) {
+        if (buses[index].parent != BusDefinition::no_bus) {
             insert(reached[index], buses[index].parent);
         }
         for (const SendDefinition& send : sends_of(mix, buses[index])) {
@@ -396,7 +396,7 @@ void find_depths(std::span<const BusDefinition> buses, std::span<const TomlValue
         auto bus = static_cast<std::uint32_t>(index);
         std::uint32_t steps = 0;
         bool back_at_start = false;
-        while (bus != 0 && bus != BusDefinition::no_parent && steps <= count) {
+        while (bus != 0 && bus != BusDefinition::no_bus && steps <= count) {
             bus = buses[bus].parent;
             ++steps;
             back_at_start = back_at_start || bus == index;
@@ -453,7 +453,7 @@ std::expected<void, Error> sort_by_steps(MixDefinition& mix) noexcept {
     std::copy(all.begin() + static_cast<std::ptrdiff_t>(count), all.end(), all.begin());
     buses.truncate(count);
     for (BusDefinition& bus : buses.span()) {
-        if (bus.parent != BusDefinition::no_parent) {
+        if (bus.parent != BusDefinition::no_bus) {
             bus.parent = new_index[bus.parent];
         }
     }
@@ -519,7 +519,7 @@ std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_ra
     if (const std::expected<void, Error> added = out.buses.push_back(BusDefinition{
             .name = master_bus_name,
             .position = SourcePosition{.line = 0, .column = 0},
-            .parent = BusDefinition::no_parent,
+            .parent = BusDefinition::no_bus,
         });
         !added) {
         return added;

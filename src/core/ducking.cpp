@@ -11,30 +11,74 @@
 
 namespace rakit::audio {
 
+namespace {
+
+// The amount of the rule at its level, in dB.
+double reduction_of(const DuckingRule& rule) noexcept {
+    return rule.level * rule.amount_db;
+}
+
+// Moves one rule over `seconds` of game time.
+void step_rule(DuckingRule& rule, bool playing, double seconds) noexcept {
+    // The output went on with its ramp in this time.
+    if (rule.ramp_seconds <= seconds) {
+        rule.heard_level = rule.level;
+        rule.ramp_seconds = 0.0;
+    } else {
+        rule.heard_level += (rule.level - rule.heard_level) * seconds / rule.ramp_seconds;
+        rule.ramp_seconds -= seconds;
+    }
+    if (playing != rule.playing) {
+        // After a long update, the output is not yet at the level.
+        rule.playing = playing;
+        rule.level = rule.heard_level;
+        rule.ramp_seconds = 0.0;
+    }
+    const double goal = playing ? 1.0 : 0.0;
+    const double whole_seconds = playing ? rule.attack_seconds : rule.release_seconds;
+    const double needed_seconds = std::abs(goal - rule.level) * whole_seconds;
+    if (needed_seconds <= seconds) {
+        rule.level = goal;
+        rule.ramp_seconds += needed_seconds;
+    } else {
+        rule.level += std::copysign(seconds / whole_seconds, goal - rule.level);
+        rule.ramp_seconds += seconds;
+    }
+}
+
+} // namespace
+
 void Ducking::step(std::span<const bool> playing, double seconds) noexcept {
     for (std::uint32_t index = 0; index < buses_.size(); ++index) {
-        double reduction_db = 0.0;
-        double moved_seconds = 0.0;
+        // The rules that set the volume before and after this step.
+        const DuckingRule* old_rule = nullptr;
+        const DuckingRule* new_rule = nullptr;
+        double old_db = 0.0;
+        double new_db = 0.0;
         for (DuckingRule& rule : rules_) {
             if (rule.ducked != index) {
                 continue;
             }
-            const double goal = playing[rule.when] ? 1.0 : 0.0;
-            const double whole_seconds =
-                playing[rule.when] ? rule.attack_seconds : rule.release_seconds;
-            const double needed_seconds = std::abs(goal - rule.level) * whole_seconds;
-            if (needed_seconds <= seconds) {
-                rule.level = goal;
-            } else {
-                rule.level += std::copysign(seconds / whole_seconds, goal - rule.level);
+            if (old_rule == nullptr || reduction_of(rule) > old_db) {
+                old_rule = &rule;
+                old_db = reduction_of(rule);
             }
-            reduction_db = std::max(reduction_db, rule.level * rule.amount_db);
-            moved_seconds = std::max(moved_seconds, std::min(needed_seconds, seconds));
+            step_rule(rule, playing[rule.when], seconds);
+            if (new_rule == nullptr || reduction_of(rule) > new_db) {
+                new_rule = &rule;
+                new_db = reduction_of(rule);
+            }
         }
+        if (new_rule == nullptr) {
+            continue;
+        }
+        // A louder bus follows the rule that lets it go, a quieter one the
+        // rule that takes it.
+        const double ramp_seconds = (new_db < old_db ? old_rule : new_rule)->ramp_seconds;
         DuckedBus& bus = buses_[index];
-        bus.gain = gain_of_db(-reduction_db);
+        bus.gain = gain_of_db(-new_db);
         bus.ramp_frames = std::max(
-            ramp_frames_, static_cast<std::uint32_t>(std::lround(moved_seconds * sample_rate_)));
+            ramp_frames_, static_cast<std::uint32_t>(std::lround(ramp_seconds * sample_rate_)));
     }
 }
 

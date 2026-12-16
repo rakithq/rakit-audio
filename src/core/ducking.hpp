@@ -24,6 +24,14 @@ struct DuckingRule {
     // How much of the amount the rule gives now, from 0 to 1. It moves in a
     // straight line, so the volume moves in a straight line in dB.
     double level = 0.0;
+    // Whether the bus `when` played at the last step.
+    bool playing = false;
+    // The output moves to `level` with a ramp. This is the level that it has
+    // reached, and the rest of the time of the ramp. They differ from
+    // `level` and 0 only when an update moved the rule by more time than
+    // passes until the next one, for example after a frame that took long.
+    double heard_level = 0.0;
+    double ramp_seconds = 0.0;
 };
 
 // A bus that is the target of one or more rules.
@@ -55,7 +63,7 @@ class Ducking {
     void step(std::span<const bool> playing, double seconds) noexcept;
 
     // Sends the volumes that changed to the audio thread, each with a ramp
-    // over the time that its rules moved. Gives false when the queue is
+    // over the time that its rule moved. Gives false when the queue is
     // full: the rest waits for the next call, which starts with it.
     bool send_commands(CommandQueue& commands) noexcept;
 

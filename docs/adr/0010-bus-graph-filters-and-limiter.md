@@ -105,5 +105,5 @@ the same position.
 - The work memory of the buses is 256 frames × channels × 4 bytes for each
   bus other than master: 2 MiB at most, with 256 buses and 7.1 output.
 - Hot reload of the mix needs a second graph and a way back for the old
-  one; snapshots and ducking change bus volumes through the ramps of point
-  6.
+  one; snapshots change bus volumes through the ramps of point 6 (amended
+  2026-12-16: ducking has a volume and a ramp of its own, ADR 0014).
