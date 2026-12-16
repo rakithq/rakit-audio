@@ -868,8 +868,8 @@ TEST_CASE("a fade out that meets a late block in the middle of a render block en
     CHECK(rkau_instance_stop(streamed.context, instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
 }
 
-// A play or a stop could take the voice of the instance whose stream the
-// library opens or closes at that time.
+// A play or a stop could stop the instance whose stream the library opens or
+// closes at that time.
 TEST_CASE("a stream callback cannot play or stop an instance") {
     TestHost host;
     ReentrantStreams streams;

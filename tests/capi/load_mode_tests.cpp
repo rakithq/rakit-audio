@@ -165,6 +165,26 @@ TEST_CASE("a looped vorbis event plays until a stop") {
     CHECK(rkau_instance_stop(context.get(), instance, 0.0F) == RKAU_ERROR_STALE_HANDLE);
 }
 
+TEST_CASE("compressed vorbis sounds with the same encoder settings share their tables") {
+    // The bytes that the sounds of an event file use, or 0 after an error.
+    const auto sound_bytes = [](std::string_view sounds) -> std::size_t {
+        TestHost host;
+        host.files.add("events.toml", "[events.a]\nsounds = [" + std::string(sounds) + "]\n");
+        const std::string sound = rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg");
+        host.files.add("one.ogg", sound);
+        host.files.add("two.ogg", sound);
+        const Context context(host.context_desc());
+        return context.ok() && load(context.get(), "events.toml") == RKAU_OK
+                   ? host.allocator.live_bytes(RKAU_MEMORY_TAG_SOUND)
+                   : 0;
+    };
+    const std::size_t one = sound_bytes("'one.ogg'");
+    const std::size_t two = sound_bytes("'one.ogg', 'two.ogg'");
+    CHECK(two > one);
+    // The tables are most of the memory of a sound.
+    CHECK(two - one < one / 4);
+}
+
 TEST_CASE("a compressed vorbis sound keeps the host file until the context is destroyed") {
     TestHost host;
     add_loop_event(host, "");

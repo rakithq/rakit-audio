@@ -84,6 +84,9 @@ struct Voice {
     std::uint32_t marker_passes = 0;
     // A pass of the loop ended before this one.
     bool later_pass = false;
+    // The voice is virtual and did not move since it played: its source and
+    // its filter can go on from where they are.
+    bool in_place = false;
     // The voice mixed a block: before that, it reached no marker, also not
     // the ones at frame 0.
     bool played = false;

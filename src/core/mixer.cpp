@@ -80,6 +80,7 @@ void Mixer::leave(VoiceSlot& slot) noexcept {
     }
     slot.voice.presence = Presence::is_virtual;
     slot.voice.presence_level = 0;
+    slot.voice.in_place = true;
     slot.left.store(slot.voice.leave_number, std::memory_order_release);
 }
 
@@ -89,6 +90,7 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
     }
     Voice& voice = slot.voice;
     voice.played = true;
+    voice.in_place = false;
     if (voice.ramp_left > 0) {
         voice.ramp_left -= std::min(voice.ramp_left, frames);
         voice.fade =
@@ -192,6 +194,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
             frames == 0 && source.kind == SourceKind::stream ? Voice::unknown_length : frames,
         .marker_passes = 0,
         .later_pass = false,
+        .in_place = false,
         .played = false,
         .frame = 0,
         .instance = start.instance,
@@ -254,9 +257,16 @@ void Mixer::make_real(Voice& voice, const VoiceStart& values) noexcept {
     voice.gain_left = 0;
     voice.pans = values.pans;
     voice.pans_left = 0;
-    voice.filter.start(static_cast<double>(values.low_pass_hz),
-                       static_cast<double>(values.high_pass_hz), sample_rate_, ramp_frames_);
-    if (voice.sound == nullptr) {
+    // After a pause, the sound plays on with no new start: a resume can
+    // bring back all voices in one block.
+    if (voice.in_place) {
+        voice.filter.set(static_cast<double>(values.low_pass_hz),
+                         static_cast<double>(values.high_pass_hz));
+    } else {
+        voice.filter.start(static_cast<double>(values.low_pass_hz),
+                           static_cast<double>(values.high_pass_hz), sample_rate_, ramp_frames_);
+    }
+    if (voice.sound == nullptr && !(voice.in_place && values.keeps_reader)) {
         voice.source.start(values.source, voice.loop);
         voice.source.seek(voice.frame, voice.later_pass);
     }

@@ -101,6 +101,23 @@ TEST_CASE("wav decodes 32-bit float and makes samples that are not finite 0") {
     CHECK(samples_of(*sound) == Floats({0.125F, -2.0F, 65536.0F, 0.0F, 0.0F}));
 }
 
+TEST_CASE("a copy of decoded samples makes each unsafe sample safe, and keeps the others") {
+    const float infinity = std::numeric_limits<float>::infinity();
+    const Floats from({
+        0.5F,
+        infinity,
+        -infinity,
+        std::numeric_limits<float>::quiet_NaN(),
+        1e9F,
+        -1e9F,
+        65536.0F,
+        -2.0F,
+    });
+    Floats copied(from.size());
+    rakit::audio::codec::copy_safe_samples(from.data(), from.size(), copied.data());
+    CHECK(copied == Floats({0.5F, 0.0F, 0.0F, 0.0F, 65536.0F, -65536.0F, 65536.0F, -2.0F}));
+}
+
 TEST_CASE("wav limits float samples, so that two voices of a broken file stay finite") {
     CountingAllocator allocator;
     const auto sound = decode(allocator, make_wav(WavSpec{.encoding = WavEncoding::float32},

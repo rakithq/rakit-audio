@@ -304,9 +304,12 @@ std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) co
     }
     switch (instance.phase) {
     case InstancePhase::playing:
-        // Until its start, it is not known whether it gets a voice.
-        return instance.start_sent && instance.voice != VoiceState::real ? InstanceState::is_virtual
-                                                                         : InstanceState::playing;
+        // Until its start, it is not known whether it gets a voice, but on a
+        // paused bus it gets none.
+        return (instance.start_sent && instance.voice != VoiceState::real) ||
+                       waits_for_resume(instance)
+                   ? InstanceState::is_virtual
+                   : InstanceState::playing;
     case InstancePhase::stopping:
         return InstanceState::stopping;
     case InstancePhase::free:
@@ -331,7 +334,9 @@ void InstancePool::read_voices() noexcept {
         } else if (instance.voice == VoiceState::leaving &&
                    slot.left.load(std::memory_order_acquire) == instance.leave_number) {
             instance.voice = VoiceState::is_virtual;
-            sources_->release_decoder(instance.source);
+            if (!is_paused(instance)) {
+                sources_->release_decoder(instance.source);
+            }
         }
     }
 }
@@ -339,9 +344,11 @@ void InstancePool::read_voices() noexcept {
 InstancePool::RankCounts InstancePool::rank_instances(std::span<const float> bus_gains) noexcept {
     const float keep_voice = gain_of_db(keep_voice_db);
     RankCounts counts;
+    kept_decoder_count_ = 0;
     for (std::size_t index = 0; index < instances_.size(); ++index) {
         Instance& instance = instances_[index];
         instance.chosen = is_live(instance) && is_stream(instance);
+        kept_decoder_count_ += keeps_decoder(instance) ? 1U : 0U;
         if (!can_lose_voice(instance) || is_paused(instance)) {
             continue;
         }
@@ -403,8 +410,13 @@ void InstancePool::choose_voices(std::span<const float> bus_gains) noexcept {
 bool InstancePool::send_losers() noexcept {
     for (std::size_t index = 0; index < instances_.size(); ++index) {
         Instance& instance = instances_[index];
-        if (instance.chosen || instance.voice != VoiceState::real || !instance.start_sent ||
-            !can_lose_voice(instance)) {
+        if (instance.chosen || !instance.start_sent || !can_lose_voice(instance)) {
+            continue;
+        }
+        if (instance.voice == VoiceState::is_virtual && !is_paused(instance)) {
+            sources_->release_decoder(instance.source);
+        }
+        if (instance.voice != VoiceState::real) {
             continue;
         }
         const std::uint32_t leave_number = next_number(leave_count_);
@@ -483,7 +495,31 @@ VoiceStart InstancePool::voice_values(const Instance& instance) const noexcept {
 
 bool InstancePool::take_decoder(Instance& instance) noexcept {
     return instance.start.voice.sound->kind != SourceKind::vorbis ||
-           sources_->reserve_decoder(instance.source);
+           sources_->reserve_decoder(instance.source) ||
+           (release_kept_decoder() && sources_->reserve_decoder(instance.source));
+}
+
+bool InstancePool::release_kept_decoder() noexcept {
+    if (kept_decoder_count_ == 0) {
+        return false;
+    }
+    const auto kept = std::ranges::find_if(
+        instances_, [&](const Instance& instance) noexcept { return keeps_decoder(instance); });
+    if (kept == instances_.end()) {
+        return false;
+    }
+    --kept_decoder_count_;
+    sources_->release_decoder(kept->source);
+    return true;
+}
+
+bool InstancePool::keeps_decoder(const Instance& instance) const noexcept {
+    return is_live(instance) && instance.voice == VoiceState::is_virtual &&
+           instance.source.decoder != SourceTicket::none && is_paused(instance);
+}
+
+bool InstancePool::waits_for_resume(const Instance& instance) const noexcept {
+    return !instance.start_sent && !is_stream(instance) && is_paused(instance);
 }
 
 InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept {
@@ -493,6 +529,9 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
         // It never started, so it ends at once.
         end_instance(index);
         return PendingStep::done;
+    }
+    if (waits_for_resume(instance)) {
+        return PendingStep::wait;
     }
     const bool real = instance.chosen;
     if (real && !take_decoder(instance)) {
@@ -551,6 +590,9 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
     // For the next time that it is virtual: the new pitch can come in the
     // same update as the voice.
     voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
+    // Only a Vorbis file has reader memory.
+    const bool keeps_reader =
+        plan.sound->kind != SourceKind::vorbis || instance.source.decoder != SourceTicket::none;
     if (!take_decoder(instance)) {
         return PendingStep::wait;
     }
@@ -562,6 +604,7 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
     }
     VoiceStart start = voice_values(instance);
     start.source = *source;
+    start.keeps_reader = keeps_reader;
     if (!commands_->push(Command{
             .type = CommandType::make_real,
             .voice = index,

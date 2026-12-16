@@ -17,6 +17,9 @@ class BusGraph;
 struct VoiceStart {
     // Where the frames come from: decoded samples, a decoder or a stream.
     SourceStart source;
+    // For make_real: the voice still owns the reader memory that it had when
+    // it became virtual.
+    bool keeps_reader = false;
     // The step of the play position for each output frame, as a 32.32
     // fixed-point number of frames of the sound.
     std::uint64_t step = 0;

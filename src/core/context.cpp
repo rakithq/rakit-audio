@@ -419,7 +419,8 @@ void Context::find_event_buses(std::size_t first_event) noexcept {
 
 std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
     // A stream callback runs in the middle of a change of the instances: a
-    // play could take the voice of the instance that the change is about.
+    // play could stop the instance that the change is about, at the limit of
+    // its event.
     if (streams_.in_call()) {
         return std::unexpected(Error::invalid_argument);
     }

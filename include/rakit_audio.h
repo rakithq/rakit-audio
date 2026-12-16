@@ -747,7 +747,8 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * instance with its random value, curves, distance, cone and fades, and the
  * volumes of its bus and the buses above it, with the snapshots and the
  * ducking. When a bus on this way also sends its sound to another bus, the
- * loudest way to the output counts. An instance below -80 dB or on a paused bus gets no voice, also
+ * loudest way to the output counts. An instance below -80 dB (a fade in
+ * counts at its full volume here) or on a paused bus gets no voice, also
  * when voices are free. An instance keeps its voice until another one of the
  * same priority is 3 dB louder. An instance that gets no voice becomes
  * virtual (RKAU_INSTANCE_STATE_VIRTUAL): its sound fades out over 5 ms, and
@@ -1050,7 +1051,9 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
  * @param instance A handle from rkau_event_play.
  * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
  * the `fade_out` of the event. The volume goes down in a straight line to
- * 0. 0 stops the instance at once.
+ * 0. 0 stops the instance at once. A virtual instance ends at once, and an
+ * instance that loses its voice in the fade (rkau_context_update) ends after
+ * 5 ms.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also from a stream
  * callback) or RKAU_ERROR_STALE_HANDLE.
  */
@@ -1071,7 +1074,7 @@ enum {
      */
     RKAU_INSTANCE_STATE_PLAYING = 1,
     /**
-     * @brief The instance plays with no voice, so it makes no sound: there
+     * @brief The instance plays with no real voice, so it makes no sound: there
      * are more instances than voices, or the player cannot hear it
      * (rkau_context_update). Its play position, loops and parameters move
      * on (on a paused bus, the position waits for the resume), it gives

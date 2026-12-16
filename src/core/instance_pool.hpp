@@ -321,7 +321,7 @@ class InstancePool {
     // The instance that the limit of `rules` stops, or no_index.
     [[nodiscard]] std::uint32_t limit_victim(const PlayRules& rules) const noexcept;
     // Ends the instances whose voice finished, and takes back the reader
-    // memory of the voices that became virtual.
+    // memory of the voices that became virtual, but not on a paused bus.
     void read_voices() noexcept;
     // Chooses the instances that get a real voice: the streams, then the
     // first ones in the order of VoiceRank. Plans a change command for each
@@ -334,7 +334,8 @@ class InstancePool {
         std::size_t all = 0;
     };
     [[nodiscard]] RankCounts rank_instances(std::span<const float> bus_gains) noexcept;
-    // Makes the voices virtual that lost the choice. Gives false when the
+    // Makes the voices virtual that lost the choice, and takes back the reader
+    // memory that they kept in a pause. Gives false when the
     // command queue is full.
     [[nodiscard]] bool send_losers() noexcept;
     // The step and the values that the voice of a started instance plays.
@@ -355,7 +356,8 @@ class InstancePool {
     enum class PendingStep : std::uint8_t {
         // All changes of the instance went to the mixer, or it ended.
         done,
-        // Its stream waits for its first blocks.
+        // It waits for the first blocks of its stream, for reader memory or
+        // for the resume of its bus.
         wait,
         // The command queue is full: the rest waits for the next update.
         queue_full,
@@ -369,9 +371,19 @@ class InstancePool {
     [[nodiscard]] PendingStep send_start(std::uint32_t index) noexcept;
     // Sends the command that gives a virtual instance a real voice.
     [[nodiscard]] PendingStep send_make_real(std::uint32_t index) noexcept;
-    // Takes reader memory for an instance that needs it and has none. Gives
-    // false when none is free.
+    // Takes reader memory for an instance that needs it and has none: free
+    // memory, or the one that a paused instance keeps. Gives false when there
+    // is none.
     [[nodiscard]] bool take_decoder(Instance& instance) noexcept;
+    // Gives the reader memory of a paused instance back. Gives false when no
+    // paused instance has any.
+    [[nodiscard]] bool release_kept_decoder() noexcept;
+    // True for an instance on a paused bus whose virtual voice keeps its
+    // reader memory for the resume.
+    [[nodiscard]] bool keeps_decoder(const Instance& instance) const noexcept;
+    // True for an instance that waits for the resume of its bus and did not
+    // start. A stream starts on a paused bus, so that its blocks are ready.
+    [[nodiscard]] bool waits_for_resume(const Instance& instance) const noexcept;
     // Sends the voice values of an instance with a real voice, and only
     // stores the step of another one.
     [[nodiscard]] PendingStep send_voice_values(std::uint32_t index) noexcept;
@@ -397,6 +409,8 @@ class InstancePool {
     VoiceLimits limits_;
     // The live instances with a stream: each one has a real voice.
     std::uint32_t stream_count_ = 0;
+    // The paused instances that keep reader memory, since the last choice.
+    std::uint32_t kept_decoder_count_ = 0;
     CommandQueue* commands_;
     std::span<const bool> paused_buses_;
     SourcePool* sources_;

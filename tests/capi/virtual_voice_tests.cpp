@@ -7,6 +7,7 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
+#include "tone_measure.hpp"
 #include "wav_bytes.hpp"
 
 #include <algorithm>
@@ -507,11 +508,7 @@ TEST_CASE("virtual voices: a change that turns back in the fade keeps the sound 
     CHECK(scene.state(instance) == playing);
     const std::vector<float> rest = scene.left(400);
     left.insert(left.end(), rest.begin(), rest.end());
-    float largest_step = 0.0F;
-    for (std::size_t frame = 1; frame < left.size(); ++frame) {
-        largest_step = std::max(largest_step, std::abs(left[frame] - left[frame - 1]));
-    }
-    CHECK(largest_step < 1.01F / 240.0F);
+    CHECK(rakit::test::largest_step(left) < 1.01F / 240.0F);
     CHECK(left[99] < 0.6F);
     CHECK(left.back() == 1.0F);
 }
@@ -655,12 +652,8 @@ TEST_CASE("virtual voices: a sound with a filter loses its voice with no click")
         scene.play("guard");
         scene.update();
         const std::vector<float> left = scene.left(600);
-        float step = 0.0F;
-        for (std::size_t frame = 1; frame < left.size(); ++frame) {
-            step = std::max(step, std::abs(left[frame] - left[frame - 1]));
-        }
         CHECK(std::abs(left[0]) > 0.1F);
-        CHECK(step < 0.01F);
+        CHECK(rakit::test::largest_step(left) < 0.01F);
         CHECK(left[ramp_frames] == 0.0F);
     }
 }
@@ -677,12 +670,8 @@ TEST_CASE("virtual voices: the pause of a bus with a filtered sound makes no cli
     scene.pause("game", true);
     scene.update();
     const std::vector<float> left = scene.left(600);
-    float step = 0.0F;
-    for (std::size_t frame = 1; frame < left.size(); ++frame) {
-        step = std::max(step, std::abs(left[frame] - left[frame - 1]));
-    }
     CHECK(std::abs(left[0]) > 0.1F);
-    CHECK(step < 0.01F);
+    CHECK(rakit::test::largest_step(left) < 0.01F);
 }
 
 TEST_CASE("virtual voices: a sound that is heard only through a send keeps its voice") {
@@ -927,6 +916,125 @@ TEST_CASE("virtual voices: a sound on a paused bus gives its decoder to another 
     scene.play("menu");
     scene.run(1024);
     CHECK(rakit::test::peak(scene.render(512)) > 0.1F);
+}
+
+namespace {
+
+// The sound on the bus "game" plays alone, is paused, and plays on.
+std::vector<float> play_with_pause(const Scene& scene) {
+    scene.run(5000);
+    scene.pause("game", true);
+    scene.run(2048);
+    scene.pause("game", false);
+    scene.update();
+    return scene.render(2048);
+}
+
+} // namespace
+
+TEST_CASE("virtual voices: a resumed sound plays on where it was") {
+    for (const std::string_view sound : {"loop.ogg", "tone.ogg", "ima_loop.wav", "ramp.wav"}) {
+        const std::string keys = std::string("sounds = ['")
+                                     .append(sound)
+                                     .append("']\nloop = true\npitch_semitones = 3\n"
+                                             "params.x = {range = [0, 1]}\n"
+                                             "curves = [{param = 'x', target = 'low_pass_hz', "
+                                             "points = [[0, 200]]}]\n");
+        Scene scene(Limits{.voices = 1}, "[events.a]\nbus = 'game'\n" + keys, "[bus.game]\n");
+        Scene reference(Limits{.voices = 1}, "[events.a]\n" + keys);
+        REQUIRE(scene.ok());
+        REQUIRE(reference.ok());
+        scene.play("a");
+        reference.play("a");
+        const std::vector<float> actual = play_with_pause(scene);
+        // The 5 ms fade out of the pause plays 240 frames.
+        reference.run(5000);
+        reference.update();
+        static_cast<void>(reference.render(ramp_frames));
+        const std::vector<float> wanted = reference.render(2048);
+        CHECK(rakit::test::peak(wanted) > 0.0F);
+        CHECK(rakit::test::max_difference(std::span(actual).subspan(2 * ramp_frames),
+                                          std::span(wanted).subspan(2 * ramp_frames)) == 0.0F);
+    }
+}
+
+TEST_CASE("virtual voices: a sound that gave its decoder away in a pause finds its place again") {
+    Scene scene(Limits{.voices = 2, .decoders = 1},
+                "[events.a]\nsounds = ['loop.ogg']\nloop = true\nbus = 'game'\n"
+                "[events.menu]\nsounds = ['tone.ogg']\nloop = true\n",
+                "[bus.game]\n");
+    Scene reference(Limits{.voices = 1}, "[events.a]\nsounds = ['loop.ogg']\nloop = true\n");
+    REQUIRE(scene.ok());
+    REQUIRE(reference.ok());
+    const rkau_instance instance = scene.play("a");
+    scene.run(5000);
+    scene.pause("game", true);
+    scene.run(1024);
+    const rkau_instance menu = scene.play("menu");
+    scene.run(1024);
+    CHECK(rakit::test::peak(scene.render(512)) > 0.1F);
+    scene.stop(menu);
+    scene.run(1024);
+    scene.pause("game", false);
+    scene.update();
+    CHECK(scene.state(instance) == playing);
+    const std::vector<float> actual = scene.render(1024);
+    reference.play("a");
+    reference.run(5000);
+    static_cast<void>(reference.render(ramp_frames));
+    const std::vector<float> wanted = reference.render(1024);
+    CHECK(rakit::test::max_difference(std::span(actual).subspan(2 * ramp_frames),
+                                      std::span(wanted).subspan(2 * ramp_frames)) == 0.0F);
+}
+
+TEST_CASE("virtual voices: a sound that gets no voice after a pause gives its decoder back") {
+    Scene scene(Limits{.voices = 1, .decoders = 1},
+                "[events.a]\nsounds = ['tone.ogg']\nloop = true\nbus = 'game'\n"
+                "[events.guard]\nsounds = ['silence.wav']\nloop = true\npriority = 150\n"
+                "[events.high]\nsounds = ['tone.ogg']\nloop = true\npriority = 200\n",
+                "[bus.game]\n");
+    REQUIRE(scene.ok());
+    const rkau_instance first = scene.play("a");
+    scene.run(1024);
+    scene.pause("game", true);
+    scene.run(1024);
+    scene.play("guard");
+    scene.run(1024);
+    scene.pause("game", false);
+    scene.run(1024);
+    CHECK(scene.state(first) == is_virtual);
+    scene.play("high");
+    scene.run(1024);
+    CHECK(rakit::test::peak(scene.render(512)) > 0.1F);
+}
+
+TEST_CASE("virtual voices: a sound played in a pause starts at its first frame") {
+    // The decoder is still in use when the bus resumes.
+    Scene scene(Limits{.voices = 4, .decoders = 1},
+                "[events.low]\nsounds = ['tone.ogg']\nloop = true\nvolume_db = -60\n"
+                "[events.game]\nsounds = ['loop.ogg']\nloop = true\nbus = 'game'\n"
+                "priority = 200\n",
+                "[bus.game]\n");
+    Scene reference(Limits{.voices = 1}, "[events.game]\nsounds = ['loop.ogg']\nloop = true\n");
+    REQUIRE(scene.ok());
+    REQUIRE(reference.ok());
+    const rkau_instance low = scene.play("low");
+    scene.run(1024);
+    scene.pause("game", true);
+    scene.run(1024);
+    const rkau_instance game = scene.play("game");
+    scene.run(1024);
+    CHECK(scene.state(game) == is_virtual);
+    CHECK(scene.state(low) == playing);
+    scene.pause("game", false);
+    // The decoder changes its owner.
+    scene.run(512);
+    scene.update();
+    CHECK(scene.state(game) == playing);
+    const std::vector<float> actual = scene.render(1024);
+    reference.play("game");
+    reference.update();
+    CHECK(rakit::test::max_difference(actual, reference.render(1024)) < 1e-6F);
 }
 
 TEST_CASE("virtual voices: the decoders limit the real voices of compressed Vorbis sounds") {

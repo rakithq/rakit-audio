@@ -675,6 +675,9 @@ std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data:
         } else {
             file = std::unexpected(setup.error());
         }
+        // The setup of a file with such large blocks needs too much memory
+        // already. This check keeps a reader in its slot also when the
+        // decoder changes.
         if (file && file->reader_memory_size() >
                         codec::vorbis_reader_slot_size(settings_.decoder_memory_size)) {
             file = std::unexpected(codec::VorbisFailure{
