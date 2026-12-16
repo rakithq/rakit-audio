@@ -111,7 +111,6 @@ std::expected<void, Error> Mix::load(std::string_view path, const rkau_file_inte
     }
     if (!made) {
         names_.release();
-        snapshot_names_.release();
         release(memory);
         return made;
     }

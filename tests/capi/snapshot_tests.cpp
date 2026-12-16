@@ -17,6 +17,7 @@
 
 using rakit::test::amplitude_of;
 using rakit::test::butterworth_gain;
+using rakit::test::count_differences;
 using rakit::test::decibels;
 using rakit::test::FilterShape;
 using rakit::test::largest_step;
@@ -377,6 +378,7 @@ TEST_CASE("snapshot fade is a smooth line inside each game frame and does not cl
     // With no fade, over 5 ms.
     set_active(context, "cut", 1);
     const std::vector<float> cut = play();
+    CHECK(cut[0] > 1.0F - (1.01F / 240.0F));
     CHECK(largest_step(cut) < 1.01F / 240.0F);
     CHECK(std::abs(cut[240] - 0.001F) < 1e-5F);
 }
@@ -416,19 +418,37 @@ TEST_CASE("snapshot has a fade of 500 ms when the file gives none") {
 }
 
 TEST_CASE("snapshot fades while its bus is silent, so a later sound has the new values") {
-    MixContext context;
-    load(context, std::string(buses) + "[bus.wet.reverb]\n[snapshot.pause]\nfade_ms = 100\n"
-                                       "[snapshot.pause.bus.sfx]\nvolume_db = -20\n"
-                                       "low_pass_hz = 1000\n"
-                                       "[snapshot.pause.bus.wet.reverb]\ndamping = 1\n");
-    set_active(context, "pause", 1);
-    static_cast<void>(gains_after(context, 12));
-    REQUIRE(context.play("high") != 0);
-    static_cast<void>(tone_levels(context, 4000.0, 2));
-    const double expected =
-        decibels(butterworth_gain(FilterShape::low_pass, 4000.0, 1000.0, mix_sample_rate)) - 20.0;
-    CHECK(
-        count_wrong(tone_levels(context, 4000.0, 3), [&](double) { return expected; }, 0.01) == 0);
+    struct Case {
+        std::string_view from;
+        std::string_view end;
+    };
+    // One value each: another one that moves would keep the bus awake.
+    for (const Case& test : {
+             Case{.from = "volume_db = 0\n", .end = "volume_db = -20\n"},
+             Case{.from = "", .end = "low_pass_hz = 1000\n"},
+             Case{.from = "", .end = "high_pass_hz = 3000\n"},
+             Case{.from = "reverb.damping = 0\n", .end = "reverb.damping = 1\n"},
+         }) {
+        MixContext faded;
+        MixContext fixed;
+        const std::string rest = "[bus.music]\n[bus.dialog]\n";
+        load(faded, "[bus.sfx]\n" + std::string(test.from) + rest +
+                        "[snapshot.pause]\nfade_ms = 100\n[snapshot.pause.bus.sfx]\n" +
+                        std::string(test.end));
+        load(fixed, "[bus.sfx]\n" + std::string(test.end) + rest);
+        set_active(faded, "pause", 1);
+        // The whole fade in one update, then the output of its time.
+        faded.update(0.1F);
+        fixed.update(0.1F);
+        faded.skip(4800);
+        fixed.skip(4800);
+        REQUIRE(faded.play("high") != 0);
+        REQUIRE(fixed.play("high") != 0);
+        faded.update();
+        fixed.update();
+        // From the first frame on.
+        CHECK(count_differences(faded.render(9600), fixed.render(9600), 1e-5F) == 0);
+    }
 }
 
 TEST_CASE("snapshot volume and ducking work on top of each other") {
@@ -519,6 +539,22 @@ TEST_CASE("snapshot values all arrive through a queue with one place, and sounds
     CHECK(gains_after(context, 1).back() > 1.0);
     static_cast<void>(gains_after(context, 60));
     CHECK(std::abs(gains_after(context, 60).back() - 0.2) < 1e-5);
+}
+
+TEST_CASE("snapshot keeps its ramp while it waits for a place in the queue") {
+    MixContext context(2, 1);
+    load(context, std::string(buses) + "[snapshot.pause]\nfade_ms = 200\n"
+                                       "[snapshot.pause.bus.sfx]\nvolume_db = -40\n");
+    REQUIRE(context.play("one") != 0);
+    static_cast<void>(gains_after(context, 5));
+    set_active(context, "pause", 1);
+    // The start takes the place, so the fade waits over two updates.
+    REQUIRE(context.play("line") != 0);
+    context.update(0.1F);
+    context.update(0.001F);
+    context.skip(48);
+    context.update(0.001F);
+    CHECK(context.render_left(game_frame).back() > 0.8F);
 }
 
 TEST_CASE("snapshot load out of memory at each allocation changes nothing and leaks nothing") {
