@@ -81,5 +81,4 @@ ducking does (ADR 0014).
   delay lines yet gets the new settings.
 - The sends and the limiter cannot change in a snapshot. A later change can
   add them with no change of the file format.
-- Hot reload of the mix keeps the active snapshots by name; that is a later
-  change.
+- Hot reload of the mix keeps the active snapshots by name (ADR 0017).
