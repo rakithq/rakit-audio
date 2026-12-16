@@ -242,25 +242,6 @@ TEST_CASE("a broken vorbis file is a load warning in each load mode that reads i
     }
 }
 
-TEST_CASE("a compressed play gives POOL_FULL when no decoder is free, until a sound ends") {
-    TestHost host;
-    add_loop_event(host, "");
-    rkau_context_desc desc = host.context_desc();
-    desc.max_decoders = 1;
-    const Context context(desc);
-    REQUIRE(context.ok());
-    REQUIRE(load(context.get(), "music/events.toml") == RKAU_OK);
-    const rkau_event_id music = find(context.get(), "music");
-    REQUIRE(rkau_event_play(context.get(), music, nullptr) == RKAU_OK);
-    rkau_instance second = 99;
-    CHECK(rkau_event_play(context.get(), music, &second) == RKAU_ERROR_POOL_FULL);
-    CHECK(second == 0);
-    rkau_context_update(context.get(), 0.0F);
-    render(context.get(), 13000);
-    rkau_context_update(context.get(), 0.0F);
-    CHECK(rkau_event_play(context.get(), music, nullptr) == RKAU_OK);
-}
-
 TEST_CASE("the load mode stream with no stream interface loads the sound as compressed") {
     TestHost host;
     add_loop_event(host, "load = 'stream'");

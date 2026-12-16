@@ -616,7 +616,7 @@ TEST_CASE("mix ducking uses the largest amount of the rules with the same target
                               "[[ducking]]\nwhen = 'sfx'\ntarget = 'music'\n"
                               "amount_db = 12\nattack_ms = 100\nrelease_ms = 100\n"
                               "[[ducking]]\nwhen = 'shouts'\ntarget = 'sfx'\n"
-                              "amount_db = 96\nattack_ms = 0\n");
+                              "amount_db = 75\nattack_ms = 0\n");
     REQUIRE(context.play("music") != 0);
     REQUIRE(context.play("shout") != 0);
     static_cast<void>(levels_after(context, 20));
@@ -624,7 +624,7 @@ TEST_CASE("mix ducking uses the largest amount of the rules with the same target
     const rkau_instance effect = context.play("effect");
     REQUIRE(effect != 0);
     // The rule of sfx passes the other one after half of its attack. The
-    // effect itself is at -96 dB.
+    // effect itself is at -75 dB, just loud enough to be a real voice.
     CHECK(count_wrong(levels_after(context, 15), [](double index) {
               return -std::clamp(1.2 * (index + 1.0), 6.0, 12.0);
           }) == 0);

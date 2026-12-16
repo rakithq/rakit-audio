@@ -2,7 +2,6 @@
 
 #include "codec/wav_markers.hpp"
 #include "core/error.hpp"
-#include "core/mixer.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -30,16 +29,6 @@ enum class Prepare : std::uint8_t {
     failed,
 };
 
-// A decoder or a stream whose play ended while the mixer can still use it:
-// the voice of the play went to another instance, and the mixer plays the
-// old sound until the start of the new one. It is free when the voice
-// finished the old start, or applied a later start.
-struct Retired {
-    bool retired = false;
-    std::uint32_t voice = 0;
-    std::uint32_t start_number = 0;
-};
-
 // The state of the reads of one stream. Only the game thread uses it.
 struct StreamReader {
     enum class Phase : std::uint8_t { free, reserved, opening, playing, closing };
@@ -55,7 +44,6 @@ struct StreamReader {
     bool header_read = false;
     std::uint64_t loop_start = 0;
     std::uint64_t loop_end = 0;
-    Retired retired;
     std::uint32_t next_free = 0;
     // The path of the sound, for the warnings about its markers.
     std::string_view path;
@@ -88,8 +76,6 @@ struct SourceMemory {
     std::span<std::byte> stream_decoders;
     std::size_t stream_decoder_stride = 0;
     std::span<std::uint32_t> free_decoders;
-    // One for each decoder.
-    std::span<Retired> retired_decoders;
     std::span<StreamSlot> streams;
     std::span<StreamReader> readers;
 };
@@ -102,30 +88,31 @@ class SourcePool {
   public:
     // `max_stream_markers` is the most markers of one stream
     // (rkau_context_desc.max_stream_markers).
-    SourcePool(const SourceMemory& memory, StreamCalls& streams, std::span<const VoiceSlot> voices,
+    SourcePool(const SourceMemory& memory, StreamCalls& streams,
                std::uint32_t max_stream_markers) noexcept;
 
-    // True when a decoder is free or `decoder` is false, and a stream is
-    // free or `stream` is false.
-    [[nodiscard]] bool can_reserve(bool decoder, bool stream) const noexcept;
-    // Takes the slots that a play of `sound` needs. Gives Error::pool_full
-    // when no decoder or no stream is free.
+    [[nodiscard]] bool has_free_stream() const noexcept {
+        return first_free_stream_ != SourceTicket::none;
+    }
+    // Takes the stream that a play of `sound` needs, if any. Gives
+    // Error::pool_full when no stream is free.
     [[nodiscard]] std::expected<SourceTicket, Error> reserve(const SoundData& sound) noexcept;
+    // Takes a decoder for `ticket`, for a real voice of a Vorbis file in
+    // memory, when it has none. Gives false when no decoder is free.
+    [[nodiscard]] bool reserve_decoder(SourceTicket& ticket) noexcept;
+    // Gives the decoder of `ticket` back, when it has one. The mixer must
+    // not use it any more.
+    void release_decoder(SourceTicket& ticket) noexcept;
     // Makes the source of a play ready to start: opens its stream, and gives
-    // the start of its voice. A stream is ready when its
+    // the start of its voice. With no decoder, the start of a Vorbis file
+    // has no reader memory: it is for a virtual voice. A stream is ready when its
     // header is read and its first blocks are done.
     [[nodiscard]] std::expected<SourceStart, Prepare>
     prepare(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
     // Gives back the slots of a play that ended. A stream closes when its
     // last read is done.
-    void release(const SourceTicket& ticket) noexcept;
-    // Gives back the slots of a play that ended while the mixer can still
-    // use them on `voice` (see Retired): at an update after the voice is
-    // done with `start_number`.
-    void retire(const SourceTicket& ticket, std::uint32_t voice,
-                std::uint32_t start_number) noexcept;
-    // Gives back the retired slots that the mixer no longer uses, sends the
-    // next reads of each stream and closes the released ones.
+    void release(SourceTicket& ticket) noexcept;
+    // Sends the next reads of each stream and closes the released ones.
     void update() noexcept;
     // True while the host has a read that it did not complete.
     [[nodiscard]] bool has_pending_reads() const noexcept;
@@ -148,12 +135,9 @@ class SourcePool {
     // Prepare::wait while the read is pending.
     [[nodiscard]] std::expected<void, Prepare> read_markers(const SourceTicket& ticket) noexcept;
     void close(std::uint32_t stream) noexcept;
-    // True when `voice` finished `retired.start_number`, or started later.
-    [[nodiscard]] bool voice_is_done(const Retired& retired) const noexcept;
 
     SourceMemory memory_;
     StreamCalls* host_;
-    std::span<const VoiceSlot> voices_;
     std::uint32_t free_decoder_count_ = 0;
     std::uint32_t first_free_stream_ = SourceTicket::none;
     std::uint32_t max_stream_markers_ = 0;

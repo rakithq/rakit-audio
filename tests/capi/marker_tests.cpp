@@ -428,7 +428,7 @@ TEST_CASE("markers fire during a stop fade, and not after the voice ends") {
     CHECK(marked.update() == ended);
 }
 
-TEST_CASE("a voice that goes to another instance gives no more markers of the first one") {
+TEST_CASE("an instance that the limit stops gives no more markers") {
     MarkerHost marked(wav_with_markers(1000,
                                        {
                                            {.id = 1, .position = 0, .name = "start"},
@@ -442,7 +442,7 @@ TEST_CASE("a voice that goes to another instance gives no more markers of the fi
     marked.render(100);
     const std::vector<Received> start{marked.marker(first, 1, 0, "start")};
     CHECK(marked.update() == start);
-    // The second play stops the first one and takes its voice. The marker
+    // The second play stops the first one. The marker
     // at 500 of the first one never comes.
     const rkau_instance second = marked.play();
     REQUIRE(second != 0);
@@ -451,9 +451,9 @@ TEST_CASE("a voice that goes to another instance gives no more markers of the fi
     const std::vector<Received> later = marked.update();
     got.insert(got.end(), later.begin(), later.end());
     const std::vector<Received> wanted{
-        marked.ended(first),
         marked.marker(second, 1, 0, "start"),
         marked.marker(second, 2, 500, "middle"),
+        marked.ended(first),
     };
     CHECK(got == wanted);
 }
@@ -826,36 +826,38 @@ TEST_CASE("a stop of a voice that never played a frame gives no markers") {
     CHECK(at_once.update() == ended);
 }
 
-TEST_CASE("no marker of an instance comes after its ended notification") {
-    // A steal while the command queue is full: the instance ends at once,
-    // but its start is still in the queue and plays for a short time.
-    MarkerHost marked(wav_with_markers(4000,
+TEST_CASE("a virtual instance gives its markers in time, before its ended notification") {
+    MarkerHost marked(wav_with_markers(2000,
                                        {
                                            {.id = 1, .position = 0, .name = "start"},
-                                           {.id = 2, .position = 600, .name = "six"},
+                                           {.id = 2, .position = 600, .name = "six", .length = 900},
                                        }),
-                      "priority = 10\n[events.high]\nsounds = ['line.wav']\npriority = 200");
+                      "priority = 10\n[events.high]\nsounds = ['line.wav']\npriority = 200\n"
+                      "loop = true");
     marked.desc.max_voices = 1;
-    marked.desc.max_commands = 1;
     REQUIRE(marked.start());
+    REQUIRE(marked.play("high") != 0);
     const rkau_instance low = marked.play();
+    std::vector<std::vector<Received>> of_low;
     marked.update();
-    const rkau_instance high = marked.play("high");
-    REQUIRE(high != 0);
-    std::vector<Received> all = marked.update();
-    for (int step = 0; step < 4; ++step) {
+    rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+    CHECK(rkau_instance_get_state(marked.context, low, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_VIRTUAL);
+    for (int step = 0; step < 5; ++step) {
         marked.render(512);
-        const std::vector<Received> some = marked.update();
-        all.insert(all.end(), some.begin(), some.end());
+        std::vector<Received> all = marked.update();
+        std::erase_if(all, [&](const Received& received) { return received.instance != low; });
+        of_low.push_back(all);
     }
-    bool low_ended = false;
-    for (const Received& received : all) {
-        if (received.instance == low) {
-            CHECK(!low_ended);
-            low_ended = low_ended || received.type == RKAU_NOTIFICATION_ENDED;
-        }
-    }
-    CHECK(low_ended);
+    Received six = marked.marker(low, 2, 600, "six");
+    six.marker_length = 900;
+    Received six_end = six;
+    six_end.type = RKAU_NOTIFICATION_MARKER_END;
+    six_end.marker_position = 1500;
+    const std::vector<std::vector<Received>> wanted{
+        {marked.marker(low, 1, 0, "start")}, {six}, {six_end}, {marked.ended(low)}, {},
+    };
+    CHECK(of_low == wanted);
 }
 
 TEST_CASE("a stream waits for the read of the file end before it starts") {

@@ -140,6 +140,11 @@ class VoiceSource {
     // decodes nothing yet.
     void start(const SourceStart& start, bool loop) noexcept;
 
+    // Moves a source that is not a stream, right after its start, to the
+    // frame `frame` of a pass. The frame before the first one is the last
+    // one of the pass before for `later_pass`, else silence.
+    void seek(std::uint64_t frame, bool later_pass) noexcept;
+
     // Puts the frame before the play position and the frames from it on into
     // `buffer`: as many as the resampler needs while the voice moves on by
     // `advance` frames, at most SourceBuffer::max_advance, and at the place
@@ -178,6 +183,8 @@ class VoiceSource {
     [[nodiscard]] Read next_file_packet() noexcept;
     [[nodiscard]] Read next_stream_packet() noexcept;
     [[nodiscard]] Read read_ima(Frame& out) noexcept;
+    // Moves the reader of IMA ADPCM to `frame`.
+    void seek_ima(std::uint64_t frame) noexcept;
     [[nodiscard]] Read read_stream_wav(Frame& out) noexcept;
     [[nodiscard]] Read read_stream_ima(Frame& out) noexcept;
     // The next frame of the IMA ADPCM block that the reader is in.
@@ -211,7 +218,7 @@ class VoiceSource {
     bool exhausted_ = false;
     // A stream read failed.
     bool failed_ = false;
-    // The frames of this pass through the file. A loop with no frames in a
+    // The frames of this pass that the source read. A loop with no frames in a
     // pass ends, so that a broken file cannot loop with no end.
     std::uint64_t pass_frames_ = 0;
 

@@ -139,6 +139,9 @@ class VorbisReader {
     // no packet.
     std::uint32_t seek(std::uint64_t frame) noexcept;
 
+    // The file of the last start().
+    [[nodiscard]] const VorbisFile& file() const noexcept { return *file_; }
+
   private:
     // Moves on over the next packet, and gives its frames. Gives false at
     // the end of the file.

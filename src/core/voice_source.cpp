@@ -42,6 +42,39 @@ void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
     }
 }
 
+void VoiceSource::seek(std::uint64_t frame, bool later_pass) noexcept {
+    if (frame == 0 && !later_pass) {
+        return;
+    }
+    // The resampler also reads the frame before the play position: start
+    // there, and read that frame into the window.
+    if (kind_ == SourceKind::ima) {
+        seek_ima(frame > 0 ? frame - 1 : ima_sound_->frame_count - 1);
+    } else {
+        const std::uint64_t before = frame > 0 ? frame - 1 : reader_.file().frame_count() - 1;
+        const std::uint32_t skipped = reader_.seek(before);
+        // The packet with the frame. The pass had frames before it, so a loop
+        // goes on after its end.
+        pass_frames_ = 1;
+        if (next_packet() == Read::frame) {
+            packet_index_ = std::min(skipped, packet_frames_);
+        }
+    }
+    std::uint32_t count = 1;
+    static_cast<void>(read_run(&window_.front().left, &window_.front().right, count));
+}
+
+void VoiceSource::seek_ima(std::uint64_t frame) noexcept {
+    // A block starts with its first sample, so decode from its start.
+    const std::uint32_t block_frames = ima_sound_->format.block_frames;
+    pass_frames_ = frame / block_frames * block_frames;
+    ima_frames_left_ = 0;
+    Frame skipped;
+    while (pass_frames_ < frame) {
+        static_cast<void>(read_ima(skipped));
+    }
+}
+
 SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexcept {
     float* const left = buffer.left.data();
     float* const right = buffer.right.data();

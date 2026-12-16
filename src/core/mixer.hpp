@@ -16,6 +16,19 @@
 
 namespace rakit::audio {
 
+// How a voice plays (docs/adr/0016-virtual-voices.md).
+enum class Presence : std::uint8_t {
+    // It makes a sound.
+    real,
+    // It is about to become virtual, on a bus that fades out for a pause:
+    // the fade of the bus is enough.
+    leaving,
+    // It fades out, then it is virtual.
+    fading,
+    // It moves its position on and makes no sound.
+    is_virtual,
+};
+
 // The state of one voice. Only the audio thread reads or writes it.
 struct Voice {
     // The decoded samples of the voice, or null for a voice that decodes
@@ -31,6 +44,11 @@ struct Voice {
     float gain_start = 1.0F;
     float gain_end = 1.0F;
     std::uint32_t gain_left = 0;
+    // The volume of a change between real and virtual, in frames of the ramp
+    // of the mixer: all of them for the full volume.
+    std::uint32_t presence_level = 0;
+    // The number of the last make_virtual command.
+    std::uint32_t leave_number = 0;
     // The volume of the fades, from 0 to 1, and a straight ramp of it: the
     // value at the start and at the end, the length and the frames left.
     float fade = 1.0F;
@@ -45,6 +63,7 @@ struct Voice {
     bool waits = false;
     bool loop = false;
     bool active = false;
+    Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
     bool late = false;
     std::uint32_t start_number = 0;
@@ -63,6 +82,8 @@ struct Voice {
     std::uint64_t sound_frames = 0;
     // The passes of a loop that ended since the markers were last sent.
     std::uint32_t marker_passes = 0;
+    // A pass of the loop ended before this one.
+    bool later_pass = false;
     // The voice mixed a block: before that, it reached no marker, also not
     // the ones at frame 0.
     bool played = false;
@@ -92,20 +113,26 @@ struct Voice {
     static constexpr std::uint64_t unknown_length = ~std::uint64_t{0};
 };
 
-// One voice and its "finished" value, which the audio thread sets to the
-// start number of the voice when the voice stops, and the game thread reads.
-// A number in place of a flag lets the game thread give a voice that plays
-// to a new instance: a stop of the old sound cannot end the new instance.
+// The voice of one instance, and the values that both threads use. The
+// numbers are in place of flags, so that a late value of an earlier start or
+// change cannot count for a later one.
 struct VoiceSlot {
     Voice voice;
+    // The audio thread sets it to the start number of the voice when the
+    // voice stops.
     std::atomic<std::uint32_t> finished{0};
-    // The start number of the last start command that the mixer applied.
-    // After it, the voice no longer uses the decoder or the stream of an
-    // earlier start, so the game thread can give them to another play.
-    std::atomic<std::uint32_t> applied{0};
+    // The audio thread sets it to the number of a make_virtual command when
+    // the voice became virtual. After it, the voice no longer uses its
+    // reader memory, so the game thread can give it to another voice.
+    std::atomic<std::uint32_t> left{0};
+    // The step of the voice while it is virtual. The game thread writes it
+    // with no command, so that the pitch of many virtual voices can change
+    // at each update without filling the queue.
+    std::atomic<std::uint64_t> virtual_step{0};
 };
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
 // The mixer: plays voices into the buses and the output on the audio
 // thread.
@@ -149,6 +176,18 @@ class Mixer {
 
   private:
     void apply(const Command& command) noexcept;
+    // The commands of one voice.
+    void start(VoiceSlot& slot, const Command& command) noexcept;
+    void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
+    void set_values(Voice& voice, const VoiceStart& values) const noexcept;
+    void make_real(Voice& voice, const VoiceStart& values) noexcept;
+    // Plays the block of an active voice, or moves a virtual one on.
+    void play(VoiceSlot& slot) noexcept;
+    // Moves a virtual voice `frames` frames on, as if it played them.
+    void move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept;
+    // Makes a voice that faded out virtual. One that fades out for a stop
+    // too ends.
+    void leave(VoiceSlot& slot) noexcept;
     // Sends each marker point of `voice` up to `frame` to the marker queue.
     void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
     // Sends the marker points that `voice` reached: the rest of each pass
@@ -194,11 +233,15 @@ class Mixer {
     template <std::uint32_t Channels, bool Ramp>
     std::uint32_t mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
                                   const SourcePart& part) noexcept;
+    // Moves the position of a voice of decoded samples back to the start of
+    // the sound, by whole passes, when a loop reached the end.
+    static void wrap_position(Voice& voice) noexcept;
     // Moves the play position in the sound `frames` frames on, over the end
     // of each pass of a loop.
     static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
-    // The gain of `voice` times the pause volume of `target` at `frame` of a
-    // block in which one of them ramps. It moves the gain ramp on.
+    // The gain of `voice` times its presence and the pause volume of `target`
+    // at `frame` of a block in which one of them ramps. It moves the ramps
+    // of the voice on.
     float ramp_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.

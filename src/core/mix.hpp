@@ -121,6 +121,11 @@ class Mix {
     // send_commands() too. The view stays valid for the life of the mix.
     [[nodiscard]] std::span<const bool> paused_buses() const noexcept { return paused_buses_; }
 
+    // For each bus index, the gain from a voice on the bus to the output:
+    // the volumes of the bus and of its parents, with the snapshots and the
+    // ducking of the last steps. The view stays valid until the next call.
+    [[nodiscard]] std::span<const float> find_bus_gains() noexcept;
+
     // Sends the new bus graph and the pause changes to the audio thread, in
     // this order. Gives false when the queue is full: the rest waits for the
     // next call, and the caller must not send commands that use the new
@@ -214,6 +219,10 @@ class Mix {
     // from its own pause and the pauses of its parents.
     std::array<std::uint16_t, data::max_buses> parents_{};
     std::array<bool, data::max_buses> paused_buses_{};
+    // The volume of each bus in the mix file, as a gain, and the result of
+    // find_bus_gains().
+    std::array<float, data::max_buses> file_gains_{1.0F};
+    std::array<float, data::max_buses> bus_gains_{};
 };
 
 } // namespace rakit::audio

@@ -443,28 +443,6 @@ TEST_CASE("event play gives POOL_FULL when no instance is free") {
     }
 }
 
-TEST_CASE("event play gives POOL_FULL when no voice is free, until a sound ends") {
-    TestHost host;
-    add_tone_event(host);
-    host.files.add("sfx/silent.toml", "[events.missing]\nsounds = ['missing.wav']\n");
-    {
-        const SizedContext context(host, 1, 8, 0);
-        REQUIRE(context.result() == RKAU_OK);
-        REQUIRE(load(context.get(), "sfx/events.toml") == RKAU_OK);
-        REQUIRE(load(context.get(), "sfx/silent.toml") == RKAU_OK);
-        const rkau_event_id tone = find(context.get(), "tone");
-        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
-        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_ERROR_POOL_FULL);
-        // An event with no sound needs no voice.
-        CHECK(rkau_event_play(context.get(), find(context.get(), "missing"), nullptr) == RKAU_OK);
-        // When the sound ends, its voice is free again.
-        update(context.get());
-        render(context.get(), 12000);
-        update(context.get());
-        CHECK(rkau_event_play(context.get(), tone, nullptr) == RKAU_OK);
-    }
-}
-
 TEST_CASE("a full command queue sends the rest of the changes at later updates") {
     TestHost host;
     add_tone_event(host);

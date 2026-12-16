@@ -107,6 +107,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/stream_tests.cpp
         capi/variant_tests.cpp
         capi/version_tests.cpp
+        capi/virtual_voice_tests.cpp
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter
     SHARDS 8)
 target_compile_definitions(rakit_audio_capi_tests PRIVATE

@@ -7,7 +7,6 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/markers.hpp"
-#include "core/mixer.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -186,8 +185,8 @@ void send_reads(StreamCalls& host, const StreamSlot& slot, StreamReader& reader)
 } // namespace
 
 SourcePool::SourcePool(const SourceMemory& memory, StreamCalls& streams,
-                       std::span<const VoiceSlot> voices, std::uint32_t max_stream_markers) noexcept
-    : memory_(memory), host_(&streams), voices_(voices), max_stream_markers_(max_stream_markers) {
+                       std::uint32_t max_stream_markers) noexcept
+    : memory_(memory), host_(&streams), max_stream_markers_(max_stream_markers) {
     // Free lists that give the lowest index first.
     for (std::size_t index = memory_.free_decoders.size(); index-- > 0;) {
         memory_.free_decoders[free_decoder_count_++] = static_cast<std::uint32_t>(index);
@@ -198,18 +197,24 @@ SourcePool::SourcePool(const SourceMemory& memory, StreamCalls& streams,
     }
 }
 
-bool SourcePool::can_reserve(bool decoder, bool stream) const noexcept {
-    return (!decoder || free_decoder_count_ > 0) &&
-           (!stream || first_free_stream_ != SourceTicket::none);
+bool SourcePool::reserve_decoder(SourceTicket& ticket) noexcept {
+    if (ticket.decoder == SourceTicket::none && free_decoder_count_ > 0) {
+        ticket.decoder = memory_.free_decoders[--free_decoder_count_];
+    }
+    return ticket.decoder != SourceTicket::none;
+}
+
+void SourcePool::release_decoder(SourceTicket& ticket) noexcept {
+    if (ticket.decoder != SourceTicket::none) {
+        memory_.free_decoders[free_decoder_count_++] = ticket.decoder;
+        ticket.decoder = SourceTicket::none;
+    }
 }
 
 std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) noexcept {
     SourceTicket ticket;
-    if (!can_reserve(sound.kind == SourceKind::vorbis, sound.kind == SourceKind::stream)) {
+    if (sound.kind == SourceKind::stream && !has_free_stream()) {
         return std::unexpected(Error::pool_full);
-    }
-    if (sound.kind == SourceKind::vorbis) {
-        ticket.decoder = memory_.free_decoders[--free_decoder_count_];
     }
     if (sound.kind == SourceKind::stream) {
         ticket.stream = first_free_stream_;
@@ -234,8 +239,10 @@ SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loo
         return start;
     case SourceKind::vorbis:
         start.vorbis = sound.vorbis;
-        start.reader_memory = memory_.decoders.subspan(
-            std::size_t{ticket.decoder} * memory_.decoder_stride, memory_.decoder_stride);
+        if (ticket.decoder != SourceTicket::none) {
+            start.reader_memory = memory_.decoders.subspan(
+                std::size_t{ticket.decoder} * memory_.decoder_stride, memory_.decoder_stride);
+        }
         return start;
     case SourceKind::stream: {
         if (const std::expected<void, Prepare> prepared = prepare_stream(ticket, sound, loop);
@@ -431,15 +438,12 @@ void SourcePool::report_marker_problems(StreamWarning warn, void* user_data) noe
     }
 }
 
-void SourcePool::release(const SourceTicket& ticket) noexcept {
-    if (ticket.decoder != SourceTicket::none) {
-        memory_.free_decoders[free_decoder_count_++] = ticket.decoder;
-    }
+void SourcePool::release(SourceTicket& ticket) noexcept {
+    release_decoder(ticket);
     if (ticket.stream == SourceTicket::none) {
         return;
     }
     StreamReader& reader = memory_.readers[ticket.stream];
-    reader.retired = Retired{};
     if (reader.phase == StreamReader::Phase::reserved) {
         reader.phase = StreamReader::Phase::free;
         reader.next_free = first_free_stream_;
@@ -455,47 +459,7 @@ void SourcePool::release(const SourceTicket& ticket) noexcept {
     reader.phase = StreamReader::Phase::closing;
 }
 
-// NOLINTNEXTLINE(readability-make-member-function-const): it changes the pool memory.
-void SourcePool::retire(const SourceTicket& ticket, std::uint32_t voice,
-                        std::uint32_t start_number) noexcept {
-    const Retired retired{.retired = true, .voice = voice, .start_number = start_number};
-    if (ticket.decoder != SourceTicket::none) {
-        memory_.retired_decoders[ticket.decoder] = retired;
-    }
-    if (ticket.stream != SourceTicket::none) {
-        memory_.readers[ticket.stream].retired = retired;
-    }
-}
-
-bool SourcePool::voice_is_done(const Retired& retired) const noexcept {
-    const VoiceSlot& slot = voices_[retired.voice];
-    if (slot.finished.load(std::memory_order_acquire) == retired.start_number) {
-        return true;
-    }
-    // Start numbers count up and wrap at 2^32: a later start is ahead by
-    // less than half of the range.
-    constexpr std::uint32_t half_range = 0x80000000U;
-    const std::uint32_t ahead = slot.applied.load(std::memory_order_acquire) - retired.start_number;
-    return ahead != 0 && ahead < half_range;
-}
-
 void SourcePool::update() noexcept {
-    for (std::size_t index = 0; index < memory_.retired_decoders.size(); ++index) {
-        Retired& retired = memory_.retired_decoders[index];
-        if (retired.retired && voice_is_done(retired)) {
-            retired = Retired{};
-            memory_.free_decoders[free_decoder_count_++] = static_cast<std::uint32_t>(index);
-        }
-    }
-    for (std::size_t index = 0; index < memory_.readers.size(); ++index) {
-        const Retired& retired = memory_.readers[index].retired;
-        if (retired.retired && voice_is_done(retired)) {
-            release(SourceTicket{
-                .decoder = SourceTicket::none,
-                .stream = static_cast<std::uint32_t>(index),
-            });
-        }
-    }
     for (std::size_t index = 0; index < memory_.readers.size(); ++index) {
         StreamReader& reader = memory_.readers[index];
         const auto stream = static_cast<std::uint32_t>(index);

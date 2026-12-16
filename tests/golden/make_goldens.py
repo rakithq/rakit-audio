@@ -151,6 +151,25 @@ low = [as_float32(0.5 * math.sin(2.0 * math.pi * 220.0 * i / LOW_RATE)) for i in
 write_float_wav("input_tone_24k_float_mono", 1, [(value,) for value in low], LOW_RATE)
 write_float_wav("event_resample_stereo", 2, mono_to_stereo(resample(low, LOW_RATE), 12800))
 
+# The same tone 5 semitones up. Its voice is virtual from frame 1000 to frame
+# 4000: it fades out over 240 frames (5 ms), moves on in silence, then fades
+# in at the position that it would have without the gap.
+RAMP_FRAMES = 240
+VIRTUAL_FRAME = 1000
+REAL_FRAME = 4000
+
+
+def real_voice_gain(frame):
+    if frame < VIRTUAL_FRAME:
+        return 1.0
+    if frame < REAL_FRAME:
+        return max(0.0, 1.0 - (frame - VIRTUAL_FRAME + 1) / RAMP_FRAMES)
+    return min(1.0, (frame - REAL_FRAME + 1) / RAMP_FRAMES)
+
+
+resumed = [value * real_voice_gain(i) for i, value in enumerate(resample(low, LOW_RATE, 5.0))]
+write_float_wav("event_virtual_resume", 2, mono_to_stereo(resumed, 9600))
+
 # A 1000 Hz tone in a 44,100 Hz float file, 0.1 seconds, played at its own
 # pitch, an octave up (+12 semitones) and an octave down (-12 semitones).
 # The step is rounded down, so each one plays one frame more than the exact

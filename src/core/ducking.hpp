@@ -54,6 +54,10 @@ class Ducking {
     // quietest counts.
     void step(std::span<const bool> playing, double seconds) noexcept;
 
+    // Multiplies `gains`, one for each bus index, by the volumes of the
+    // rules.
+    void apply(std::span<float> gains) const noexcept;
+
     // Sends the volumes that changed to the audio thread, each with a ramp
     // over the time that its rules moved. Gives false when the queue is
     // full: the rest waits for the next call, which starts with it.

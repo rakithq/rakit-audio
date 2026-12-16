@@ -518,7 +518,7 @@ TEST_CASE("mix new play on a paused bus starts paused and plays from its start a
     context.update();
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
     CHECK(rkau_instance_get_state(context.get(), step, &state) == RKAU_OK);
-    CHECK(state == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(state == RKAU_INSTANCE_STATE_VIRTUAL);
     REQUIRE(rkau_bus_set_paused(context.get(), context.bus("game"), 0) == RKAU_OK);
     context.update();
     const std::vector<float> resumed = context.render_left(500);
@@ -977,7 +977,7 @@ TEST_CASE("mix limit victim on a paused bus gives its voice, and an audible voic
     CHECK(limits.state(background) == RKAU_INSTANCE_STATE_PLAYING);
 }
 
-TEST_CASE("mix voice steal takes the voice of a paused instance before an audible one") {
+TEST_CASE("mix voice choice takes the voice of a paused instance before an audible one") {
     const VoiceLimitContext limits;
     const rkau_instance paused = limits.play("x");
     const rkau_instance audible = limits.play("y");
@@ -990,6 +990,6 @@ TEST_CASE("mix voice steal takes the voice of a paused instance before an audibl
     REQUIRE(limits.play("z") != 0);
     limits.step();
     limits.step();
-    CHECK(limits.state(paused) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(limits.state(paused) == RKAU_INSTANCE_STATE_VIRTUAL);
     CHECK(limits.state(audible) == RKAU_INSTANCE_STATE_PLAYING);
 }

@@ -47,6 +47,12 @@ void Ducking::step(std::span<const bool> playing, double seconds) noexcept {
     }
 }
 
+void Ducking::apply(std::span<float> gains) const noexcept {
+    for (const DuckedBus& bus : buses_) {
+        gains[bus.bus] *= bus.gain;
+    }
+}
+
 bool Ducking::send_commands(CommandQueue& commands) noexcept {
     for (std::size_t count = 0; count < buses_.size(); ++count) {
         DuckedBus& bus = buses_[next_bus_];

@@ -74,17 +74,17 @@ class PoolMaker {
         }
         pools_.instances = std::span(*instances, settings.max_instances);
         const std::expected<VoiceSlot*, Error> voices =
-            allocator_.create_array<VoiceSlot>(settings.max_voices, RKAU_MEMORY_TAG_POOL);
+            allocator_.create_array<VoiceSlot>(settings.max_instances, RKAU_MEMORY_TAG_POOL);
         if (!voices) {
             return std::unexpected(voices.error());
         }
-        pools_.voices = std::span(*voices, settings.max_voices);
-        const std::expected<std::uint32_t*, Error> free_voices =
-            allocator_.allocate_array<std::uint32_t>(settings.max_voices, RKAU_MEMORY_TAG_POOL);
-        if (!free_voices) {
-            return std::unexpected(free_voices.error());
+        pools_.voices = std::span(*voices, settings.max_instances);
+        const std::expected<VoiceRank*, Error> ranks =
+            allocator_.create_array<VoiceRank>(settings.max_instances, RKAU_MEMORY_TAG_POOL);
+        if (!ranks) {
+            return std::unexpected(ranks.error());
         }
-        pools_.free_voices = std::span(*free_voices, settings.max_voices);
+        pools_.ranks = std::span(*ranks, settings.max_instances);
         // The queue needs a power of two (CommandQueue).
         const std::uint32_t command_count = std::bit_ceil(settings.max_commands);
         const std::expected<Command*, Error> commands =
@@ -124,12 +124,6 @@ class PoolMaker {
             return std::unexpected(free_decoders.error());
         }
         pools_.free_decoders = std::span(*free_decoders, settings.max_decoders);
-        const std::expected<Retired*, Error> retired =
-            allocator_.create_array<Retired>(settings.max_decoders, RKAU_MEMORY_TAG_POOL);
-        if (!retired) {
-            return std::unexpected(retired.error());
-        }
-        pools_.retired_decoders = std::span(*retired, settings.max_decoders);
         const std::expected<StreamSlot*, Error> streams =
             allocator_.create_array<StreamSlot>(settings.max_streams, RKAU_MEMORY_TAG_POOL);
         if (!streams) {
@@ -227,8 +221,8 @@ class PoolMaker {
             allocator.deallocate_array(pools.voices.data(), pools.voices.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
-        if (pools.free_voices.data() != nullptr) {
-            allocator.deallocate_array(pools.free_voices.data(), pools.free_voices.size(),
+        if (pools.ranks.data() != nullptr) {
+            allocator.deallocate_array(pools.ranks.data(), pools.ranks.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
         if (pools.commands.data() != nullptr) {
@@ -254,10 +248,6 @@ class PoolMaker {
         }
         if (pools.free_decoders.data() != nullptr) {
             allocator.deallocate_array(pools.free_decoders.data(), pools.free_decoders.size(),
-                                       RKAU_MEMORY_TAG_POOL);
-        }
-        if (pools.retired_decoders.data() != nullptr) {
-            allocator.deallocate_array(pools.retired_decoders.data(), pools.retired_decoders.size(),
                                        RKAU_MEMORY_TAG_POOL);
         }
         if (pools.streams.data() != nullptr) {
@@ -336,13 +326,13 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
               .stream_decoders = std::as_writable_bytes(pools.stream_decoders),
               .stream_decoder_stride = decoder_slot_size(settings),
               .free_decoders = pools.free_decoders,
-              .retired_decoders = pools.retired_decoders,
               .streams = pools.streams,
               .readers = pools.readers,
           },
-          streams_, pools.voices, settings.max_stream_markers),
-      instances_(pools.instances, pools.voices, pools.free_voices, commands_, sources_,
-                 mix_.paused_buses(), settings.sample_rate),
+          streams_, settings.max_stream_markers),
+      instances_(pools.instances, pools.voices, pools.ranks,
+                 VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
+                 commands_, sources_, mix_.paused_buses(), settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -448,20 +438,16 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     SoundSet& set = events_.play_set(found_event);
     const std::span<const Sound* const> variants = events_.variants(set);
     // The plan comes first, so that a play that fails draws no random values
-    // and does not move the pick on. The decoder and the stream that a
-    // variant can need are free before the pick, too.
-    const std::expected<InstancePool::PlayPlan, Error> plan =
-        instances_.plan(rules, !variants.empty());
+    // and does not move the pick on. The stream that a variant can need is
+    // free before the pick, too.
+    const bool needs_stream = std::ranges::any_of(variants, [](const Sound* variant) noexcept {
+        return variant->data.kind == SourceKind::stream;
+    });
+    const std::expected<InstancePool::PlayPlan, Error> plan = instances_.plan(rules, needs_stream);
     if (!plan) {
         return std::unexpected(plan.error());
     }
-    bool needs_decoder = false;
-    bool needs_stream = false;
-    for (const Sound* variant : variants) {
-        needs_decoder = needs_decoder || variant->data.kind == SourceKind::vorbis;
-        needs_stream = needs_stream || variant->data.kind == SourceKind::stream;
-    }
-    if (!sources_.can_reserve(needs_decoder, needs_stream)) {
+    if (needs_stream && !sources_.has_free_stream()) {
         return std::unexpected(Error::pool_full);
     }
     InstanceStart start{
@@ -671,7 +657,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     }
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
-    instances_.update(game_time_, buses_sent);
+    instances_.update(game_time_, buses_sent, mix_.find_bus_gains());
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
         // moves from the first frame of a sound.
@@ -714,12 +700,6 @@ void Context::notify_markers() noexcept {
     const rkau_notification_callback& callback = settings_.notifications;
     MarkerReached reached;
     while (callback.notify != nullptr && markers_.pop(reached)) {
-        // A voice can play for a short time after its instance ended, for
-        // example after a steal while the command queue was full: its
-        // markers come after the "ended" notification and are not given.
-        if (instances_.ended_notified(reached.instance)) {
-            continue;
-        }
         const codec::WavMarker& marker = *reached.marker;
         const rkau_notification notification{
             .struct_size = sizeof(rkau_notification),

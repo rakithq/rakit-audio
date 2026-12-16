@@ -128,62 +128,39 @@ TEST_CASE("pitch and fade in play the same on a decoded, compressed and streamed
     CHECK(max_difference(streamed, decoded) <= tolerance);
 }
 
-// The victim of a voice steal can still play on the voice until the start
-// of the new instance: its decoder is free only after that start.
-TEST_CASE("a voice steal from a compressed voice gives its decoder back after the new start") {
+// A voice that becomes virtual still fades out with its decoder: the decoder
+// is free only after that.
+TEST_CASE("a compressed sound that loses its voice gives its decoder to the next one") {
     RulesHost rules("[events.low]\nsounds = ['sweep.ogg']\npriority = 0\nloop = true\n"
                     "[events.mid]\nsounds = ['sweep.ogg']\npriority = 100\n"
                     "[events.high]\nsounds = ['tone.wav']\npriority = 200\n");
-    rules.desc.max_voices = 2;
-    rules.desc.max_decoders = 2;
+    rules.desc.max_voices = 3;
+    rules.desc.max_decoders = 1;
     REQUIRE(rules.start());
     rkau_instance first = 0;
     rkau_instance second = 0;
+    rkau_instance mid = 0;
     REQUIRE(rules.play("low", &first) == RKAU_OK);
     REQUIRE(rules.play("low", &second) == RKAU_OK);
     rules.update();
     rules.render(256);
-    // The decoded tone takes the voice of the first low instance.
-    REQUIRE(rules.play("high") == RKAU_OK);
-    CHECK(rules.state(first) == RKAU_INSTANCE_STATE_ENDED);
-    // Its decoder is not free yet, and the other one plays.
-    CHECK(rules.play("mid") == RKAU_ERROR_POOL_FULL);
+    CHECK(rules.state(first) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(rules.state(second) == RKAU_INSTANCE_STATE_VIRTUAL);
+    REQUIRE(rules.play("mid", &mid) == RKAU_OK);
     rules.update();
-    rules.render(256);
+    // The first one fades out with the decoder. The new one waits: with no
+    // render, also for more updates.
+    CHECK(rules.state(first) == RKAU_INSTANCE_STATE_VIRTUAL);
     rules.update();
-    // The mixer started the tone: the decoder of the first low instance is
-    // free, and the mid instance takes the voice of the second one.
-    REQUIRE(rules.play("mid") == RKAU_OK);
-    CHECK(rules.state(second) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(peak(rules.render(256)) > 0.1F);
+    CHECK(peak(rules.render(256)) == 0.0F);
     rules.update();
-    CHECK(peak(rules.render(4800)) > 0.1F);
-    rules.update();
-    CHECK(rules.ended.count(first) == 1);
-    CHECK(rules.ended.count(second) == 1);
-}
-
-TEST_CASE("a voice steal from a stream closes the stream after the new start") {
-    RulesHost rules("[events.music]\nsounds = ['sweep.ogg']\nload = 'stream'\nloop = true\n"
-                    "priority = 0\n"
-                    "[events.high]\nsounds = ['tone.wav']\npriority = 200\n");
-    rules.desc.max_voices = 1;
-    rules.desc.max_streams = 1;
-    REQUIRE(rules.start());
-    rkau_instance music = 0;
-    REQUIRE(rules.play("music", &music) == RKAU_OK);
-    rules.update();
-    CHECK(peak(rules.render(4800)) > 0.1F);
-    REQUIRE(rules.play("high") == RKAU_OK);
-    CHECK(rules.state(music) == RKAU_INSTANCE_STATE_ENDED);
-    CHECK(rules.host.streams.open_streams() == 1);
-    // The stream is not free before the mixer starts the tone.
-    CHECK(rules.play("music") == RKAU_ERROR_POOL_FULL);
-    rules.update();
-    rules.render(256);
-    rules.update();
-    CHECK(rules.host.streams.open_streams() == 0);
-    CHECK(rules.ended.count(music) == 1);
-    CHECK(rules.host.streams.errors() == 0);
+    CHECK(rules.state(mid) == RKAU_INSTANCE_STATE_PLAYING);
+    const std::vector<float> got = rules.render(1024);
+    const std::vector<float> alone =
+        play_alone("[events.mid]\nsounds = ['sweep.ogg']\n", "mid", 1024);
+    CHECK(max_difference(got, alone) == 0.0F);
+    CHECK(rules.ended.instances.empty());
 }
 
 TEST_CASE("an instance limit fades out the oldest stream and closes it after its fade") {
@@ -278,9 +255,7 @@ TEST_CASE("decoders and streams come back after many steals and limit stops") {
     CHECK(rules.host.allocator.errors() == 0);
 }
 
-// The victim of a steal ends at once, also when the new instance is a
-// stream that waits for its first blocks.
-TEST_CASE("a voice steal by a stream that waits for its first blocks silences the victim") {
+TEST_CASE("a stream that waits for its first blocks has its voice already") {
     RulesHost rules("[events.low]\nsounds = ['sweep.ogg']\npriority = 0\nloop = true\n"
                     "[events.high]\nsounds = ['sweep.ogg']\nload = 'stream'\npriority = 200\n");
     rules.desc.max_voices = 1;
@@ -291,12 +266,13 @@ TEST_CASE("a voice steal by a stream that waits for its first blocks silences th
     rules.update();
     CHECK(peak(rules.render(4800)) > 0.1F);
     REQUIRE(rules.play("high") == RKAU_OK);
-    CHECK(rules.state(low) == RKAU_INSTANCE_STATE_ENDED);
+    rules.update();
+    CHECK(rules.state(low) == RKAU_INSTANCE_STATE_VIRTUAL);
+    rules.render(256);
     for (int step = 0; step < 3; ++step) {
         rules.update();
         CHECK(peak(rules.render(4800)) == 0.0F);
     }
-    CHECK(rules.ended.count(low) == 1);
     rules.host.streams.complete_reads();
     rules.update();
     CHECK(peak(rules.render(4800)) > 0.1F);
