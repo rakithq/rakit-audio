@@ -19,8 +19,9 @@ build/samples/samples/room/room
 ```
 
 The room reads its files next to its program file: `room.html`,
-`room.css`, `events.toml`, `mix.toml`, `sounds/` and `fonts/`. The build
-copies them there.
+`room.css`, `events.toml`, `mix.toml`, `sounds/` and `fonts/`. Each build
+copies them there, so a build puts back a file that you changed next to the
+program.
 
 ## What the room shows
 
@@ -30,7 +31,7 @@ and Enter and Space press the focused control. Esc quits.
 | Part of the tour | Control | Key | What to hear and see |
 | --- | --- | --- | --- |
 | Streamed music | Play music / Stop music | M | An Ogg Vorbis loop that plays from its file a block at a time (`load = "stream"`). It fades in and out. |
-| Pause snapshot | Pause game | P | The `pause` snapshot makes the music quieter and muffled, and `rkau_bus_set_paused` pauses the `game` bus: the steps and the drone stop where they are and go on after the pause. |
+| Pause snapshot | Pause game | P | The `pause` snapshot makes the music quieter and muffled, and `rkau_bus_set_paused` pauses the `game` bus: the steps and the drone stop where they are and go on after the pause. The debug data shows them as virtual instances while the bus is paused. |
 | Footsteps: surface | Stone, Grass | 1, 2 | The named parameter `surface` picks the sound set of the next step. |
 | Footsteps: speed | Walk ... Run range | [ and ] | The number parameter `speed` changes the time between two steps, and curves make a fast step louder and higher. |
 | Footsteps | Walk | W | Plays a step at each interval. Each step picks another file (`random_no_repeat`) with a little random volume and pitch. |
@@ -40,7 +41,7 @@ and Enter and Space press the focused control. Esc quits.
 | Hall reverb | Hall | H | The `hall` snapshot fades in the `hall` bus, a reverb that the `game` and `dialog` buses send to. |
 | Dialog and ducking | Play the line | L | Six voice lines in one IMA ADPCM WAV file. The `dialog` bus ducks the music by 12 dB while it plays. |
 | Subtitles from markers | (bottom of the window) | | Each line is a region marker in the WAV file. The marker notifications show the name of the region as a subtitle, from the start of the region to its end. |
-| Hot reload | Hot reload panel | | Save `events.toml`, `mix.toml`, `room.html` or `room.css` next to the program: the change applies at once. A file with an error keeps the old data, and the panel shows the error with its file, line and column. |
+| Hot reload | Hot reload panel | | Save `events.toml`, `mix.toml`, `room.html` or `room.css` next to the program: the change applies at once. An event or mix file with an error, or an HTML file that cannot load, keeps the old data. The panel shows the problem with its file, line and column until that file loads again with no problem. Rakit UI applies a style sheet with mistakes and gives warnings for the parts that it cannot read. |
 | Debug data | Debug data panel | | Ten times in a second: the render time and load, a peak and RMS meter for each bus, the live instances with their bus, state, priority, loudness and distance, the pools, the memory and the counters (`rakit_audio_debug.h`). |
 
 For example, play the drone (O), then open `events.toml` next to the program,

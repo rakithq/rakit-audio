@@ -56,13 +56,15 @@ attack_ms = 150.0
 release_ms = 900.0
 
 # "Pause game": the music gets quieter and muffled. The game also pauses the
-# game bus, so the steps and the drone stop where they are.
+# game bus, so the steps and the drone stop where they are. A snapshot value
+# takes the place of the bus value: -21 dB is 12 dB below the -9 dB of the
+# music bus.
 [snapshot.pause]
 fade_ms = 400
 priority = 200
 
 [snapshot.pause.bus.music]
-volume_db = -14.0
+volume_db = -21.0
 low_pass_hz = 700.0
 
 # "Hall": the echoes of the hall come in.
