@@ -2,11 +2,13 @@
 
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
+#include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
 #include "core/markers.hpp"
 #include "core/panner.hpp"
 #include "core/resampler.hpp"
 #include "core/voice_source.hpp"
+#include "rakit_audio_debug.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,9 +41,16 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
     for (VoiceSlot& slot : voices_) {
         if (slot.voice.active) {
             play(slot);
+            if (publishes_positions_) {
+                slot.debug_position.store(debug_position(slot.voice), std::memory_order_relaxed);
+            }
         }
     }
-    graph_->end_block(block, frame_count);
+    graph_->end_block(block, frame_count, meter_);
+    if (meter_ != nullptr) {
+        meter_->end_block(frame_count, graph_->bus_count(),
+                          graphs_taken_.load(std::memory_order_relaxed));
+    }
     if (next_graph_ != nullptr || output_level_ < ramp_frames_) {
         fade_output(block, frame_count);
     }
@@ -59,6 +68,10 @@ void Mixer::take_graph(BusGraph& graph) noexcept {
     }
     graph_ = &graph;
     graphs_taken_.fetch_add(1, std::memory_order_release);
+    if (meter_ != nullptr) {
+        // The bus indexes of the levels change.
+        meter_->reset();
+    }
 }
 
 void Mixer::fade_output(float* block, std::uint32_t frame_count) noexcept {
@@ -162,6 +175,17 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
 }
 
 void Mixer::apply(const Command& command) noexcept {
+    if (command.type == CommandType::set_debug) {
+        timer_.set(command.debug);
+        publishes_positions_ = (command.debug.flags & RKAU_DEBUG_PLAY_POSITIONS) != 0;
+        BusMeter* const meter =
+            (command.debug.flags & RKAU_DEBUG_BUS_LEVELS) != 0 ? command.debug.meter : nullptr;
+        if (meter != nullptr && meter_ == nullptr) {
+            meter->reset();
+        }
+        meter_ = meter;
+        return;
+    }
     if (command.type == CommandType::set_bus_graph) {
         if (command.graph->fades()) {
             next_graph_ = command.graph;
@@ -584,6 +608,21 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
             return;
         }
     }
+}
+
+std::uint64_t Mixer::debug_position(const Voice& voice) noexcept {
+    // A voice that decodes while it plays keeps only the fraction in its
+    // position: the frame is apart.
+    if (voice.sound != nullptr) {
+        return voice.position;
+    }
+    std::uint64_t frame = voice.frame;
+    // The mixer does not know the length of a Vorbis stream, so its frame
+    // goes on over the loops.
+    if (voice.sound_frames == Voice::unknown_length && voice.source.pass_length() > 0) {
+        frame %= voice.source.pass_length();
+    }
+    return (frame << position_fraction_bits) | voice.position;
 }
 
 void Mixer::wrap_position(Voice& voice) noexcept {

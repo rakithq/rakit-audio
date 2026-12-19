@@ -98,6 +98,29 @@ class Mix {
     // buses, with the snapshots and the ducking of the last steps, and the
     // levels of the sends. The view stays valid until the next call.
     [[nodiscard]] std::span<const float> find_bus_gains() noexcept;
+    // The buses of the mix of now: 1 for the master bus with no mix.
+    [[nodiscard]] std::uint32_t bus_count() const noexcept {
+        return loaded() ? data_->bus_count() : 1;
+    }
+    // Writes the gains of find_bus_gains() to `gains`, which has bus_count()
+    // items, and changes nothing.
+    void compute_bus_gains(std::span<float> gains) const noexcept;
+    // The index of the bus with `bus_id` in the mix of now, MixNames::none
+    // for a bus that the mix of now does not have, or Error::invalid_argument
+    // for an id that find() never gave.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    index_of_id(std::uint32_t bus_id) const noexcept;
+    // The number of the graph of the mix of now, as Mixer::graphs_taken()
+    // counts it, or Error::not_found when it did not go to the mixer yet.
+    [[nodiscard]] std::expected<std::uint32_t, Error> graph_number() const noexcept {
+        if (data_ != sent_) {
+            return std::unexpected(Error::not_found);
+        }
+        return graphs_sent_;
+    }
+    // The id and the name of the bus with the index `bus`.
+    [[nodiscard]] std::uint32_t bus_id(std::uint32_t bus) const noexcept;
+    [[nodiscard]] std::string_view bus_name(std::uint32_t bus) const noexcept;
 
     // Sends the new bus graph and the pause changes to the audio thread, in
     // this order. Gives false when the queue is full: the rest waits for the
@@ -158,9 +181,6 @@ class Mix {
     // Sends the graph of data_. Gives false when the queue is full.
     [[nodiscard]] bool send_graph(CommandQueue& commands) noexcept;
 
-    [[nodiscard]] std::uint32_t bus_count() const noexcept {
-        return loaded() ? data_->bus_count() : 1;
-    }
     // Whether the game paused the bus with the index `bus` itself.
     [[nodiscard]] bool wanted_pause(std::uint32_t bus) const noexcept {
         return loaded() ? bus_names_[data_->bus_numbers()[bus]].paused_or_active : master_paused_;

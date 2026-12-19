@@ -1,14 +1,15 @@
 // Stress test of the thread roles: a game thread plays, stops and updates
 // while an audio thread renders, and a third thread completes stream reads.
 // CI runs it with ThreadSanitizer.
-#include "capi/capi.hpp"
 #include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -335,7 +337,10 @@ TEST_CASE("streamed music at normal timing has no underrun") {
     }
     audio.join();
 
-    CHECK(rakit::audio::capi::from_handle(context)->stream_underruns() == 0);
+    rkau_debug_counters counters{};
+    counters.struct_size = sizeof(counters);
+    CHECK(rkau_debug_get_counters(context, &counters) == RKAU_OK);
+    CHECK(counters.stream_underruns == 0);
     CHECK(loud_blocks.load() > 200);
     rkau_instance_stop(context, instance, 0.0F);
     CHECK(destroy_when_reads_are_done(context));
@@ -670,7 +675,7 @@ std::size_t play_and_reload(TestHost& host, rkau_context* context,
                             const std::vector<ChangedFile>& files,
                             const std::atomic<std::size_t>& blocks) {
     std::size_t unexpected_results = 0;
-    const auto expect = [&](bool allowed) { unexpected_results += allowed ? 0 : 1; };
+    const auto expect = [&](bool allowed) { unexpected_results += allowed ? 0U : 1U; };
     std::vector<rkau_event_id> events(3);
     for (std::size_t index = 0; index < events.size(); ++index) {
         const std::string name = "e" + std::to_string(index);
@@ -918,6 +923,143 @@ TEST_CASE("thread stress: game parameters move curves and filters while renderin
     CHECK(unexpected_results == 0);
     CHECK(bad_samples.load() == 0);
     CHECK(all_ended);
+    rkau_context_destroy(context);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+namespace {
+
+std::uint64_t steady_nanoseconds(void* /*user_data*/) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+// Reads all debug data of `context` on the game thread. Gives the count of
+// results that are not allowed.
+// The results of the game thread of the debug data stress test.
+struct DebugRun {
+    std::size_t unexpected_results = 0;
+    // The allocations during the reads of the debug data.
+    std::size_t read_allocations = 0;
+    // Reads that got values that the audio thread wrote: a bus level above
+    // 0, and a voice with a play position.
+    std::size_t sounding_levels = 0;
+    std::size_t moving_voices = 0;
+};
+
+// Reads all debug data once, and adds what it got to `run`.
+void read_debug_data(const rkau_context* context, rkau_bus_id music,
+                     std::vector<rkau_debug_voice>& rows, DebugRun& run) {
+    std::size_t unexpected_results = 0;
+    rkau_debug_render_times times{};
+    times.struct_size = sizeof(times);
+    unexpected_results += rkau_debug_get_render_times(context, &times) == RKAU_OK ? 0U : 1U;
+    rkau_debug_bus_levels levels{};
+    levels.struct_size = sizeof(levels);
+    unexpected_results += rkau_debug_get_bus_levels(context, music, &levels) == RKAU_OK ? 0U : 1U;
+    unexpected_results += levels.peak[0] >= 0.0F && levels.peak[0] < 2.0F ? 0U : 1U;
+    run.sounding_levels += levels.peak[0] > 0.0F ? 1U : 0U;
+    rows[0].struct_size = sizeof(rkau_debug_voice);
+    std::uint32_t count = 0;
+    unexpected_results +=
+        rkau_debug_get_voices(context, rows.data(), static_cast<std::uint32_t>(rows.size()),
+                              &count) == RKAU_OK
+            ? 0U
+            : 1U;
+    const std::span<const rkau_debug_voice> listed =
+        std::span(rows).first(std::min<std::size_t>(count, rows.size()));
+    run.moving_voices += static_cast<std::size_t>(std::ranges::count_if(
+        listed, [](const rkau_debug_voice& row) { return row.play_seconds > 0.0; }));
+    rkau_debug_counters counters{};
+    counters.struct_size = sizeof(counters);
+    unexpected_results += rkau_debug_get_counters(context, &counters) == RKAU_OK ? 0U : 1U;
+    rkau_debug_pool_use pool{};
+    pool.struct_size = sizeof(pool);
+    unexpected_results +=
+        rkau_debug_get_pool(context, RKAU_DEBUG_POOL_VOICES, &pool) == RKAU_OK ? 0U : 1U;
+    rkau_debug_memory memory{};
+    memory.struct_size = sizeof(memory);
+    unexpected_results +=
+        rkau_debug_get_memory(context, RKAU_MEMORY_TAG_POOL, &memory) == RKAU_OK ? 0U : 1U;
+    run.unexpected_results += unexpected_results;
+}
+
+// The game thread of the debug data stress test: plays `event`, loads the
+// mix once, updates, and reads all debug data after each update, until the
+// audio thread rendered enough blocks.
+DebugRun play_and_read_debug(rkau_context* context, rkau_event_id event,
+                             const std::atomic<std::size_t>& blocks,
+                             const rakit::test::CountingAllocator& allocator) {
+    DebugRun run;
+    std::size_t& unexpected_results = run.unexpected_results;
+    std::vector<rkau_debug_voice> rows(16);
+    rkau_bus_id music = 1;
+    for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
+         ++step) {
+        if (step == 500) {
+            // The bus indexes change while the levels are on.
+            unexpected_results += rkau_mix_load(context, "mix.toml", 8) == RKAU_OK ? 0U : 1U;
+            unexpected_results += rkau_bus_find(context, "music", 5, &music) == RKAU_OK ? 0U : 1U;
+        }
+        if (step % 4 == 0) {
+            rkau_instance instance = 0;
+            const rkau_result played = rkau_event_play(context, event, &instance);
+            unexpected_results += played == RKAU_OK || played == RKAU_ERROR_POOL_FULL ? 0U : 1U;
+        }
+        unexpected_results += rkau_context_update(context, 1.0F / 60.0F) == RKAU_OK ? 0U : 1U;
+        const std::size_t allocations = allocator.total_allocations();
+        read_debug_data(context, music, rows, run);
+        run.read_allocations += allocator.total_allocations() - allocations;
+        if (step % 64 == 0) {
+            std::this_thread::yield();
+        }
+    }
+    return run;
+}
+
+} // namespace
+
+TEST_CASE("thread stress: the game thread reads all debug data while rendering") {
+    TestHost host;
+    host.files.add("tone.wav",
+                   rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(4800, 0.25)));
+    host.files.add("mix.toml", "[bus.music]\nvolume_db = -6\n[bus.master.limiter]\n");
+    host.files.add("events.toml", "[events.e0]\nsounds = ['tone.wav']\nbus = 'music'\n");
+    rkau_context_desc desc = host.context_desc();
+    desc.max_voices = 4;
+    desc.max_instances = 16;
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id event = 0;
+    REQUIRE(rkau_event_find(context, "e0", 2, &event) == RKAU_OK);
+    rkau_debug_desc debug{};
+    debug.struct_size = sizeof(debug);
+    debug.flags = RKAU_DEBUG_ALL;
+    debug.clock = rkau_debug_clock{.user_data = nullptr, .now = &steady_nanoseconds};
+    REQUIRE(rkau_debug_enable(context, &debug) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    const DebugRun run = play_and_read_debug(context, event, blocks, host.allocator);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+
+    CHECK(run.unexpected_results == 0);
+    CHECK(run.read_allocations == 0);
+    // The audio thread wrote the levels and the play positions that the reads
+    // raced with.
+    CHECK(run.sounding_levels > 0);
+    CHECK(run.moving_voices > 0);
+    CHECK(bad_samples.load() == 0);
+    rkau_debug_render_times times{};
+    times.struct_size = sizeof(times);
+    CHECK(rkau_debug_get_render_times(context, &times) == RKAU_OK);
+    CHECK(times.window_calls > 0);
     rkau_context_destroy(context);
     CHECK(host.allocator.live_allocations() == 0);
 }

@@ -41,6 +41,7 @@ add_library(rakit_audio_core OBJECT
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp
+    src/core/memory_meter.cpp
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
@@ -77,6 +78,7 @@ set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
 # The public library: the stable C API over the core.
 add_library(rakit_audio
     src/capi/context.cpp
+    src/capi/debug.cpp
     src/capi/event.cpp
     src/capi/param.cpp
     src/capi/plugin.cpp
@@ -92,6 +94,7 @@ rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 # Desktop helpers: the WAV writer for offline renders. The only module that
 # calls the operating system, so it is a library of its own.
 add_library(rakit_audio_desktop
+    src/desktop/clock.cpp
     src/desktop/files.cpp
     src/desktop/native_path.cpp
     src/desktop/watch.cpp

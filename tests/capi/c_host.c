@@ -1,6 +1,7 @@
 /* A minimal host written in C. */
 #include "c_heap_allocator.h"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_audio_desktop.h"
 #include "rakit_audio_sdl3.h"
 
@@ -86,6 +87,20 @@ int main(void) {
     }
     if (rkau_context_update(context, 0.0f) != RKAU_OK || notifications != 0) {
         fprintf(stderr, "an update with no instances gave a notification\n");
+        return 1;
+    }
+    rkau_debug_desc debug;
+    memset(&debug, 0, sizeof debug);
+    debug.struct_size = sizeof debug;
+    debug.flags = RKAU_DEBUG_ALL;
+    rkau_debug_memory memory;
+    memset(&memory, 0, sizeof memory);
+    memory.struct_size = sizeof memory;
+    if (rkau_desktop_clock_get(&debug.clock) != RKAU_OK ||
+        rkau_debug_enable(context, &debug) != RKAU_OK ||
+        rkau_debug_get_memory(context, RKAU_MEMORY_TAG_CONTEXT, &memory) != RKAU_OK ||
+        memory.current_bytes == 0u) {
+        fprintf(stderr, "the debug tools do not work from C\n");
         return 1;
     }
     rkau_context_destroy(context);

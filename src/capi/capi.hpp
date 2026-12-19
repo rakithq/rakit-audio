@@ -3,6 +3,7 @@
 
 #include "core/context.hpp"
 #include "core/error.hpp"
+#include "core/instance_pool.hpp"
 #include "rakit_audio.h"
 
 #include <utility>
@@ -16,6 +17,10 @@ inline rkau_context* to_handle(Context* context) noexcept {
 
 inline Context* from_handle(rkau_context* context) noexcept {
     return reinterpret_cast<Context*>(context);
+}
+
+inline const Context* from_handle(const rkau_context* context) noexcept {
+    return reinterpret_cast<const Context*>(context);
 }
 
 // The result code of the C API for an error of the core. The switch has no
@@ -46,6 +51,21 @@ inline rkau_result to_result(Error error) noexcept {
         return RKAU_ERROR_INSTANCE_LIMIT;
     }
     std::unreachable();
+}
+
+// The C value of an instance state.
+inline rkau_instance_state to_state(InstanceState state) noexcept {
+    switch (state) {
+    case InstanceState::ended:
+        break;
+    case InstanceState::is_virtual:
+        return RKAU_INSTANCE_STATE_VIRTUAL;
+    case InstanceState::playing:
+        return RKAU_INSTANCE_STATE_PLAYING;
+    case InstanceState::stopping:
+        return RKAU_INSTANCE_STATE_STOPPING;
+    }
+    return RKAU_INSTANCE_STATE_ENDED;
 }
 
 } // namespace rakit::audio::capi

@@ -295,6 +295,9 @@ class EventStore {
     [[nodiscard]] Event& found_event(std::uint32_t event_id) noexcept {
         return events_[event_id - 1];
     }
+    [[nodiscard]] const Event& found_event(std::uint32_t event_id) const noexcept {
+        return events_[event_id - 1];
+    }
 
     // All events, in load order.
     [[nodiscard]] std::span<Event> events() noexcept { return events_.span(); }

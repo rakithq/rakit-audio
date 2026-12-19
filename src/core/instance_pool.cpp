@@ -151,6 +151,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     const std::uint32_t index = first_free_;
     Instance& instance = instances_[index];
     first_free_ = instance.next_free;
+    ++live_count_;
     instance.phase = InstancePhase::playing;
     instance.start_sent = false;
     instance.stop_requested = false;
@@ -168,6 +169,9 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.source = source;
     instance.play_number = ++play_count_;
     stream_count_ += is_stream(instance) ? 1U : 0U;
+    // The voice of a free slot finished, so the audio thread does not write
+    // its play position until the start of this instance.
+    voices_[index].debug_position.store(0, std::memory_order_relaxed);
     add_pending(index);
     return handle_of(index);
 }
@@ -754,6 +758,19 @@ std::uint32_t InstancePool::limit_victim(const PlayRules& rules) const noexcept 
     return victim;
 }
 
+InstancePool::DebugValues
+InstancePool::debug_values(std::uint32_t index, std::span<const float> bus_gains) const noexcept {
+    const Instance& instance = instances_[index];
+    DebugValues values{.handle = handle_of(index)};
+    values.state = state(values.handle).value_or(InstanceState::ended);
+    if (!is_paused(instance)) {
+        const std::uint32_t bus = instance.start.voice.bus;
+        values.loudness = voice_gain(instance.start.voice) *
+                          (bus < bus_gains.size() ? bus_gains[bus] : 1.0F) * fade_volume(instance);
+    }
+    return values;
+}
+
 float InstancePool::loudness(const Instance& instance) const noexcept {
     // An instance on a paused bus makes no sound.
     if (is_paused(instance)) {
@@ -837,8 +854,17 @@ void InstancePool::end_instance(std::uint32_t index) noexcept {
     instance.phase = InstancePhase::ended;
 }
 
+std::uint32_t InstancePool::voice_count() const noexcept {
+    return static_cast<std::uint32_t>(
+        std::ranges::count_if(instances_, [](const Instance& instance) {
+            return instance.phase != InstancePhase::free &&
+                   instance.voice != VoiceState::is_virtual;
+        }));
+}
+
 void InstancePool::free_instance(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
+    --live_count_;
     instance.phase = InstancePhase::free;
     instance.start = InstanceStart{};
     // Skip 0 when the count wraps, so that no handle is 0.

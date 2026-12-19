@@ -97,6 +97,7 @@ rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/adpcm_tests.cpp
         capi/context_tests.cpp
+        capi/debug_tests.cpp
         capi/decoder_plugin_tests.cpp
         capi/effect_plugin_tests.cpp
         capi/plugin_golden_tests.cpp
@@ -125,10 +126,7 @@ rakit_add_test(rakit_audio_capi_tests
     SHARDS 8)
 target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
-# There is no debug interface yet: the stream tests read the underrun count
-# of the core through src/capi/capi.hpp.
-target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
+target_include_directories(rakit_audio_capi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
 
 # The stress test of the two thread roles. CI runs it with ThreadSanitizer
 # too (the ci-tsan preset builds and runs only this test).
@@ -140,11 +138,11 @@ rakit_add_test(rakit_audio_thread_tests
 set_tests_properties(rakit_audio_thread_tests PROPERTIES RUN_SERIAL ON)
 target_compile_definitions(rakit_audio_thread_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
-target_include_directories(rakit_audio_thread_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_audio_desktop_tests
     SOURCES
+        desktop/clock_tests.cpp
         desktop/files_tests.cpp
         desktop/watch_tests.cpp
         desktop/wav_writer_tests.cpp
@@ -175,13 +173,14 @@ if(TARGET rakit_audio_sdl3)
 endif()
 
 # Module seams: the TOML parser, the event reader, the decoders and the
-# resampler.
+# resampler, the debug data.
 rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/adpcm_tests.cpp
         codec/vorbis_tests.cpp
         codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
+        core/debug_data_tests.cpp
         core/effects_tests.cpp
         core/panner_tests.cpp
         core/resampler_tests.cpp

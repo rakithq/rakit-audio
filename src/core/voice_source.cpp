@@ -369,6 +369,9 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
     }
     block_ = static_cast<std::uint32_t>((block_ + 1) % stream_->blocks.size());
     offset_ = 0;
+    if (pass_length_ == 0) {
+        pass_length_ = pass_frames_;
+    }
     pass_frames_ = 0;
     packet_frames_ = 0;
     packet_index_ = 0;

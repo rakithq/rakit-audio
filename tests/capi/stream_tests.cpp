@@ -1,9 +1,9 @@
 // Tests of streams through the C API: the host stream interface, late
 // reads and the stream pool.
-#include "capi/capi.hpp"
 #include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
@@ -25,8 +25,11 @@ namespace {
 
 constexpr float tolerance = 1e-5F;
 
-std::uint32_t underruns(rkau_context* context) {
-    return rakit::audio::capi::from_handle(context)->stream_underruns();
+std::uint64_t underruns(const rkau_context* context) {
+    rkau_debug_counters counters{};
+    counters.struct_size = sizeof(counters);
+    CHECK(rkau_debug_get_counters(context, &counters) == RKAU_OK);
+    return counters.stream_underruns;
 }
 
 std::vector<float> render(rkau_context* context, std::uint32_t frames) {

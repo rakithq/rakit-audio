@@ -178,6 +178,22 @@ _Avoid_: Insert, DSP unit, filter plug-in
 Own code of the host that reads a sound file format. The sound files of its extension and magic bytes use it in each load mode.
 _Avoid_: Codec plug-in, importer
 
+**Debug data**:
+The values of the debug tools: the voice list, the bus levels, the render times, the memory of each memory tag, the use of each pool and the counters of underruns and dropped markers.
+_Avoid_: Stats, profiler data, telemetry
+
+**Debug window**:
+The 100 ms of output in which the audio thread collects the render times and the bus levels. The game thread reads the last complete window.
+_Avoid_: Frame (of the debug data), sample period
+
+**Bus level**:
+The peak and the RMS of each output channel at the output of a bus in the last debug window, as linear amplitudes.
+_Avoid_: Meter value, VU
+
+**Render load**:
+The time of the render calls divided by the time of the output that they made. A load of 1 uses all of the real time.
+_Avoid_: CPU percent, DSP usage
+
 ## Relationships
 
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them

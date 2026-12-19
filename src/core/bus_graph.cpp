@@ -1,5 +1,7 @@
 #include "core/bus_graph.hpp"
 
+#include "core/bus_meter.hpp"
+
 #include "core/bus_value.hpp"
 #include "core/effects.hpp"
 #include "core/reverb.hpp"
@@ -281,7 +283,7 @@ void BusGraph::add(const float* buffer, std::uint32_t target) noexcept {
     }
 }
 
-void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
+void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept {
     out_ = out;
     // The children and the buses that send have higher indexes than the bus
     // that they go to, so each bus has its whole sum when its turn comes.
@@ -294,6 +296,9 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
         prepare(bus_index);
         float* buffer = buffer_of(bus_index);
         process(bus, buffer, frame_count);
+        if (meter != nullptr) {
+            meter->measure(bus_index, buffer, frame_count);
+        }
         add(buffer, bus.parent);
         for (BusSend& send : bus.sends) {
             prepare(send.target);
@@ -303,6 +308,9 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count) noexcept {
     process(buses_[0], out, frame_count);
     if (limiter_ != nullptr) {
         limiter_->process(out, frame_count);
+    }
+    if (meter != nullptr) {
+        meter->measure(0, out, frame_count);
     }
 }
 

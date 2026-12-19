@@ -93,6 +93,14 @@ class SourcePool {
     SourcePool(const SourceMemory& memory, StreamCalls& streams, std::uint32_t max_stream_markers,
                const PluginRegistry& plugins) noexcept;
 
+    // The decoders of Vorbis files in memory that voices use.
+    [[nodiscard]] std::uint32_t used_decoders() const noexcept {
+        return static_cast<std::uint32_t>(memory_.free_decoders.size()) - free_decoder_count_;
+    }
+    // The streams that plays use, also the ones that wait for their close.
+    [[nodiscard]] std::uint32_t used_streams() const noexcept {
+        return static_cast<std::uint32_t>(memory_.readers.size()) - free_stream_count_;
+    }
     [[nodiscard]] bool has_free_stream() const noexcept {
         return first_free_stream_ != SourceTicket::none;
     }
@@ -143,6 +151,7 @@ class SourcePool {
     const PluginRegistry* plugins_;
     std::uint32_t free_decoder_count_ = 0;
     std::uint32_t first_free_stream_ = SourceTicket::none;
+    std::uint32_t free_stream_count_ = 0;
     std::uint32_t max_stream_markers_ = 0;
 };
 

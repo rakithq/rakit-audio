@@ -4,8 +4,10 @@
 #include "codec/vorbis_file.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
+#include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
 #include "core/curves.hpp"
+#include "core/debug_data.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
@@ -18,13 +20,16 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
+#include "core/resampler.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
 #include "data/mix_reader.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -367,12 +372,17 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .plugins = &plugins_,
                   .plugin_slot_size = reader_slot_size(settings),
               }),
-      random_(settings.random_seed) {}
+      random_(settings.random_seed) {
+    measure_pools();
+}
 
 Context::~Context() {
     // The host gets each stream back. The C API layer checked that no read
     // is pending.
     sources_.close_all();
+    if (meter_ != nullptr) {
+        allocator_.destroy(meter_, RKAU_MEMORY_TAG_CONTEXT);
+    }
     PoolMaker::release(allocator_, pools_);
 }
 
@@ -426,6 +436,7 @@ std::expected<void, Error> Context::load_mix(std::string_view path) noexcept {
         mix_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
     if (loaded) {
         find_event_buses(EventStore::no_file);
+        warn_missing_buses(EventStore::no_file);
     }
     diagnostics_file_ = {};
     loading_ = false;
@@ -478,6 +489,9 @@ std::expected<void, Error> Context::reload_mix() noexcept {
         plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
         instance.sent_bus = Instance::unknown_bus;
     });
+    // After the change of the instances, so that a diagnostic callback that
+    // reads the voice list sees the buses of the new mix.
+    warn_missing_buses(EventStore::no_file);
     return reloaded;
 }
 
@@ -499,6 +513,7 @@ void Context::use_events(std::uint32_t file) noexcept {
             take_values(instance, event);
         }
     });
+    warn_missing_buses(file);
 }
 
 void Context::take_values(Instance& instance, const Event& event) noexcept {
@@ -521,32 +536,52 @@ void Context::take_values(Instance& instance, const Event& event) noexcept {
     }
 }
 
+namespace {
+
+// The name of the bus of `event`: master when the event names none.
+std::string_view bus_name_of(const Event& event) noexcept {
+    return event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
+}
+
+} // namespace
+
 void Context::find_event_buses(std::uint32_t file) noexcept {
-    const std::string_view load_file = diagnostics_file_;
     for (Event& event : events_.events()) {
         if (event.removed || (file != EventStore::no_file && event.file != file)) {
             continue;
         }
-        const std::string_view name =
-            event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
-        const std::uint32_t bus = mix_.bus_index(name);
+        const std::uint32_t bus = mix_.bus_index(bus_name_of(event));
         event.bus = bus == Mix::no_bus ? 0 : bus;
-        if (bus == Mix::no_bus && mix_.loaded()) {
-            // The warning is about the event file, also during a mix load.
-            diagnostics_file_ = events_.file_path(event);
-            report(this, Diagnostic{
-                             .severity = Severity::warning,
-                             .position = event.bus_position,
-                             .message = MessageBuilder()
-                                            .append("the bus '")
-                                            .append(name)
-                                            .append("' of the event '")
-                                            .append(event.name.view())
-                                            .append("' is not in the mix; the event plays on "
-                                                    "the master bus")
-                                            .view(),
-                         });
+    }
+}
+
+void Context::warn_missing_buses(std::uint32_t file) noexcept {
+    if (!mix_.loaded()) {
+        return;
+    }
+    const std::string_view load_file = diagnostics_file_;
+    for (const Event& event : events_.events()) {
+        if (event.removed || (file != EventStore::no_file && event.file != file)) {
+            continue;
         }
+        const std::string_view name = bus_name_of(event);
+        if (mix_.bus_index(name) != Mix::no_bus) {
+            continue;
+        }
+        // The warning is about the event file, also during a mix load.
+        diagnostics_file_ = events_.file_path(event);
+        report(this, Diagnostic{
+                         .severity = Severity::warning,
+                         .position = event.bus_position,
+                         .message = MessageBuilder()
+                                        .append("the bus '")
+                                        .append(name)
+                                        .append("' of the event '")
+                                        .append(event.name.view())
+                                        .append("' is not in the mix; the event plays on "
+                                                "the master bus")
+                                        .view(),
+                     });
     }
     diagnostics_file_ = load_file;
 }
@@ -633,7 +668,9 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         };
         apply_curve_values(start.voice, start.curve);
     }
-    return instances_.play(*plan, start, params, source);
+    const std::uint64_t handle = instances_.play(*plan, start, params, source);
+    use_pool(Pool::instances, instances_.live_count());
+    return handle;
 }
 
 SpatialValues Context::evaluate_place(std::uint32_t event, const SourcePlace& place) noexcept {
@@ -784,6 +821,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     game_time_ += delta_seconds;
     sources_.update();
     mix_.release_unused(mixer_.graphs_taken());
+    if (debug_changed_) {
+        Command command;
+        command.type = CommandType::set_debug;
+        command.debug = next_debug_;
+        debug_changed_ = !commands_.push(command);
+    }
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
@@ -839,12 +882,49 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // The instances that ended do not use their sounds any more.
     events_.release_unused_sounds(
         [this](const SoundData& data) noexcept { return instances_.uses_sound(data); });
+    track_pools();
     updating_ = false;
     return {};
 }
 
+void Context::measure_pools() noexcept {
+    const auto set = [this](Pool pool, std::size_t size, std::size_t bytes) noexcept {
+        PoolUse& use = std::span(pool_use_)[static_cast<std::size_t>(pool)];
+        use.size = static_cast<std::uint32_t>(size);
+        use.bytes = bytes;
+    };
+    set(Pool::instances, pools_.instances.size(),
+        pools_.instances.size_bytes() + pools_.ranks.size_bytes());
+    set(Pool::voices, settings_.max_voices, pools_.voices.size_bytes());
+    set(Pool::commands, pools_.commands.size(), pools_.commands.size_bytes());
+    set(Pool::decoders, pools_.free_decoders.size(),
+        pools_.decoders.size_bytes() + pools_.free_decoders.size_bytes());
+    set(Pool::streams, pools_.streams.size(),
+        pools_.streams.size_bytes() + pools_.readers.size_bytes() + pools_.blocks.size_bytes() +
+            pools_.rings.size_bytes() + pools_.stream_decoders.size_bytes() +
+            pools_.stream_markers.size_bytes());
+    set(Pool::markers, pools_.markers.size(), pools_.markers.size_bytes());
+}
+
+void Context::use_pool(Pool pool, std::uint32_t used) noexcept {
+    PoolUse& use = std::span(pool_use_)[static_cast<std::size_t>(pool)];
+    use.used = used;
+    use.peak_used = std::max(use.peak_used, used);
+}
+
+void Context::track_pools() noexcept {
+    use_pool(Pool::instances, instances_.live_count());
+    use_pool(Pool::voices, instances_.voice_count());
+    use_pool(Pool::commands, commands_.size());
+    use_pool(Pool::decoders, sources_.used_decoders());
+    use_pool(Pool::streams, sources_.used_streams());
+}
+
 void Context::notify_markers() noexcept {
     const rkau_notification_callback& callback = settings_.notifications;
+    // The markers that wait now: a callback can play sounds whose markers
+    // come at the next update.
+    use_pool(Pool::markers, markers_.size());
     MarkerReached reached;
     while (callback.notify != nullptr && markers_.pop(reached)) {
         const codec::WavMarker& marker = *reached.marker;
@@ -885,11 +965,74 @@ std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
     return static_cast<std::uint32_t>(std::min(frames, max_frames));
 }
 
+std::expected<void, Error> Context::enable_debug(DebugSettings settings) noexcept {
+    if ((settings.flags & RKAU_DEBUG_BUS_LEVELS) != 0 && meter_ == nullptr) {
+        const std::expected<BusMeter*, Error> meter =
+            allocator_.create<BusMeter>(RKAU_MEMORY_TAG_CONTEXT, settings_.channel_count,
+                                        debug_window_frames(settings_.sample_rate));
+        if (!meter) {
+            return std::unexpected(meter.error());
+        }
+        meter_ = *meter;
+    }
+    settings.meter = meter_;
+    next_debug_ = settings;
+    debug_changed_ = true;
+    return {};
+}
+
+std::expected<BusMeter::Levels, Error> Context::bus_levels(std::uint32_t bus_id) const noexcept {
+    const std::expected<std::uint32_t, Error> index = mix_.index_of_id(bus_id);
+    if (!index) {
+        return std::unexpected(index.error());
+    }
+    const std::expected<std::uint32_t, Error> graph = mix_.graph_number();
+    if (meter_ == nullptr || !graph) {
+        return BusMeter::Levels();
+    }
+    // A bus that is not in the mix has the index MixNames::none, for which
+    // the meter has no levels.
+    return meter_->levels(*index, *graph);
+}
+
+Context::DebugVoice Context::debug_voice(std::uint32_t index,
+                                         std::span<const float> bus_gains) const noexcept {
+    const Instance& instance = instances_.at(index);
+    const InstancePool::DebugValues values = instances_.debug_values(index, bus_gains);
+    const std::uint32_t event = instance.start.rules.event;
+    const std::uint32_t bus = instance.start.voice.bus;
+    const bool known_bus = bus < mix_.bus_count();
+    DebugVoice voice{
+        .handle = values.handle,
+        .state = values.state,
+        .event = event,
+        .event_name = events_.found_event(event).name.view(),
+        .bus = known_bus ? mix_.bus_id(bus) : 0,
+        .bus_name = known_bus ? mix_.bus_name(bus) : std::string_view(),
+        .priority = instance.start.rules.priority,
+        .spatial = instance.start.voice.spatial,
+        .loudness = values.loudness,
+        .play_seconds = 0.0,
+        .position = instance.start.voice.spatial ? instance.place.position : Vector3(),
+    };
+    if (instance.sound_rate > 0) {
+        constexpr auto fraction_scale =
+            static_cast<double>(std::uint64_t{1} << position_fraction_bits);
+        const std::uint64_t position =
+            pools_.voices[index].debug_position.load(std::memory_order_relaxed);
+        voice.play_seconds = static_cast<double>(position) / fraction_scale /
+                             static_cast<double>(instance.sound_rate);
+    }
+    return voice;
+}
+
 void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
     // The mixer works in blocks of a fixed size, so that its work memory has a
     // fixed size too. Block by block, the sample count of one call can never
     // be too large for size_t, also when size_t has 32 bits.
     const std::size_t channels = settings_.channel_count;
+    const std::uint32_t total_frames = frame_count;
+    mixer_.timer().start();
     while (frame_count > 0) {
         const std::uint32_t frames = std::min(frame_count, block_frames);
         const std::span<float> block(out_frames, frames * channels);
@@ -898,6 +1041,7 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
         out_frames += block.size();
         frame_count -= frames;
     }
+    mixer_.timer().finish(total_frames);
 }
 
 void Context::report_stream(void* user_data, std::string_view path,

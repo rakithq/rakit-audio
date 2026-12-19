@@ -17,6 +17,8 @@
 
 namespace rakit::audio {
 
+class BusMeter;
+
 // The frames of one mixer block. A render call fills its frames block by
 // block, so that the work memory of each bus has a fixed size.
 constexpr std::uint32_t block_frames = 256;
@@ -221,7 +223,8 @@ class BusGraph {
     // Ends the block: filters each bus, plays it through its reverb, applies
     // its effects and its volumes and adds it to its parent and to the targets of its sends,
     // then filters the master bus in `out` and limits it.
-    void end_block(float* out, std::uint32_t frame_count) noexcept;
+    // `meter` measures the output of each bus, or is null.
+    void end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept;
 
   private:
     [[nodiscard]] float* buffer_of(std::uint32_t bus) const noexcept;

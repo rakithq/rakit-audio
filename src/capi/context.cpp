@@ -4,6 +4,7 @@
 #include "core/context.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/memory_meter.hpp"
 #include "core/output_format.hpp"
 #include "core/stream_ring.hpp"
 
@@ -22,6 +23,7 @@ using rakit::audio::Error;
 using rakit::audio::HostAllocator;
 using rakit::audio::is_supported_channel_count;
 using rakit::audio::is_supported_sample_rate;
+using rakit::audio::MemoryMeter;
 using rakit::audio::capi::from_handle;
 using rakit::audio::capi::to_handle;
 using rakit::audio::capi::to_result;
@@ -112,8 +114,13 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
         !std::isfinite(settings->speed_of_sound) || settings->speed_of_sound < 0.0F) {
         return std::unexpected(Error::invalid_argument);
     }
-    return Context::create(
-        HostAllocator(settings->allocator),
+    // The context gets its memory through a meter, for the debug tools.
+    const std::expected<rkau_allocator, Error> metered = MemoryMeter::create(settings->allocator);
+    if (!metered) {
+        return std::unexpected(metered.error());
+    }
+    const std::expected<Context*, Error> context = Context::create(
+        HostAllocator(*metered),
         ContextSettings{
             .sample_rate = settings->sample_rate,
             .channel_count = settings->channel_count,
@@ -140,6 +147,10 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
                 static_cast<double>(settings->speed_of_sound == 0.0F ? RKAU_DEFAULT_SPEED_OF_SOUND
                                                                      : settings->speed_of_sound),
         });
+    if (!context) {
+        MemoryMeter::destroy(*metered);
+    }
+    return context;
 }
 
 } // namespace
@@ -169,7 +180,9 @@ extern "C" rkau_result rkau_context_destroy(rkau_context* context) {
     if (core->is_loading() || core->is_busy() || core->has_pending_reads()) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
+    const rkau_allocator metered = core->allocator().callbacks();
     Context::destroy(from_handle(context));
+    MemoryMeter::destroy(metered);
     return RKAU_OK;
 }
 
