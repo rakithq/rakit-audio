@@ -5,6 +5,7 @@
 #include "core/host_allocator.hpp"
 #include "rakit_audio.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -46,6 +47,50 @@ bool good_settings(std::span<const rkau_effect_setting> settings) noexcept {
         }
     }
     return true;
+}
+
+// True for a file name extension that the library takes: a name with no
+// dot and no path separator.
+bool good_extension(const rkau_file_extension& extension) noexcept {
+    if (!good_name(extension.text, extension.length)) {
+        return false;
+    }
+    return std::string_view(extension.text, extension.length).find_first_of("./\\") ==
+           std::string_view::npos;
+}
+
+bool good_decoder(const rkau_decoder_desc& desc) noexcept {
+    if (!good_name(desc.name, desc.name_length) || desc.open == nullptr || desc.seek == nullptr ||
+        desc.decode == nullptr || desc.extensions == nullptr || desc.extension_count == 0 ||
+        desc.extension_count > max_decoder_extensions || desc.magic_size > max_decoder_magic_size ||
+        (desc.magic == nullptr && desc.magic_size > 0)) {
+        return false;
+    }
+    return std::ranges::all_of(std::span(desc.extensions, desc.extension_count), good_extension);
+}
+
+// The ASCII lower case of a character.
+char lower(char character) noexcept {
+    return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a')
+                                                : character;
+}
+
+// True when the two texts are the same, with no regard to the case of ASCII
+// letters.
+bool same_ignoring_case(std::string_view first, std::string_view second) noexcept {
+    return std::ranges::equal(
+        first, second, [](char one, char other) noexcept { return lower(one) == lower(other); });
+}
+
+// The extension of the file name at the end of `path`, without the dot, or
+// empty.
+std::string_view extension_of(std::string_view path) noexcept {
+    const std::size_t dot = path.find_last_of('.');
+    const std::size_t separator = path.find_last_of("/\\");
+    if (dot == std::string_view::npos || (separator != std::string_view::npos && separator > dot)) {
+        return {};
+    }
+    return path.substr(dot + 1);
 }
 
 // Opens the memory functions of a plug-in and marks a plug-in call for the
@@ -132,12 +177,132 @@ void EffectType::destroy(void* effect) noexcept {
     destroy_(user_data_, effect, &memory);
 }
 
+DecoderType::DecoderType(const rkau_decoder_desc& desc, std::span<char> text,
+                         PluginCallDepth& depth) noexcept
+    : extension_count_(desc.extension_count), magic_size_(desc.magic_size),
+      voice_memory_size_(desc.voice_memory_size), text_(text), user_data_(desc.user_data),
+      open_(desc.open), seek_(desc.seek), decode_(desc.decode), depth_(&depth) {
+    std::size_t offset = 0;
+    const auto copy = [&](const char* from, std::size_t length) noexcept {
+        std::memcpy(text.data() + offset, from, length);
+        const std::string_view copied(text.data() + offset, length);
+        offset += length;
+        return copied;
+    };
+    name_ = copy(desc.name, desc.name_length);
+    const std::span<const rkau_file_extension> extensions(desc.extensions, desc.extension_count);
+    for (std::size_t index = 0; index < extensions.size(); ++index) {
+        extensions_.at(index) = copy(extensions[index].text, extensions[index].length);
+    }
+    if (desc.magic_size > 0) {
+        std::memcpy(magic_.data(), desc.magic, desc.magic_size);
+    }
+}
+
+std::size_t DecoderType::voice_size() const noexcept {
+    // Saturates, so that a plug-in with too much memory does not fit.
+    if (voice_memory_size_ > SIZE_MAX / 2) {
+        return SIZE_MAX / 2;
+    }
+    return (voice_memory_size_ + decoder_voice_alignment - 1) / decoder_voice_alignment *
+           decoder_voice_alignment;
+}
+
+std::size_t DecoderType::slot_size() const noexcept {
+    return voice_size() + (std::size_t{max_decoder_frames} * 2 * sizeof(float));
+}
+
+bool DecoderType::has_extension_of(std::string_view path) const noexcept {
+    const std::string_view extension = extension_of(path);
+    return std::ranges::any_of(
+        std::span(extensions_).first(extension_count_),
+        [&](std::string_view known) noexcept { return same_ignoring_case(known, extension); });
+}
+
+bool DecoderType::fits(std::string_view path, std::string_view start) const noexcept {
+    return has_extension_of(path) && start.size() >= magic_size_ &&
+           std::memcmp(start.data(), magic_.data(), magic_size_) == 0;
+}
+
+bool DecoderType::open(std::string_view bytes, std::uint64_t file_size,
+                       rkau_decoder_info& out_info) noexcept {
+    rkau_decoder_info info{};
+    rkau_result result = RKAU_ERROR_INVALID_FILE;
+    {
+        const GameCall call(*this);
+        result = open_(user_data_, bytes.data(), bytes.size(), file_size, &info);
+    }
+    constexpr std::uint32_t min_rate = 1000;
+    constexpr std::uint32_t max_rate = 384000;
+    if (result != RKAU_OK || info.channel_count < 1 || info.channel_count > 2 ||
+        info.sample_rate < min_rate || info.sample_rate > max_rate ||
+        info.data_offset > file_size || info.data_size > file_size - info.data_offset) {
+        return false;
+    }
+    out_info = info;
+    return true;
+}
+
 PluginRegistry::~PluginRegistry() {
     for (EffectType* type : effect_types()) {
         const std::span<char> text = type->text();
         allocator_.destroy(type, RKAU_MEMORY_TAG_PLUGIN);
         allocator_.deallocate_array(text.data(), text.size(), RKAU_MEMORY_TAG_PLUGIN);
     }
+    for (DecoderType* type : std::span(decoders_).first(decoder_count_)) {
+        const std::span<char> text = type->text();
+        allocator_.destroy(type, RKAU_MEMORY_TAG_PLUGIN);
+        allocator_.deallocate_array(text.data(), text.size(), RKAU_MEMORY_TAG_PLUGIN);
+    }
+}
+
+std::expected<void, Error> PluginRegistry::add_decoder(const rkau_decoder_desc& desc) noexcept {
+    if (!good_decoder(desc)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::string_view name(desc.name, desc.name_length);
+    for (const DecoderType* type : std::span(decoders_).first(decoder_count_)) {
+        if (type->name() == name) {
+            return std::unexpected(Error::invalid_argument);
+        }
+    }
+    if (decoder_count_ == max_decoder_types) {
+        return std::unexpected(Error::pool_full);
+    }
+    std::size_t text_size = name.size();
+    for (const rkau_file_extension& extension : std::span(desc.extensions, desc.extension_count)) {
+        text_size += extension.length;
+    }
+    const std::expected<char*, Error> text =
+        allocator_.allocate_array<char>(text_size, RKAU_MEMORY_TAG_PLUGIN);
+    if (!text) {
+        return std::unexpected(text.error());
+    }
+    const std::expected<DecoderType*, Error> type = allocator_.create<DecoderType>(
+        RKAU_MEMORY_TAG_PLUGIN, desc, std::span(*text, text_size), depth_);
+    if (!type) {
+        allocator_.deallocate_array(*text, text_size, RKAU_MEMORY_TAG_PLUGIN);
+        return std::unexpected(type.error());
+    }
+    decoders_.at(decoder_count_) = *type;
+    ++decoder_count_;
+    return {};
+}
+
+bool PluginRegistry::may_decode(std::string_view path) const noexcept {
+    return std::ranges::any_of(
+        std::span(decoders_).first(decoder_count_),
+        [&](const DecoderType* type) noexcept { return type->has_extension_of(path); });
+}
+
+DecoderType* PluginRegistry::find_decoder(std::string_view path,
+                                          std::string_view start) const noexcept {
+    for (DecoderType* type : std::span(decoders_).first(decoder_count_)) {
+        if (type->fits(path, start)) {
+            return type;
+        }
+    }
+    return nullptr;
 }
 
 std::expected<void, Error> PluginRegistry::add_effect(const rkau_effect_desc& desc) noexcept {

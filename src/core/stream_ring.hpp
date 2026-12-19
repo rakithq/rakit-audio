@@ -7,6 +7,7 @@
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/markers.hpp"
+#include "core/plugins.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -68,6 +69,8 @@ complete_stream_read(std::atomic<std::uint64_t>& state, bool succeeded, std::siz
 enum class StreamFormat : std::uint8_t {
     wav,
     vorbis,
+    // A file of a decoder plug-in.
+    plugin,
 };
 
 // One stream: its ring and the state of its reads. The memory is fixed at
@@ -85,10 +88,16 @@ struct StreamSlot {
     StreamFormat format = StreamFormat::wav;
     codec::WavFormat wav;
     // The file offset after the last whole frame of WAV samples, or after the
-    // samples of IMA ADPCM.
+    // samples of IMA ADPCM or the encoded audio of a decoder plug-in.
     std::uint64_t data_end = 0;
-    // The frames of WAV samples in one pass.
+    // The frames of WAV samples in one pass, or of a decoder plug-in (0 when
+    // it does not tell them).
     std::uint64_t frame_count = 0;
+    // The decoder plug-in, and what it told about the file. The voice
+    // memory is the decoder memory of the stream.
+    const DecoderType* plugin = nullptr;
+    rkau_decoder_info plugin_info{};
+    std::span<std::byte> plugin_memory;
     codec::VorbisDecoder decoder;
     // Where the voice starts to read: the block and the offset in it.
     std::uint32_t start_block = 0;

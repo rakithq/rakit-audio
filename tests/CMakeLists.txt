@@ -92,9 +92,11 @@ rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/adpcm_tests.cpp
         capi/context_tests.cpp
+        capi/decoder_plugin_tests.cpp
         capi/effect_plugin_tests.cpp
         capi/plugin_golden_tests.cpp
         plugins/bit_crusher.c
+        plugins/raw_pcm.c
         capi/event_tests.cpp
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp

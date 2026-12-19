@@ -60,3 +60,21 @@ TEST_CASE("the tone without the example bit-crusher is the plain tone") {
     play_tone(context, "[bus.sfx]\n");
     CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_tone_stereo", render(context)));
 }
+
+TEST_CASE("the example raw PCM decoder plays the tone through an event in each load mode") {
+    MixContext context;
+    const std::string bytes = fixture("input_tone_16bit_mono.pcm");
+    context.host.files.add("tone.pcm", bytes);
+    context.host.streams.add("tone.pcm", bytes);
+    REQUIRE(example_raw_pcm_register(context.get()) == RKAU_OK);
+    REQUIRE(context.load_events("[events.compressed]\nsounds = ['tone.pcm']\n"
+                                "[events.decoded]\nsounds = ['tone.pcm']\nload = 'decoded'\n"
+                                "[events.stream]\nsounds = ['tone.pcm']\nload = 'stream'\n") ==
+            RKAU_OK);
+    CHECK(context.host.diagnostics.text().empty());
+    for (const std::string_view event : {"compressed", "decoded", "stream"}) {
+        REQUIRE(context.play(event) != 0);
+        context.update();
+        CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "event_tone_stereo", render(context)));
+    }
+}

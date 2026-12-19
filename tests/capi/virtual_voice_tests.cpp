@@ -1,6 +1,7 @@
 // Tests of virtual voices through the C API: which instances get a real
 // voice, and how an instance that had none comes back
 // (docs/adr/0016-virtual-voices.md).
+#include "example_plugins.h"
 #include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "mix_context.hpp"
@@ -68,7 +69,8 @@ struct Limits {
 // A context with small pools, the sounds of these tests, and a list of the
 // notifications. The sounds: one.wav, quarter.wav (constant, one second),
 // ramp.wav (its frames tell the play position, one second), silence.wav, and
-// the Vorbis and IMA ADPCM files of the golden folder.
+// the Vorbis, IMA ADPCM and raw PCM files of the golden folder, with the
+// example raw PCM decoder plug-in.
 class Scene {
   public:
     Scene(const Limits& limits, std::string_view events, std::string_view mix = {}) {
@@ -85,6 +87,7 @@ class Scene {
         host_.files.add("low.wav", rakit::test::golden_bytes("input_tone_24k_float_mono.wav"));
         host_.files.add("ima.wav", rakit::test::golden_bytes("input_adpcm_chord_stereo.wav"));
         host_.files.add("ima_loop.wav", rakit::test::golden_bytes("input_adpcm_loop_stereo.wav"));
+        host_.files.add("tone.pcm", rakit::test::golden_bytes("input_tone_16bit_mono.pcm"));
         host_.files.add("events.toml", std::string(events));
         host_.streams.add("stream.wav", flat_wav(48000, 0.25));
         host_.streams.add("stream_two.wav", flat_wav(48000, 0.5));
@@ -97,6 +100,9 @@ class Scene {
         desc.streams = host_.streams.interface();
         desc.notifications = rkau_notification_callback{.user_data = this, .notify = &notify};
         result_ = rkau_context_create(&desc, &context_);
+        if (result_ == RKAU_OK) {
+            result_ = example_raw_pcm_register(context_);
+        }
         if (result_ == RKAU_OK && !mix.empty()) {
             host_.files.add("mix.toml", std::string(mix));
             result_ = rkau_mix_load(context_, "mix.toml", 8);
@@ -407,7 +413,7 @@ std::size_t count_different(const std::vector<float>& actual, const std::vector<
 TEST_CASE("virtual voices: an instance that comes back plays on at the exact position") {
     // The time without a voice is in the first pass, or goes over the end of
     // one or more passes of a loop.
-    constexpr std::array<GapSound, 12> sounds{
+    constexpr std::array<GapSound, 15> sounds{
         GapSound{.file = "ramp.wav", .keys = "", .frames = 5000},
         GapSound{.file = "ramp.wav", .keys = "loop = true\n", .frames = 100000},
         GapSound{.file = "tone.ogg", .keys = "", .frames = 7001},
@@ -431,6 +437,10 @@ TEST_CASE("virtual voices: an instance that comes back plays on at the exact pos
             .keys = "loop = true\npitch_semitones = -12\n",
             .frames = 23224,
         },
+        // A file of a decoder plug-in.
+        GapSound{.file = "tone.pcm", .keys = "", .frames = 5001},
+        GapSound{.file = "tone.pcm", .keys = "pitch_semitones = 3.3\n", .frames = 2000},
+        GapSound{.file = "tone.pcm", .keys = "loop = true\n", .frames = 30001},
     };
     for (const GapSound& sound : sounds) {
         const std::string events = guarded(sound.file, sound.keys);
@@ -910,19 +920,22 @@ TEST_CASE("virtual voices: the sounds on a paused bus are virtual and leave thei
 }
 
 TEST_CASE("virtual voices: a sound on a paused bus gives its decoder to another one") {
-    Scene scene(Limits{.voices = 2, .decoders = 1},
-                "[events.game]\nsounds = ['tone.ogg']\nloop = true\nbus = 'game'\n"
-                "[events.menu]\nsounds = ['tone.ogg']\nloop = true\n",
-                "[bus.game]\n");
-    REQUIRE(scene.ok());
-    scene.play("game");
-    scene.run(1024);
-    scene.pause("game", true);
-    scene.run(1024);
-    CHECK(rakit::test::peak(scene.render(512)) == 0.0F);
-    scene.play("menu");
-    scene.run(1024);
-    CHECK(rakit::test::peak(scene.render(512)) > 0.1F);
+    for (const std::string_view sound : {"tone.ogg", "tone.pcm"}) {
+        const std::string keys = std::string("sounds = ['").append(sound).append("']\n");
+        Scene scene(Limits{.voices = 2, .decoders = 1},
+                    "[events.game]\n" + keys + "loop = true\nbus = 'game'\n[events.menu]\n" + keys +
+                        "loop = true\n",
+                    "[bus.game]\n");
+        REQUIRE(scene.ok());
+        scene.play("game");
+        scene.run(1024);
+        scene.pause("game", true);
+        scene.run(1024);
+        CHECK(rakit::test::peak(scene.render(512)) == 0.0F);
+        scene.play("menu");
+        scene.run(1024);
+        CHECK(rakit::test::peak(scene.render(512)) > 0.1F);
+    }
 }
 
 namespace {
@@ -940,7 +953,8 @@ std::vector<float> play_with_pause(const Scene& scene) {
 } // namespace
 
 TEST_CASE("virtual voices: a resumed sound plays on where it was") {
-    for (const std::string_view sound : {"loop.ogg", "tone.ogg", "ima_loop.wav", "ramp.wav"}) {
+    for (const std::string_view sound :
+         {"loop.ogg", "tone.ogg", "ima_loop.wav", "ramp.wav", "tone.pcm"}) {
         const std::string keys = std::string("sounds = ['")
                                      .append(sound)
                                      .append("']\nloop = true\npitch_semitones = 3\n"

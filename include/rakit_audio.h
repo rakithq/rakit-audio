@@ -1618,6 +1618,161 @@ typedef struct rkau_effect_desc {
  */
 RKAU_API rkau_result rkau_effect_register(rkau_context* context, const rkau_effect_desc* desc);
 
+/** @brief The most decoder plug-ins of a context. */
+#define RKAU_MAX_DECODER_PLUGINS 16u
+/** @brief The most file name extensions of one decoder plug-in. */
+#define RKAU_MAX_DECODER_EXTENSIONS 8u
+/** @brief The most bytes of the magic bytes of a decoder plug-in. */
+#define RKAU_MAX_DECODER_MAGIC_SIZE 16u
+/** @brief The most frames that one decode call gives. */
+#define RKAU_MAX_DECODER_FRAMES 64u
+
+/**
+ * @brief A file name extension, without the dot (UTF-8, `length` bytes, 1
+ * to RKAU_MAX_PLUGIN_NAME_LENGTH). The compare ignores the case of ASCII
+ * letters.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_file_extension {
+    const char* text;
+    size_t length;
+} rkau_file_extension;
+
+/**
+ * @brief What a decoder plug-in tells about a sound file.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_decoder_info {
+    /** @brief The frames per second, from 1000 to 384000. */
+    uint32_t sample_rate;
+    /** @brief The channels: 1 or 2. */
+    uint32_t channel_count;
+    /**
+     * @brief The encoded audio: `data_size` bytes from the byte
+     * `data_offset` of the file. They must be in the file.
+     */
+    uint64_t data_offset;
+    uint64_t data_size;
+    /**
+     * @brief The frames of the sound, more than 0. A stream can give 0 when
+     * only its end tells its length. The decoded and the compressed load
+     * modes need the frame count.
+     */
+    uint64_t frame_count;
+} rkau_decoder_info;
+
+/**
+ * @brief A decoder plug-in: an own sound file format.
+ *
+ * A sound file uses the first decoder plug-in, in register order, whose
+ * extensions have the extension of the path and whose magic bytes are the
+ * first bytes of the file. When no plug-in fits, the built-in decoders
+ * (WAV, Ogg Vorbis) try the file. A decoder plug-in works in each load mode:
+ * the decoded mode decodes the whole sound at the load, the compressed mode
+ * keeps the file bytes in memory and decodes while the sound plays, and the
+ * stream mode decodes the blocks of a stream. Sounds of decoder plug-ins
+ * have no markers.
+ *
+ * A voice that decodes while it plays uses a decoder slot of the context
+ * (rkau_context_desc.max_decoders, decoder_memory_size), and a stream uses
+ * the decoder memory of its stream. The slot holds the voice memory of the
+ * plug-in and RKAU_MAX_DECODER_FRAMES frames. A plug-in whose voice memory
+ * does not fit gives a load warning, and the variant does not load.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_decoder_desc).
+ */
+typedef struct rkau_decoder_desc {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief The name (UTF-8, `name_length` bytes, 1 to
+     * RKAU_MAX_PLUGIN_NAME_LENGTH), for the diagnostics.
+     */
+    const char* name;
+    size_t name_length;
+    /**
+     * @brief The file name extensions of the format, 1 to
+     * RKAU_MAX_DECODER_EXTENSIONS. The library copies them.
+     */
+    const rkau_file_extension* extensions;
+    uint32_t extension_count;
+    /**
+     * @brief The first bytes of each file of the format, 0 to
+     * RKAU_MAX_DECODER_MAGIC_SIZE. With 0, the extension alone chooses the
+     * plug-in. The library copies them.
+     */
+    const void* magic;
+    size_t magic_size;
+    /**
+     * @brief The bytes of the state of one voice. The memory is aligned to
+     * 16 bytes.
+     */
+    size_t voice_memory_size;
+    /** @brief A value that the library gives back to each callback. */
+    void* user_data;
+    /**
+     * @brief Game thread: reads the start of a file and tells its format.
+     * `bytes` has the whole file in the decoded and the compressed modes,
+     * and the first bytes of a stream in the stream mode (as many as the
+     * stream memory holds: rkau_context_desc.stream_block_size times
+     * stream_blocks_ahead + 1, or the whole file when it is smaller).
+     * `file_size` is the size of the whole file. Gives RKAU_OK and
+     * `out_info`, or another result for a file that it cannot decode: the
+     * variant then does not load (a stream does not play). Required.
+     */
+    rkau_result (*open)(void* user_data, const void* bytes, size_t size, uint64_t file_size,
+                        rkau_decoder_info* out_info);
+    /**
+     * @brief Audio thread: makes `voice` ready to decode from the frame
+     * `frame` of the sound. Gives the byte where the decode goes on, from the
+     * start of the encoded audio, and the frames that the library then drops
+     * from the first decode calls. The library calls it with frame 0 at the
+     * start of each pass of a sound, and with other frames only for a sound
+     * in memory: a stream always gets frame 0, and its byte must be 0. In the
+     * decoded mode, the game thread calls it at the load. Required.
+     */
+    void (*seek)(void* user_data, void* voice, const rkau_decoder_info* info, uint64_t frame,
+                 uint64_t* out_byte, uint64_t* out_skip_frames);
+    /**
+     * @brief Audio thread: decodes the next frames of `voice`. `bytes` has
+     * the next encoded bytes, from where the last call stopped: for a sound
+     * in memory, up to the end of the encoded audio; for a stream, the rest
+     * of a stream block at least, unless the encoded audio ends first.
+     * Writes up to `max_frames` interleaved frames to `frames`, sets
+     * `out_used` to the bytes that it used, and gives the frame count. A
+     * call that gives no frames and uses no bytes asks for more bytes; when
+     * the library has no more, the pass ends. A plug-in can keep frames in
+     * its voice memory for the next call. Samples that are not finite play
+     * as 0. In the decoded mode, the game thread calls it at the load.
+     * Required.
+     */
+    uint32_t (*decode)(void* user_data, void* voice, const rkau_decoder_info* info,
+                       const void* bytes, size_t size, float* frames, uint32_t max_frames,
+                       size_t* out_used);
+} rkau_decoder_desc;
+
+/**
+ * @brief Adds a decoder plug-in to the context. It stays until
+ * rkau_context_destroy. Register it before the files that use it load: it
+ * applies to the loads and the reloads after this call.
+ *
+ * The plug-in callbacks get no context. A callback that calls a game thread
+ * function of the context that loads, plays, stops, updates or destroys gets
+ * RKAU_ERROR_INVALID_ARGUMENT.
+ *
+ * @param context The context.
+ * @param desc The plug-in. The library copies it, its name, its extensions
+ * and its magic bytes.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (a null or bad field, a
+ * name that another decoder plug-in has, or a call from a callback),
+ * RKAU_ERROR_INVALID_STRUCT_SIZE, RKAU_ERROR_POOL_FULL (the context has
+ * RKAU_MAX_DECODER_PLUGINS) or RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_API rkau_result rkau_decoder_register(rkau_context* context, const rkau_decoder_desc* desc);
+
 #ifdef __cplusplus
 }
 #endif

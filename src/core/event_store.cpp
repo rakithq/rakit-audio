@@ -61,7 +61,10 @@ data::LoadMode mode_of_key(std::string_view key) noexcept {
 // the sound got its final address or its samples.
 void link_data(Sound& sound) noexcept {
     SoundData data;
-    if (sound.ima.frame_count > 0) {
+    if (sound.plugin.type != nullptr) {
+        data.kind = SourceKind::plugin;
+        data.plugin = &sound.plugin;
+    } else if (sound.ima.frame_count > 0) {
         data.kind = SourceKind::ima;
         data.ima = sound.ima;
     } else if (!sound.file.empty()) {
@@ -866,6 +869,17 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         sound.problem = SoundProblem::unreadable;
         return {};
     }
+    if (DecoderType* type = settings_.plugins == nullptr
+                                ? nullptr
+                                : settings_.plugins->find_decoder(path, file.bytes());
+        type != nullptr) {
+        const std::expected<void, Error> read = read_plugin(*type, file.bytes(), mode, sound);
+        if (read && !sound.file.empty()) {
+            // The compressed mode keeps the bytes of the host.
+            file.keep();
+        }
+        return read;
+    }
     if (codec::is_ogg(file.bytes())) {
         const std::expected<void, Error> read = read_vorbis(file.bytes(), mode, sound);
         if (read && !sound.file.empty()) {
@@ -953,6 +967,88 @@ bool EventStore::read_ima(std::string_view bytes, Sound& sound) noexcept {
         .frame_count = *frames,
     };
     return true;
+}
+
+std::expected<void, Error> EventStore::read_plugin(DecoderType& type, std::string_view bytes,
+                                                   data::LoadMode mode,
+                                                   Sound& sound) const noexcept {
+    rkau_decoder_info info{};
+    const char* reason = nullptr;
+    if (!type.open(bytes, bytes.size(), info)) {
+        reason = "its decoder plug-in cannot read it";
+    } else if (info.frame_count == 0) {
+        reason = "its decoder plug-in gives no frame count, which the decoded and the "
+                 "compressed load modes need";
+    } else if (type.slot_size() > settings_.plugin_slot_size) {
+        reason = "the voice memory of its decoder plug-in does not fit in a decoder slot "
+                 "(decoder_memory_size)";
+    }
+    if (reason != nullptr) {
+        sound.problem = SoundProblem::undecodable;
+        sound.reason = reason;
+        return {};
+    }
+    const std::string_view data = bytes.substr(static_cast<std::size_t>(info.data_offset),
+                                               static_cast<std::size_t>(info.data_size));
+    if (mode == data::LoadMode::decoded) {
+        return decode_plugin(type, info, data, sound);
+    }
+    sound.file = bytes;
+    sound.plugin = PluginSound{.type = &type, .info = info, .data = data};
+    return {};
+}
+
+std::expected<void, Error> EventStore::decode_plugin(const DecoderType& type,
+                                                     const rkau_decoder_info& info,
+                                                     std::string_view data,
+                                                     Sound& sound) const noexcept {
+    const std::size_t slot_size = type.slot_size();
+    std::byte* slot = static_cast<std::byte*>(
+        allocator_.allocate_block(slot_size, decoder_voice_alignment, RKAU_MEMORY_TAG_TEMPORARY));
+    if (slot == nullptr) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    const auto frame_count = static_cast<std::size_t>(info.frame_count);
+    const std::size_t channels = info.channel_count;
+    const std::expected<float*, Error> samples =
+        allocator_.allocate_array<float>(frame_count * channels, RKAU_MEMORY_TAG_SOUND);
+    if (!samples) {
+        allocator_.deallocate_block(slot, slot_size, decoder_voice_alignment,
+                                    RKAU_MEMORY_TAG_TEMPORARY);
+        return std::unexpected(samples.error());
+    }
+    const std::span<float> out(*samples, frame_count * channels);
+    auto* frames = reinterpret_cast<float*>(slot + type.voice_size());
+    std::size_t written = 0;
+    {
+        const DecoderType::GameCall call(type);
+        std::uint64_t byte = 0;
+        std::uint64_t skip = 0;
+        type.seek(slot, info, 0, byte, skip);
+        std::size_t cursor = static_cast<std::size_t>(std::min<std::uint64_t>(byte, data.size()));
+        while (written < frame_count) {
+            std::size_t used = 0;
+            const std::uint32_t count = type.decode(slot, info, data.substr(cursor), frames, used);
+            if (used > data.size() - cursor || count > max_decoder_frames ||
+                (count == 0 && used == 0)) {
+                break;
+            }
+            cursor += used;
+            const std::size_t skipped = std::min<std::uint64_t>(skip, count);
+            skip -= skipped;
+            const std::size_t taken = std::min(count - skipped, frame_count - written);
+            codec::copy_safe_samples(frames + (skipped * channels), taken * channels,
+                                     out.data() + (written * channels));
+            written += taken;
+        }
+    }
+    // A short decode plays silence at the end.
+    std::fill(out.begin() + static_cast<std::ptrdiff_t>(written * channels), out.end(), 0.0F);
+    allocator_.deallocate_block(slot, slot_size, decoder_voice_alignment,
+                                RKAU_MEMORY_TAG_TEMPORARY);
+    sound.decoded = codec::DecodedSound(allocator_, RKAU_MEMORY_TAG_SOUND, *samples, frame_count,
+                                        info.channel_count, info.sample_rate);
+    return {};
 }
 
 std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data::LoadMode mode,

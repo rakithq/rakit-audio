@@ -93,6 +93,21 @@ tone_played = [quantize(value, 16) for value in tone]
 # The tone plays once, then the output is silent.
 write_float_wav("event_tone_stereo", 2, mono_to_stereo(tone_played, 14400))
 
+
+def write_raw_pcm(name, channels, values, sample_rate=SAMPLE_RATE):
+    """Writes interleaved 16-bit samples in the raw PCM format of the example
+    decoder plug-in of docs/plugins.md to NAME.pcm: the magic bytes
+    "RAWPCM16", the sample rate, the channel count and 2 bytes of zero, then
+    the samples."""
+    data = bytearray(b"RAWPCM16" + struct.pack("<IHH", sample_rate, channels, 0))
+    for value in values:
+        data += int(round(quantize(value, 16) * 32768)).to_bytes(2, "little", signed=True)
+    (FOLDER / (name + ".pcm")).write_bytes(bytes(data))
+
+
+# The same tone in the raw PCM format: it plays as event_tone_stereo.
+write_raw_pcm("input_tone_16bit_mono", 1, tone)
+
 # A stop after 4800 frames with a fade of 0.05 seconds (2400 frames): the
 # volume goes down in a straight line and is 0 at the last frame of the fade.
 STOP_FRAME = 4800

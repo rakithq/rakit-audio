@@ -12,6 +12,10 @@ extern "C" {
 /* Registers the effect plug-in "bit_crusher". */
 rkau_result example_bit_crusher_register(rkau_context* context);
 
+/* Registers the decoder plug-in "raw_pcm", for files with the extension
+ * "pcm". */
+rkau_result example_raw_pcm_register(rkau_context* context);
+
 #ifdef __cplusplus
 }
 #endif

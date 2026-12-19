@@ -683,3 +683,13 @@ TEST_CASE("the allocation check of the tests sees a plug-in that uses operator n
     rkau_context_render(context.get(), output.data(), 512);
     CHECK(rakit::test::global_new_calls() > new_before);
 }
+
+TEST_CASE("a snapshot cannot change the effects of a bus") {
+    MixContext context;
+    GainPlugin plugin;
+    plugin.add_to(context);
+    CHECK(context.load_mix("[bus.sfx]\n[snapshot.quiet.bus.sfx]\neffects = []\n") ==
+          RKAU_ERROR_INVALID_FILE);
+    CHECK(context.host.diagnostics.text() ==
+          "error mix.toml:3:1 a snapshot cannot change 'effects'\n");
+}

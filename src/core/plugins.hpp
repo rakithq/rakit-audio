@@ -20,6 +20,12 @@ namespace rakit::audio {
 constexpr std::uint32_t max_effect_types = RKAU_MAX_EFFECT_PLUGINS;
 constexpr std::uint32_t max_effect_settings = RKAU_MAX_EFFECT_SETTINGS;
 constexpr std::size_t max_plugin_name_length = RKAU_MAX_PLUGIN_NAME_LENGTH;
+constexpr std::uint32_t max_decoder_types = RKAU_MAX_DECODER_PLUGINS;
+constexpr std::uint32_t max_decoder_extensions = RKAU_MAX_DECODER_EXTENSIONS;
+constexpr std::size_t max_decoder_magic_size = RKAU_MAX_DECODER_MAGIC_SIZE;
+constexpr std::uint32_t max_decoder_frames = RKAU_MAX_DECODER_FRAMES;
+// The alignment of the voice memory of a decoder plug-in.
+constexpr std::size_t decoder_voice_alignment = 16;
 
 // Counts the plug-in calls on the game thread from their start to their end,
 // also when one runs inside another one, so that the C API functions that must
@@ -128,6 +134,78 @@ class EffectType {
     PluginCallDepth* depth_;
 };
 
+// One registered decoder plug-in. Its address does not change until the
+// context is destroyed.
+class DecoderType {
+  public:
+    // `desc` is a checked desc; `text` has a copy of its name, then of its
+    // extensions.
+    DecoderType(const rkau_decoder_desc& desc, std::span<char> text,
+                PluginCallDepth& depth) noexcept;
+
+    [[nodiscard]] std::string_view name() const noexcept { return name_; }
+    [[nodiscard]] std::span<char> text() const noexcept { return text_; }
+    // The bytes of the voice memory and the frames after it.
+    [[nodiscard]] std::size_t slot_size() const noexcept;
+    // The bytes of the voice memory, a multiple of decoder_voice_alignment:
+    // the frames start there.
+    [[nodiscard]] std::size_t voice_size() const noexcept;
+    // True when the plug-in decodes the file at `path` that starts with
+    // `start`.
+    [[nodiscard]] bool fits(std::string_view path, std::string_view start) const noexcept;
+    // True when the extension of `path` is one of the plug-in.
+    [[nodiscard]] bool has_extension_of(std::string_view path) const noexcept;
+
+    // Game thread: reads the start of a file. Gives true and `out_info` for a
+    // file with a good format that the plug-in can decode.
+    [[nodiscard]] bool open(std::string_view bytes, std::uint64_t file_size,
+                            rkau_decoder_info& out_info) noexcept;
+    // Audio thread, and the game thread in a GameCall: the calls of the
+    // plug-in that decode.
+    void seek(void* voice, const rkau_decoder_info& info, std::uint64_t frame,
+              std::uint64_t& out_byte, std::uint64_t& out_skip) const noexcept {
+        seek_(user_data_, voice, &info, frame, &out_byte, &out_skip);
+    }
+    [[nodiscard]] std::uint32_t decode(void* voice, const rkau_decoder_info& info,
+                                       std::string_view bytes, float* frames,
+                                       std::size_t& out_used) const noexcept {
+        out_used = 0;
+        const std::uint32_t count = decode_(user_data_, voice, &info, bytes.data(), bytes.size(),
+                                            frames, max_decoder_frames, &out_used);
+        return count;
+    }
+
+    // Marks a plug-in call on the game thread for its lifetime.
+    class GameCall {
+      public:
+        explicit GameCall(const DecoderType& type) noexcept : depth_(type.depth_) {
+            depth_->enter();
+        }
+        ~GameCall() { depth_->leave(); }
+        GameCall(const GameCall&) = delete;
+        GameCall& operator=(const GameCall&) = delete;
+        GameCall(GameCall&&) = delete;
+        GameCall& operator=(GameCall&&) = delete;
+
+      private:
+        PluginCallDepth* depth_;
+    };
+
+  private:
+    std::string_view name_;
+    std::array<std::string_view, max_decoder_extensions> extensions_{};
+    std::uint32_t extension_count_ = 0;
+    std::array<char, max_decoder_magic_size> magic_{};
+    std::size_t magic_size_ = 0;
+    std::size_t voice_memory_size_ = 0;
+    std::span<char> text_;
+    void* user_data_ = nullptr;
+    decltype(rkau_decoder_desc::open) open_ = nullptr;
+    decltype(rkau_decoder_desc::seek) seek_ = nullptr;
+    decltype(rkau_decoder_desc::decode) decode_ = nullptr;
+    PluginCallDepth* depth_;
+};
+
 // Gets a warning about a plug-in.
 using PluginWarning = void (*)(void* user_data, std::string_view message) noexcept;
 
@@ -146,6 +224,16 @@ class PluginRegistry {
     // are max_effect_types, and Error::out_of_memory.
     [[nodiscard]] std::expected<void, Error> add_effect(const rkau_effect_desc& desc) noexcept;
 
+    // Adds a decoder plug-in, with the same errors as add_effect().
+    [[nodiscard]] std::expected<void, Error> add_decoder(const rkau_decoder_desc& desc) noexcept;
+    // The first decoder plug-in, in register order, for the file at `path`
+    // that starts with `start`, or null.
+    [[nodiscard]] DecoderType* find_decoder(std::string_view path,
+                                            std::string_view start) const noexcept;
+    // True when a decoder plug-in has the extension of `path`: the start of
+    // the file then chooses.
+    [[nodiscard]] bool may_decode(std::string_view path) const noexcept;
+
     // The effect plug-ins, in register order.
     [[nodiscard]] std::span<EffectType* const> effect_types() const noexcept {
         return std::span(effects_).first(effect_count_);
@@ -163,6 +251,8 @@ class PluginRegistry {
     PluginCallDepth depth_;
     std::array<EffectType*, max_effect_types> effects_{};
     std::uint32_t effect_count_ = 0;
+    std::array<DecoderType*, max_decoder_types> decoders_{};
+    std::uint32_t decoder_count_ = 0;
 };
 
 } // namespace rakit::audio

@@ -355,7 +355,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
               .streams = pools.streams,
               .readers = pools.readers,
           },
-          streams_, settings.max_stream_markers),
+          streams_, settings.max_stream_markers, plugins_),
       instances_(pools.instances, pools.voices, pools.ranks,
                  VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
                  commands_, sources_, mix_.paused_buses(), settings.sample_rate),
@@ -364,6 +364,8 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .files = settings.files,
                   .streams = &streams_,
                   .decoder_memory_size = decoder_slot_size(settings),
+                  .plugins = &plugins_,
+                  .plugin_slot_size = reader_slot_size(settings),
               }),
       random_(settings.random_seed) {}
 
@@ -379,6 +381,13 @@ std::expected<void, Error> Context::register_effect(const rkau_effect_desc& desc
         return std::unexpected(Error::invalid_argument);
     }
     return plugins_.add_effect(desc);
+}
+
+std::expected<void, Error> Context::register_decoder(const rkau_decoder_desc& desc) noexcept {
+    if (cannot_load()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return plugins_.add_decoder(desc);
 }
 
 std::expected<void, Error> Context::load_event_file(std::string_view path) noexcept {

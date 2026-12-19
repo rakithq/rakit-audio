@@ -110,6 +110,9 @@ class Context {
 
     // Game thread: adds an effect plug-in (rkau_effect_register).
     [[nodiscard]] std::expected<void, Error> register_effect(const rkau_effect_desc& desc) noexcept;
+    // Game thread: adds a decoder plug-in (rkau_decoder_register).
+    [[nodiscard]] std::expected<void, Error>
+    register_decoder(const rkau_decoder_desc& desc) noexcept;
     // Game thread: loads an event file and its sound files.
     [[nodiscard]] std::expected<void, Error> load_event_file(std::string_view path) noexcept;
     [[nodiscard]] std::expected<std::uint32_t, Error>

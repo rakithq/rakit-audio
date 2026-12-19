@@ -14,6 +14,7 @@
 #include "core/panner.hpp"
 #include "core/param_names.hpp"
 #include "core/parameters.hpp"
+#include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
@@ -61,6 +62,8 @@ struct Sound {
     codec::VorbisFile vorbis;
     // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
     ImaSound ima;
+    // The file of a decoder plug-in in the compressed mode, in `file`.
+    PluginSound plugin;
     // The markers of a WAV file in the decoded or the compressed mode, and
     // their points.
     codec::WavMarkers markers;
@@ -91,6 +94,10 @@ struct SoundSettings {
     StreamCalls* streams = nullptr;
     // The work memory of a Vorbis decoder (rkau_context_desc).
     std::size_t decoder_memory_size = 0;
+    // The decoder plug-ins, and the bytes of a decoder slot for one of their
+    // voices.
+    const PluginRegistry* plugins = nullptr;
+    std::size_t plugin_slot_size = 0;
 };
 
 // The variants of one sound set, and the state of its pick on the game
@@ -451,6 +458,16 @@ class EventStore {
     // `sound`. False when the file is not an IMA ADPCM file that can play:
     // the decoded mode then reads it.
     [[nodiscard]] static bool read_ima(std::string_view bytes, Sound& sound) noexcept;
+    // Reads a file of a decoder plug-in: decodes it in the decoded mode, and
+    // keeps its bytes in the compressed mode.
+    [[nodiscard]] std::expected<void, Error> read_plugin(DecoderType& type, std::string_view bytes,
+                                                         data::LoadMode mode,
+                                                         Sound& sound) const noexcept;
+    // Decodes the whole file of a decoder plug-in into `sound`.
+    [[nodiscard]] std::expected<void, Error> decode_plugin(const DecoderType& type,
+                                                           const rkau_decoder_info& info,
+                                                           std::string_view data,
+                                                           Sound& sound) const noexcept;
     // Gives a warning for each kind of problem that the markers of `sound`
     // had, at `position`.
     static void report_marker_problems(const Sound& sound, SourcePosition position,

@@ -2,6 +2,7 @@
 
 #include "codec/wav_markers.hpp"
 #include "core/error.hpp"
+#include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -87,9 +88,10 @@ struct SourceMemory {
 class SourcePool {
   public:
     // `max_stream_markers` is the most markers of one stream
-    // (rkau_context_desc.max_stream_markers).
-    SourcePool(const SourceMemory& memory, StreamCalls& streams,
-               std::uint32_t max_stream_markers) noexcept;
+    // (rkau_context_desc.max_stream_markers). `plugins` has the decoder
+    // plug-ins of the streams.
+    SourcePool(const SourceMemory& memory, StreamCalls& streams, std::uint32_t max_stream_markers,
+               const PluginRegistry& plugins) noexcept;
 
     [[nodiscard]] bool has_free_stream() const noexcept {
         return first_free_stream_ != SourceTicket::none;
@@ -138,6 +140,7 @@ class SourcePool {
 
     SourceMemory memory_;
     StreamCalls* host_;
+    const PluginRegistry* plugins_;
     std::uint32_t free_decoder_count_ = 0;
     std::uint32_t first_free_stream_ = SourceTicket::none;
     std::uint32_t max_stream_markers_ = 0;
