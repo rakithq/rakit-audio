@@ -25,6 +25,7 @@ using rakit::audio::MemoryMeter;
 using rakit::audio::nanoseconds_per_microsecond;
 using rakit::audio::nanoseconds_per_second;
 using rakit::audio::RenderTimes;
+using rakit::audio::capi::from_handle;
 
 // The size of rkau_debug_memory in the first version.
 constexpr std::size_t memory_first_size = sizeof(rkau_debug_memory);
@@ -65,11 +66,6 @@ rkau_debug_voice to_row(const Context::DebugVoice& voice) noexcept {
     return row;
 }
 
-// rkau_context is an opaque name for the core Context.
-const Context* from_handle(const rkau_context* context) noexcept {
-    return reinterpret_cast<const Context*>(context);
-}
-
 // The C render times of the values of the core.
 rkau_debug_render_times to_render_times(const RenderTimes& values,
                                         std::uint32_t sample_rate) noexcept {
@@ -96,13 +92,19 @@ rkau_debug_render_times to_render_times(const RenderTimes& values,
 // Writes the output struct `out` of the host: checks its struct_size, then
 // lets `fill(values)` set the values and give the result. On failure, all
 // fields after struct_size are zero (docs/c-api-rules.md, rule 5.2). Writes
-// only the fields that the struct of the host has (rule 4.3).
+// only the fields that the struct of the host has (rule 4.3): with a bad
+// struct_size, the bytes that both it and the struct of the library cover.
 template <class Out, class Fill>
-rkau_result write_output(Out* out, std::size_t first_size, const Fill& fill) {
+rkau_result write_output(Out* out, std::size_t first_size, const Fill& fill) noexcept {
     if (out == nullptr) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     if (out->struct_size < first_size || out->struct_size > sizeof(Out)) {
+        constexpr std::size_t fields = sizeof(out->struct_size);
+        const std::size_t covered = std::min<std::size_t>(out->struct_size, sizeof(Out));
+        if (covered > fields) {
+            std::memset(reinterpret_cast<unsigned char*>(out) + fields, 0, covered - fields);
+        }
         return RKAU_ERROR_INVALID_STRUCT_SIZE;
     }
     Out values{};
@@ -175,9 +177,8 @@ extern "C" rkau_result rkau_debug_enable(rkau_context* context, const rkau_debug
         ((settings.flags & RKAU_DEBUG_RENDER_TIMES) != 0 && settings.clock.now == nullptr)) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    const std::expected<void, rakit::audio::Error> enabled =
-        reinterpret_cast<Context*>(context)->enable_debug(
-            DebugSettings{.flags = settings.flags, .clock = settings.clock, .meter = nullptr});
+    const std::expected<void, rakit::audio::Error> enabled = from_handle(context)->enable_debug(
+        DebugSettings{.flags = settings.flags, .clock = settings.clock, .meter = nullptr});
     return enabled ? RKAU_OK : rakit::audio::capi::to_result(enabled.error());
 }
 

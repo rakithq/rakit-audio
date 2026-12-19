@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <string_view>
@@ -157,6 +158,55 @@ TEST_CASE("debug pools: decoders and streams in use") {
     CHECK(streams.peak_used == 1);
 }
 
+namespace {
+
+// The bytes of each pool of a scene with `limits`.
+std::vector<std::uint64_t> pool_bytes(const Limits& limits) {
+    const Scene scene(limits, loops);
+    CHECK(scene.ok());
+    std::vector<std::uint64_t> bytes;
+    for (rkau_debug_pool pool = RKAU_DEBUG_POOL_INSTANCES; pool <= RKAU_DEBUG_POOL_MARKERS;
+         ++pool) {
+        bytes.push_back(pool_of(scene.get(), pool).bytes);
+    }
+    bytes.push_back(memory_of(scene.get(), RKAU_MEMORY_TAG_POOL).current_bytes +
+                    memory_of(scene.get(), RKAU_MEMORY_TAG_STREAM).current_bytes);
+    return bytes;
+}
+
+// Checks that a larger limit makes only the pools in `grown` larger, by the
+// memory that the context takes in addition.
+void check_pools_grow(const Limits& small, const Limits& large,
+                      std::initializer_list<rkau_debug_pool> grown) {
+    const std::vector<std::uint64_t> before = pool_bytes(small);
+    const std::vector<std::uint64_t> after = pool_bytes(large);
+    const std::size_t memory = before.size() - 1;
+    std::uint64_t growth = 0;
+    for (std::size_t pool = 0; pool < memory; ++pool) {
+        if (std::ranges::find(grown, pool) != grown.end()) {
+            CHECK(after[pool] > before[pool]);
+            growth += after[pool] - before[pool];
+        } else {
+            CHECK(after[pool] == before[pool]);
+        }
+    }
+    CHECK(growth == after[memory] - before[memory]);
+}
+
+} // namespace
+
+TEST_CASE("debug pools: the bytes of each pool are its own memory") {
+    // Each instance has a voice, real or virtual.
+    check_pools_grow(Limits{.instances = 8}, Limits{.instances = 16},
+                     {RKAU_DEBUG_POOL_INSTANCES, RKAU_DEBUG_POOL_VOICES});
+    check_pools_grow(Limits{.instances = 8, .commands = 16}, Limits{.instances = 8, .commands = 32},
+                     {RKAU_DEBUG_POOL_COMMANDS});
+    check_pools_grow(Limits{.instances = 8, .decoders = 2}, Limits{.instances = 8, .decoders = 3},
+                     {RKAU_DEBUG_POOL_DECODERS});
+    check_pools_grow(Limits{.instances = 8, .streams = 2}, Limits{.instances = 8, .streams = 3},
+                     {RKAU_DEBUG_POOL_STREAMS});
+}
+
 TEST_CASE("debug pools: a stream that stops before its start frees its stream") {
     Scene scene(Limits{.voices = 8, .instances = 8, .streams = 3}, loops);
     REQUIRE(scene.ok());
@@ -201,8 +251,12 @@ TEST_CASE("debug calls reject a null context, a null output, a bad struct size o
     CHECK(rkau_debug_get_pool(scene.get(), RKAU_DEBUG_POOL_INSTANCES, nullptr) ==
           RKAU_ERROR_INVALID_ARGUMENT);
     use.struct_size = sizeof(use) + 1;
+    use.size = 7;
     CHECK(rkau_debug_get_pool(scene.get(), RKAU_DEBUG_POOL_INSTANCES, &use) ==
           RKAU_ERROR_INVALID_STRUCT_SIZE);
+    // A bad struct size zeroes the fields that the library knows.
+    CHECK(use.struct_size == sizeof(use) + 1);
+    CHECK(use.size == 0);
     rkau_debug_memory memory{};
     memory.struct_size = sizeof(memory);
     memory.peak_bytes = 7;
@@ -212,8 +266,10 @@ TEST_CASE("debug calls reject a null context, a null output, a bad struct size o
     CHECK(rkau_debug_get_memory(nullptr, RKAU_MEMORY_TAG_SOUND, &memory) ==
           RKAU_ERROR_INVALID_ARGUMENT);
     memory.struct_size = sizeof(memory) - 1;
+    memory.current_bytes = 7;
     CHECK(rkau_debug_get_memory(scene.get(), RKAU_MEMORY_TAG_SOUND, &memory) ==
           RKAU_ERROR_INVALID_STRUCT_SIZE);
+    CHECK(memory.current_bytes == 0);
     rkau_debug_counters counters{};
     counters.struct_size = sizeof(counters);
     CHECK(rkau_debug_get_counters(nullptr, &counters) == RKAU_ERROR_INVALID_ARGUMENT);
@@ -286,6 +342,20 @@ TEST_CASE("debug render times: last call, and average and max of a 100 ms window
     // 512 frames are 10.667 ms of output.
     CHECK(std::abs(times.average_load - 0.01875F) < 1e-5F);
     CHECK(std::abs(times.max_load - 0.028125F) < 1e-5F);
+}
+
+TEST_CASE("debug enable gives out of memory when the host has none for the bus levels") {
+    MixContext mix;
+    REQUIRE(mix.get() != nullptr);
+    StepClock clock{.steps = {1000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_BUS_LEVELS);
+    mix.host.allocator.fail_after(0);
+    CHECK(rkau_debug_enable(mix.get(), &desc) == RKAU_ERROR_OUT_OF_MEMORY);
+    mix.host.allocator.fail_after(SIZE_MAX);
+    // Nothing changed: an enable with the memory works.
+    const std::uint64_t memory = memory_of(mix.get(), RKAU_MEMORY_TAG_CONTEXT).current_bytes;
+    CHECK(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    CHECK(memory_of(mix.get(), RKAU_MEMORY_TAG_CONTEXT).current_bytes > memory);
 }
 
 TEST_CASE("debug render times start a new window with a new clock") {

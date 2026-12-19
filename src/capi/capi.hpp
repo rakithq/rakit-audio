@@ -19,6 +19,10 @@ inline Context* from_handle(rkau_context* context) noexcept {
     return reinterpret_cast<Context*>(context);
 }
 
+inline const Context* from_handle(const rkau_context* context) noexcept {
+    return reinterpret_cast<const Context*>(context);
+}
+
 // The result code of the C API for an error of the core. The switch has no
 // default, so that the compiler warns when an Error value has no case.
 inline rkau_result to_result(Error error) noexcept {

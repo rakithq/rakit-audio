@@ -28,7 +28,7 @@ constexpr float tolerance = 1e-5F;
 std::uint64_t underruns(const rkau_context* context) {
     rkau_debug_counters counters{};
     counters.struct_size = sizeof(counters);
-    rkau_debug_get_counters(context, &counters);
+    CHECK(rkau_debug_get_counters(context, &counters) == RKAU_OK);
     return counters.stream_underruns;
 }
 

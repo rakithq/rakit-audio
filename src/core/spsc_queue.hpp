@@ -42,11 +42,6 @@ template <class T> class SpscQueue {
         return true;
     }
 
-    // The room of the queue.
-    [[nodiscard]] std::uint32_t capacity() const noexcept {
-        return static_cast<std::uint32_t>(slots_.size());
-    }
-
     // The items in the queue. On the producer thread, the consumer can take
     // items at the same time, so there can be fewer at once; on the consumer
     // thread, there can be more.

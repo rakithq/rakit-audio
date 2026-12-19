@@ -96,7 +96,7 @@ int main(void) {
     rkau_debug_memory memory;
     memset(&memory, 0, sizeof memory);
     memory.struct_size = sizeof memory;
-    if (rkau_desktop_clock(&debug.clock) != RKAU_OK ||
+    if (rkau_desktop_clock_get(&debug.clock) != RKAU_OK ||
         rkau_debug_enable(context, &debug) != RKAU_OK ||
         rkau_debug_get_memory(context, RKAU_MEMORY_TAG_CONTEXT, &memory) != RKAU_OK ||
         memory.current_bytes == 0u) {

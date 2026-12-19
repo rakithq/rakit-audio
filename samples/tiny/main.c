@@ -478,7 +478,7 @@ int main(int argc, char** argv) {
     memset(&debug, 0, sizeof(debug));
     debug.struct_size = sizeof(debug);
     debug.flags = RKAU_DEBUG_ALL;
-    if (rkau_desktop_clock(&debug.clock) != RKAU_OK ||
+    if (rkau_desktop_clock_get(&debug.clock) != RKAU_OK ||
         rkau_debug_enable(sample.context, &debug) != RKAU_OK) {
         fprintf(stderr, "cannot turn on the debug data\n");
         goto done;

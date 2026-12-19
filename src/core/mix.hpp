@@ -18,7 +18,6 @@
 #include <array>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 #include <string_view>
 
@@ -112,10 +111,10 @@ class Mix {
     [[nodiscard]] std::expected<std::uint32_t, Error>
     index_of_id(std::uint32_t bus_id) const noexcept;
     // The number of the graph of the mix of now, as Mixer::graphs_taken()
-    // counts it, or nothing when it did not go to the mixer yet.
-    [[nodiscard]] std::optional<std::uint32_t> graph_number() const noexcept {
+    // counts it, or Error::not_found when it did not go to the mixer yet.
+    [[nodiscard]] std::expected<std::uint32_t, Error> graph_number() const noexcept {
         if (data_ != sent_) {
-            return std::nullopt;
+            return std::unexpected(Error::not_found);
         }
         return graphs_sent_;
     }

@@ -31,7 +31,7 @@ rules 7.2).
    counts, with no help from the host.
 4. The host gives the clock of the render times: a callback that gives
    nanoseconds. The desktop helpers give one from the steady clock
-   (`rkau_desktop_clock`). Render times with no clock are an error.
+   (`rkau_desktop_clock_get`). Render times with no clock are an error.
 5. The audio thread collects the render times and the bus levels in windows
    of 100 ms of output. A window ends at the end of a render call (render
    times) or of a mixer block (bus levels), when it has 100 ms or more. At
@@ -47,7 +47,9 @@ rules 7.2).
 7. A bus level is the peak and the RMS of each output channel, as linear
    amplitudes, at the output of the bus: after its filters, reverb,
    effects, volume, ducking and pause. The master bus is measured after the
-   limiter, which is what the device gets. The levels carry the number of
+   limiter, which is what the device gets, except during the short fade
+   between the old and the new bus graph after a mix load: the levels are
+   of one graph only. The levels carry the number of
    the bus graph that they belong to. After a mix load, a bus has levels of
    zero until the first window of the new graph, so a level never goes to
    the wrong bus.

@@ -9,7 +9,6 @@
 #define RAKIT_AUDIO_DESKTOP_H
 
 #include "rakit_audio.h"
-#include "rakit_audio_debug.h"
 
 #if defined(RKAU_DESKTOP_SHARED)
 #if defined(_WIN32)
@@ -233,6 +232,9 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_write(rkau_desktop_wav_writ
  */
 RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_close(rkau_desktop_wav_writer* writer);
 
+/** @brief The clock of rakit_audio_debug.h, which defines it. */
+typedef struct rkau_debug_clock rkau_debug_clock;
+
 /**
  * @brief Gives a clock for the render times of the debug tools
  * (rkau_debug_desc.clock): the steady clock of the operating system, in
@@ -242,7 +244,7 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_close(rkau_desktop_wav_writ
  * @param out_clock Gets the clock, or all zero on failure.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
  */
-RKAU_DESKTOP_API rkau_result rkau_desktop_clock(rkau_debug_clock* out_clock);
+RKAU_DESKTOP_API rkau_result rkau_desktop_clock_get(rkau_debug_clock* out_clock);
 
 #ifdef __cplusplus
 }

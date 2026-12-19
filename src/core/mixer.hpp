@@ -274,11 +274,11 @@ class Mixer {
     template <std::uint32_t Channels, bool Ramp>
     std::uint32_t mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
                                   const SourcePart& part) noexcept;
-    // Moves the position of a voice of decoded samples back to the start of
-    // the sound, by whole passes, when a loop reached the end.
     // The play position of `voice` in its pass, in frames with a fraction
     // of position_fraction_bits.
     [[nodiscard]] static std::uint64_t debug_position(const Voice& voice) noexcept;
+    // Moves the position of a voice of decoded samples back to the start of
+    // the sound, by whole passes, when a loop reached the end.
     static void wrap_position(Voice& voice) noexcept;
     // Moves the play position in the sound `frames` frames on, over the end
     // of each pass of a loop.

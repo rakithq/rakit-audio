@@ -20,6 +20,7 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
+#include "core/resampler.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -35,7 +36,6 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
-#include <optional>
 #include <span>
 #include <string_view>
 
@@ -986,7 +986,7 @@ std::expected<BusMeter::Levels, Error> Context::bus_levels(std::uint32_t bus_id)
     if (!index) {
         return std::unexpected(index.error());
     }
-    const std::optional<std::uint32_t> graph = mix_.graph_number();
+    const std::expected<std::uint32_t, Error> graph = mix_.graph_number();
     if (meter_ == nullptr || !graph) {
         return BusMeter::Levels();
     }
@@ -1016,7 +1016,8 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
         .position = instance.start.voice.spatial ? instance.place.position : Vector3(),
     };
     if (instance.sound_rate > 0) {
-        constexpr double fraction_scale = 4294967296.0;
+        constexpr auto fraction_scale =
+            static_cast<double>(std::uint64_t{1} << position_fraction_bits);
         const std::uint64_t position =
             pools_.voices[index].debug_position.load(std::memory_order_relaxed);
         voice.play_seconds = static_cast<double>(position) / fraction_scale /

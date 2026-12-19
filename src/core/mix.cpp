@@ -212,7 +212,7 @@ std::uint32_t Mix::bus_id(std::uint32_t bus) const noexcept {
 }
 
 std::string_view Mix::bus_name(std::uint32_t bus) const noexcept {
-    return loaded() ? bus_names_[data_->bus_numbers()[bus]].view() : std::string_view("master");
+    return loaded() ? bus_names_[data_->bus_numbers()[bus]].view() : data::master_bus_name;
 }
 
 void Mix::compute_bus_gains(std::span<float> gains) const noexcept {
