@@ -922,10 +922,12 @@ TEST_CASE("virtual voices: the sounds on a paused bus are virtual and leave thei
 TEST_CASE("virtual voices: a sound on a paused bus gives its decoder to another one") {
     for (const std::string_view sound : {"tone.ogg", "tone.pcm"}) {
         const std::string keys = std::string("sounds = ['").append(sound).append("']\n");
-        Scene scene(Limits{.voices = 2, .decoders = 1},
-                    "[events.game]\n" + keys + "loop = true\nbus = 'game'\n[events.menu]\n" + keys +
-                        "loop = true\n",
-                    "[bus.game]\n");
+        const std::string events = std::string("[events.game]\n")
+                                       .append(keys)
+                                       .append("loop = true\nbus = 'game'\n[events.menu]\n")
+                                       .append(keys)
+                                       .append("loop = true\n");
+        Scene scene(Limits{.voices = 2, .decoders = 1}, events, "[bus.game]\n");
         REQUIRE(scene.ok());
         scene.play("game");
         scene.run(1024);

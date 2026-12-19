@@ -11,6 +11,7 @@
 #include "core/host_file.hpp"
 #include "core/markers.hpp"
 #include "core/parameters.hpp"
+#include "core/plugins.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -1003,7 +1004,7 @@ std::expected<void, Error> EventStore::decode_plugin(const DecoderType& type,
                                                      std::string_view data,
                                                      Sound& sound) const noexcept {
     const std::size_t slot_size = type.slot_size();
-    std::byte* slot = static_cast<std::byte*>(
+    auto* slot = static_cast<std::byte*>(
         allocator_.allocate_block(slot_size, decoder_voice_alignment, RKAU_MEMORY_TAG_TEMPORARY));
     if (slot == nullptr) {
         return std::unexpected(Error::out_of_memory);

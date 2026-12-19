@@ -6,6 +6,7 @@
 #include "rakit_audio.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -141,8 +142,9 @@ void PluginMemory::deallocate(void* user_data, void* memory, std::size_t size,
 
 EffectType::EffectType(const rkau_effect_desc& desc, std::span<char> text,
                        const HostAllocator& allocator, PluginCallDepth& depth) noexcept
-    : text_(text), user_data_(desc.user_data), create_(desc.create), process_(desc.process),
-      set_settings_(desc.set_settings), destroy_(desc.destroy), memory_(allocator), depth_(&depth) {
+    : setting_count_(desc.setting_count), text_(text), user_data_(desc.user_data),
+      create_(desc.create), process_(desc.process), set_settings_(desc.set_settings),
+      destroy_(desc.destroy), memory_(allocator), depth_(&depth) {
     std::size_t offset = 0;
     const auto copy = [&](const char* from, std::size_t length) noexcept {
         std::memcpy(text.data() + offset, from, length);
@@ -151,10 +153,9 @@ EffectType::EffectType(const rkau_effect_desc& desc, std::span<char> text,
         return copied;
     };
     name_ = copy(desc.name, desc.name_length);
-    setting_count_ = desc.setting_count;
     for (std::uint32_t index = 0; index < desc.setting_count; ++index) {
         const rkau_effect_setting& setting = std::span(desc.settings, desc.setting_count)[index];
-        settings_[index] = EffectSetting{
+        settings_.at(index) = EffectSetting{
             .name = copy(setting.name, setting.name_length),
             .min_value = setting.min_value,
             .max_value = setting.max_value,
@@ -346,7 +347,7 @@ std::expected<void, Error> PluginRegistry::add_effect(const rkau_effect_desc& de
     return {};
 }
 
-void PluginRegistry::report_misuse(PluginWarning warn, void* user_data) noexcept {
+void PluginRegistry::report_misuse(PluginWarning warn, void* user_data) const noexcept {
     for (EffectType* type : effect_types()) {
         if (type->take_misuse()) {
             warn(user_data, MessageBuilder()

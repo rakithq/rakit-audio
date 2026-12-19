@@ -7,6 +7,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/markers.hpp"
+#include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"

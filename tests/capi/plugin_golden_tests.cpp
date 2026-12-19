@@ -4,13 +4,11 @@
 #include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "test_host.hpp"
 
-#include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 using rakit::test::matches_golden_wav;
 using rakit::test::MixContext;

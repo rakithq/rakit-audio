@@ -3,6 +3,7 @@
 #include "codec/ima_adpcm.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
+#include "core/plugins.hpp"
 #include "core/stream_ring.hpp"
 
 #include <algorithm>

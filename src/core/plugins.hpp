@@ -244,7 +244,7 @@ class PluginRegistry {
 
     // Gives a warning for each plug-in that used its memory functions at a
     // wrong time since the last call.
-    void report_misuse(PluginWarning warn, void* user_data) noexcept;
+    void report_misuse(PluginWarning warn, void* user_data) const noexcept;
 
   private:
     HostAllocator allocator_;

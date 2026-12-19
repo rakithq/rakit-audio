@@ -8,6 +8,7 @@
 #include "core/host_allocator.hpp"
 #include "core/mix_data.hpp"
 #include "core/mix_names.hpp"
+#include "core/plugins.hpp"
 #include "data/mix_reader.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"

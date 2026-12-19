@@ -3,11 +3,13 @@
 #include "core/bus_graph.hpp"
 #include "core/bus_value.hpp"
 #include "core/decibels.hpp"
+#include "core/diagnostics.hpp"
 #include "core/ducking.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/mix_names.hpp"
+#include "core/plugins.hpp"
 #include "core/reverb.hpp"
 #include "core/snapshots.hpp"
 #include "data/mix_reader.hpp"
@@ -463,8 +465,7 @@ std::expected<void, Error> MixData::make_effect(const Source& source, const MixF
         source.sent == nullptr ? BusState::no_bus : source.sent->find_bus(bus_numbers()[bus]);
     if (old != BusState::no_bus && place < source.sent->buses_[old].effects.size()) {
         const BusEffect& old_effect = source.sent->buses_[old].effects[place];
-        const std::size_t old_index =
-            static_cast<std::size_t>(&old_effect - source.sent->effects_.data());
+        const auto old_index = static_cast<std::size_t>(&old_effect - source.sent->effects_.data());
         SharedEffect* shared = source.sent->shared_effects_[old_index];
         const bool same_settings = std::ranges::equal(
             settings.first(setting_count), std::span(old_effect.settings, setting_count));

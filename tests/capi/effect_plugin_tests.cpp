@@ -4,6 +4,7 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
+#include "test_host.hpp"
 
 #include <array>
 #include <cmath>
@@ -33,13 +34,17 @@ struct GainPlugin {
         std::uint32_t channel_count;
     };
 
-    std::array<rkau_effect_setting, 1> settings{{
-        {.name = "gain",
-         .name_length = 4,
-         .min_value = 0.0F,
-         .max_value = 4.0F,
-         .default_value = 1.0F},
-    }};
+    std::array<rkau_effect_setting, 1> settings{
+        {
+            {
+                .name = "gain",
+                .name_length = 4,
+                .min_value = 0.0F,
+                .max_value = 4.0F,
+                .default_value = 1.0F,
+            },
+        },
+    };
     int creates = 0;
     int destroys = 0;
     std::uint32_t sample_rate = 0;
@@ -150,22 +155,34 @@ struct GainPlugin {
 
 // A test effect that adds its setting `value` to each sample, with no state.
 struct AddPlugin {
-    std::array<rkau_effect_setting, 1> settings{{
-        {.name = "value",
-         .name_length = 5,
-         .min_value = -1.0F,
-         .max_value = 1.0F,
-         .default_value = 0.0F},
-    }};
+    std::array<rkau_effect_setting, 1> settings{
+        {
+            {
+                .name = "value",
+                .name_length = 5,
+                .min_value = -1.0F,
+                .max_value = 1.0F,
+                .default_value = 0.0F,
+            },
+        },
+    };
     std::uint32_t channel_count = 2;
+    // The value of each effect, in the order of the create() calls.
+    std::array<float, 64> values{};
+    std::size_t value_count = 0;
 
-    // The effect is the address of its value in the settings that create()
-    // got, which the library keeps.
+    // The effect is the address of its value.
     static rkau_result create(void* user_data, std::uint32_t /*sample_rate*/,
                               std::uint32_t channel_count, const float* settings,
                               const rkau_plugin_memory* /*memory*/, void** out_effect) {
-        static_cast<AddPlugin*>(user_data)->channel_count = channel_count;
-        *out_effect = const_cast<float*>(settings);
+        auto* self = static_cast<AddPlugin*>(user_data);
+        self->channel_count = channel_count;
+        if (self->value_count == self->values.size()) {
+            return RKAU_ERROR_OUT_OF_MEMORY;
+        }
+        float& value = self->values.at(self->value_count++);
+        value = *settings;
+        *out_effect = &value;
         return RKAU_OK;
     }
     static void process(void* user_data, void* effect, float* frames, std::uint32_t frame_count) {
@@ -210,8 +227,8 @@ constexpr std::string_view step_on_sfx = "[events.step]\nsounds = ['ramp.wav']\n
 } // namespace
 
 TEST_CASE("an effect plug-in registers once by its name") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     const rkau_effect_desc desc = plugin.desc();
     CHECK(rkau_effect_register(context.get(), &desc) == RKAU_OK);
     CHECK(rkau_effect_register(context.get(), &desc) == RKAU_ERROR_INVALID_ARGUMENT);
@@ -220,8 +237,8 @@ TEST_CASE("an effect plug-in registers once by its name") {
 }
 
 TEST_CASE("an effect plug-in with a bad field does not register") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     CHECK(rkau_effect_register(nullptr, nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(rkau_effect_register(context.get(), nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
     rkau_effect_desc desc = plugin.desc();
@@ -254,18 +271,20 @@ TEST_CASE("an effect plug-in with a bad field does not register") {
 }
 
 TEST_CASE("an effect plug-in with a bad setting does not register") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     const rkau_effect_desc desc = plugin.desc();
     const auto refused = [&](rkau_effect_setting setting) {
         plugin.settings[0] = setting;
         return rkau_effect_register(context.get(), &desc) == RKAU_ERROR_INVALID_ARGUMENT;
     };
-    const rkau_effect_setting good{.name = "gain",
-                                   .name_length = 4,
-                                   .min_value = 0.0F,
-                                   .max_value = 4.0F,
-                                   .default_value = 1.0F};
+    const rkau_effect_setting good{
+        .name = "gain",
+        .name_length = 4,
+        .min_value = 0.0F,
+        .max_value = 4.0F,
+        .default_value = 1.0F,
+    };
     rkau_effect_setting bad = good;
     bad.name_length = 0;
     CHECK(refused(bad));
@@ -289,20 +308,26 @@ TEST_CASE("an effect plug-in with a bad setting does not register") {
 }
 
 TEST_CASE("an effect plug-in cannot have two settings with one name") {
-    MixContext context;
-    std::array<rkau_effect_setting, 2> settings{{
-        {.name = "gain",
-         .name_length = 4,
-         .min_value = 0.0F,
-         .max_value = 1.0F,
-         .default_value = 1.0F},
-        {.name = "gain",
-         .name_length = 4,
-         .min_value = 0.0F,
-         .max_value = 1.0F,
-         .default_value = 1.0F},
-    }};
     GainPlugin plugin;
+    MixContext context;
+    std::array<rkau_effect_setting, 2> settings{
+        {
+            {
+                .name = "gain",
+                .name_length = 4,
+                .min_value = 0.0F,
+                .max_value = 1.0F,
+                .default_value = 1.0F,
+            },
+            {
+                .name = "gain",
+                .name_length = 4,
+                .min_value = 0.0F,
+                .max_value = 1.0F,
+                .default_value = 1.0F,
+            },
+        },
+    };
     rkau_effect_desc desc = plugin.desc();
     desc.settings = settings.data();
     desc.setting_count = 2;
@@ -313,13 +338,16 @@ TEST_CASE("an effect plug-in cannot have two settings with one name") {
 }
 
 TEST_CASE("a context takes at most 32 effect plug-ins") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     std::array<std::array<char, 8>, RKAU_MAX_EFFECT_PLUGINS + 1> names{};
     for (std::size_t index = 0; index < names.size(); ++index) {
-        names[index] = {'e', static_cast<char>('a' + index / 26),
-                        static_cast<char>('a' + index % 26)};
-        const rkau_effect_desc desc = plugin.desc(std::string_view(names[index].data(), 3));
+        names.at(index) = {
+            'e',
+            static_cast<char>('a' + (index / 26)),
+            static_cast<char>('a' + (index % 26)),
+        };
+        const rkau_effect_desc desc = plugin.desc(std::string_view(names.at(index).data(), 3));
         const rkau_result expected =
             index < RKAU_MAX_EFFECT_PLUGINS ? RKAU_OK : RKAU_ERROR_POOL_FULL;
         CHECK(rkau_effect_register(context.get(), &desc) == expected);
@@ -327,8 +355,8 @@ TEST_CASE("a context takes at most 32 effect plug-ins") {
 }
 
 TEST_CASE("an effect plug-in on a bus changes its sound with the settings of the mix file") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     REQUIRE(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\ngain = 0.5\n") ==
             RKAU_OK);
@@ -343,8 +371,8 @@ TEST_CASE("an effect plug-in on a bus changes its sound with the settings of the
 }
 
 TEST_CASE("an effect plug-in gets the default of each setting that the mix file does not give") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.settings[0].default_value = 0.25F;
     plugin.add_to(context);
     REQUIRE(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\n") == RKAU_OK);
@@ -352,10 +380,10 @@ TEST_CASE("an effect plug-in gets the default of each setting that the mix file 
 }
 
 TEST_CASE("the effect plug-ins of a bus play in file order before its volume and its sends") {
-    MixContext context;
     GainPlugin gain;
-    gain.add_to(context);
     AddPlugin add;
+    MixContext context;
+    gain.add_to(context);
     add.add_to(context);
     // The sum: x * 0.5 + 0.25, then the volume of the bus halves it. The send
     // takes the same sound to the bus "copy", which sounds once more.
@@ -380,8 +408,8 @@ TEST_CASE("the effect plug-ins of a bus play in file order before its volume and
 }
 
 TEST_CASE("an effect plug-in on the master bus processes each block, also in silence") {
-    MixContext context;
     AddPlugin add;
+    MixContext context;
     add.add_to(context);
     REQUIRE(context.load_mix("[[bus.master.effects]]\ntype = 'add'\nvalue = 0.125\n") == RKAU_OK);
     context.update();
@@ -389,8 +417,8 @@ TEST_CASE("an effect plug-in on the master bus processes each block, also in sil
 }
 
 TEST_CASE("an effect plug-in on a silent bus processes each block, so that a tail plays") {
-    MixContext context;
     AddPlugin add;
+    MixContext context;
     add.add_to(context);
     REQUIRE(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'add'\nvalue = -0.5\n") ==
             RKAU_OK);
@@ -399,8 +427,8 @@ TEST_CASE("an effect plug-in on a silent bus processes each block, so that a tai
 }
 
 TEST_CASE("an unknown effect type and a bad setting are errors of the mix file") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     CHECK(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'echo'\n") ==
           RKAU_ERROR_INVALID_FILE);
@@ -429,8 +457,8 @@ TEST_CASE("an unknown effect type and a bad setting are errors of the mix file")
 }
 
 TEST_CASE("an unknown key of an effect table is a warning") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     CHECK(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\nwet = 1\n") == RKAU_OK);
     CHECK(context.host.diagnostics.text() == "warning mix.toml:4:1 unknown key 'wet'\n");
@@ -438,8 +466,8 @@ TEST_CASE("an unknown key of an effect table is a warning") {
 }
 
 TEST_CASE("a bus can have at most 8 effects") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     std::string mix = "[bus.sfx]\n";
     for (int effect = 0; effect < 9; ++effect) {
@@ -473,8 +501,8 @@ TEST_CASE("each effect goes back to its plug-in and the plug-in memory to the ho
 }
 
 TEST_CASE("a plug-in that does not make its effect fails the mix load and leaks nothing") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     const std::size_t live = context.host.allocator.live_allocations();
     const std::string mix = "[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\n"
@@ -494,8 +522,8 @@ TEST_CASE("a plug-in that does not make its effect fails the mix load and leaks 
 }
 
 TEST_CASE("a mix load that fails after effects were made gives them back") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     // The plug-in makes the first effect and fails the second one.
     struct FailSecond {
         static rkau_result create(void* user_data, std::uint32_t rate, std::uint32_t channels,
@@ -520,8 +548,8 @@ TEST_CASE("a mix load that fails after effects were made gives them back") {
 }
 
 TEST_CASE("an effect plug-in that asks for memory while it processes gets none and a warning") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     REQUIRE(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\n") == RKAU_OK);
     context.update();
@@ -542,8 +570,8 @@ TEST_CASE("an effect plug-in that asks for memory while it processes gets none a
 }
 
 TEST_CASE("the callbacks of an effect plug-in cannot load, play, update or destroy") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     context.host.files.add("mix2.toml", "[bus.other]\n");
     context.host.files.add("events2.toml", "[events.other]\n");
@@ -580,8 +608,8 @@ void settle(MixContext& context) {
 } // namespace
 
 TEST_CASE("a hot reload gives new settings to the same effect when the plug-in can take them") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.settable = true;
     plugin.add_to(context);
     start_ramp(context, gain_mix);
@@ -596,8 +624,8 @@ TEST_CASE("a hot reload gives new settings to the same effect when the plug-in c
 }
 
 TEST_CASE("a hot reload with the same settings keeps the effect and calls no plug-in function") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     start_ramp(context, gain_mix);
     REQUIRE(change_file(context, "mix.toml", std::string(gain_mix) + "[bus.voice]\n") == RKAU_OK);
@@ -608,8 +636,8 @@ TEST_CASE("a hot reload with the same settings keeps the effect and calls no plu
 }
 
 TEST_CASE("a hot reload makes a new effect when the plug-in cannot take new settings") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     start_ramp(context, gain_mix);
     REQUIRE(change_file(context, "mix.toml",
@@ -622,11 +650,11 @@ TEST_CASE("a hot reload makes a new effect when the plug-in cannot take new sett
 }
 
 TEST_CASE("a hot reload makes a new effect when the type at its place changes") {
-    MixContext context;
     GainPlugin plugin;
+    AddPlugin add;
+    MixContext context;
     plugin.settable = true;
     plugin.add_to(context);
-    AddPlugin add;
     add.add_to(context);
     start_ramp(context, gain_mix);
     REQUIRE(change_file(context, "mix.toml",
@@ -639,8 +667,8 @@ TEST_CASE("a hot reload makes a new effect when the type at its place changes") 
 }
 
 TEST_CASE("rendering with effect plug-ins asks for no memory") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     start_ramp(context, gain_mix);
     std::vector<float> output(std::size_t{512} * 2);
@@ -654,23 +682,33 @@ TEST_CASE("rendering with effect plug-ins asks for no memory") {
 }
 
 TEST_CASE("the allocation check of the tests sees a plug-in that uses operator new to process") {
-    MixContext context;
     AddPlugin add;
+    MixContext context;
     add.add_to(context);
     struct Leaky {
         static void process(void* /*user_data*/, void* /*effect*/, float* /*frames*/,
                             std::uint32_t /*frame_count*/) {
-            delete new int(0); // NOLINT: the misuse that the check must see
+            // Through a volatile pointer, so that the optimizer cannot
+            // remove the pair of calls.
+            static const int* volatile kept = nullptr;
+            kept = new int(0);
+            delete kept;
+        }
+        static rkau_result create(void* /*user_data*/, std::uint32_t /*sample_rate*/,
+                                  std::uint32_t /*channel_count*/, const float* /*settings*/,
+                                  const rkau_plugin_memory* /*memory*/, void** out_effect) {
+            *out_effect = nullptr;
+            return RKAU_OK;
         }
     };
-    rkau_effect_desc desc{
+    const rkau_effect_desc desc{
         .struct_size = sizeof(rkau_effect_desc),
         .name = "leaky",
         .name_length = 5,
         .settings = nullptr,
         .setting_count = 0,
         .user_data = &add,
-        .create = &AddPlugin::create,
+        .create = &Leaky::create,
         .process = &Leaky::process,
         .set_settings = nullptr,
         .destroy = &AddPlugin::destroy,
@@ -685,8 +723,8 @@ TEST_CASE("the allocation check of the tests sees a plug-in that uses operator n
 }
 
 TEST_CASE("a snapshot cannot change the effects of a bus") {
-    MixContext context;
     GainPlugin plugin;
+    MixContext context;
     plugin.add_to(context);
     CHECK(context.load_mix("[bus.sfx]\n[snapshot.quiet.bus.sfx]\neffects = []\n") ==
           RKAU_ERROR_INVALID_FILE);

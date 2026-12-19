@@ -213,6 +213,26 @@ std::expected<void, Error> read_effects(const TomlValue& list, std::span<EffectT
     return {};
 }
 
+// Checks the key `parent` of a bus. read_parents() reads it later, when all
+// buses are known.
+void check_parent(const TomlValue& key, bool master, Reporter& reporter) noexcept {
+    if (master) {
+        reporter.error(key.position, MessageBuilder().append("the master bus has no parent"));
+    } else if (key.type != TomlType::string) {
+        reporter.error(key.position, MessageBuilder().append("'parent' must be the name of a bus"));
+    }
+}
+
+// Checks the key `sends` of a bus. read_sends() reads it later, when all
+// buses are known.
+void check_sends(const TomlValue& key, bool master, Reporter& reporter) noexcept {
+    if (master) {
+        reporter.error(key.position, MessageBuilder().append("the master bus cannot have sends"));
+    } else if (key.type != TomlType::table) {
+        reporter.error(key.position, MessageBuilder().append("'sends' must be a table"));
+    }
+}
+
 // Reads the keys of the table of one bus, except the parent name and the
 // sends, which read_parents() and read_sends() read when all buses are known.
 std::expected<void, Error> read_bus(const TomlValue& table, bool master, double sample_rate,
@@ -221,13 +241,7 @@ std::expected<void, Error> read_bus(const TomlValue& table, bool master, double 
     const double max_cutoff = max_cutoff_hz(sample_rate);
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "parent") {
-            if (master) {
-                reporter.error(key->position,
-                               MessageBuilder().append("the master bus has no parent"));
-            } else if (key->type != TomlType::string) {
-                reporter.error(key->position,
-                               MessageBuilder().append("'parent' must be the name of a bus"));
-            }
+            check_parent(*key, master, reporter);
         } else if (key->key == "volume_db") {
             read_number(*key, min_volume_db, max_volume_db, "-96 to 24", bus.volume_db, reporter);
         } else if (key->key == "low_pass_hz") {
@@ -244,12 +258,7 @@ std::expected<void, Error> read_bus(const TomlValue& table, bool master, double 
         } else if (key->key == "reverb") {
             read_reverb(*key, master, bus, reporter);
         } else if (key->key == "sends") {
-            if (master) {
-                reporter.error(key->position,
-                               MessageBuilder().append("the master bus cannot have sends"));
-            } else if (key->type != TomlType::table) {
-                reporter.error(key->position, MessageBuilder().append("'sends' must be a table"));
-            }
+            check_sends(*key, master, reporter);
         } else if (key->key == "effects") {
             if (const std::expected<void, Error> read =
                     read_effects(*key, effect_types, bus, out, reporter);

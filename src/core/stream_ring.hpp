@@ -8,6 +8,7 @@
 #include "core/error.hpp"
 #include "core/markers.hpp"
 #include "core/plugins.hpp"
+#include "rakit_audio.h"
 
 #include <algorithm>
 #include <atomic>
