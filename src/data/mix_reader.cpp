@@ -6,6 +6,7 @@
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/plugins.hpp"
 #include "core/reverb.hpp"
 #include "data/reader_support.hpp"
 #include "data/toml.hpp"
@@ -114,20 +115,133 @@ void read_reverb(const TomlValue& table, bool master, BusDefinition& bus,
     }
 }
 
+// The effect plug-in with `name` in `types`, or null.
+EffectType* find_effect_type(std::span<EffectType* const> types, std::string_view name) noexcept {
+    for (EffectType* type : types) {
+        if (type->name() == name) {
+            return type;
+        }
+    }
+    return nullptr;
+}
+
+// Reads one table of the list `effects` of a bus. Gives false when it has an
+// error.
+bool read_effect(const TomlValue& table, std::span<EffectType* const> types,
+                 EffectDefinition& effect, Reporter& reporter) noexcept {
+    const TomlValue* type_value = table.find("type");
+    if (type_value == nullptr || type_value->type != TomlType::string) {
+        reporter.error(
+            type_value == nullptr ? table.position : type_value->position,
+            MessageBuilder().append("an effect must have a 'type': the name of an effect plug-in"));
+        return false;
+    }
+    const EffectType* type = find_effect_type(types, type_value->string);
+    if (type == nullptr) {
+        reporter.error(type_value->position, MessageBuilder()
+                                                 .append("unknown effect type '")
+                                                 .append(type_value->string)
+                                                 .append("': no effect plug-in has this name"));
+        return false;
+    }
+    effect.type = static_cast<std::uint32_t>(std::ranges::find(types, type) - types.begin());
+    const std::span<const EffectSetting> settings = type->settings();
+    for (std::size_t index = 0; index < settings.size(); ++index) {
+        effect.settings.at(index) = settings[index].default_value;
+    }
+    bool good = true;
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key == type_value) {
+            continue;
+        }
+        const auto setting = std::ranges::find_if(
+            settings, [&](const EffectSetting& known) noexcept { return known.name == key->key; });
+        if (setting == settings.end()) {
+            reporter.unknown_key(*key);
+            continue;
+        }
+        double number = 0.0;
+        if (!number_value(*key, number) || std::isnan(number) ||
+            number < static_cast<double>(setting->min_value) ||
+            number > static_cast<double>(setting->max_value)) {
+            reporter.error(key->position,
+                           MessageBuilder()
+                               .append("'")
+                               .append(key->key)
+                               .append("' must be a number in the range of the effect '")
+                               .append(type->name())
+                               .append("'"));
+            good = false;
+            continue;
+        }
+        effect.settings.at(static_cast<std::size_t>(setting - settings.begin())) =
+            static_cast<float>(number);
+    }
+    return good;
+}
+
+// Reads the list `effects` of a bus, the tables [[bus.NAME.effects]].
+std::expected<void, Error> read_effects(const TomlValue& list, std::span<EffectType* const> types,
+                                        BusDefinition& bus, MixDefinition& out,
+                                        Reporter& reporter) noexcept {
+    if (list.type != TomlType::array) {
+        reporter.error(list.position,
+                       MessageBuilder().append("'effects' must be a list of tables"));
+        return {};
+    }
+    bus.first_effect = static_cast<std::uint32_t>(out.effects.size());
+    for (const TomlValue* table = list.first_child; table != nullptr; table = table->next) {
+        if (table->type != TomlType::table) {
+            reporter.error(table->position,
+                           MessageBuilder().append("'effects' must be a list of tables"));
+            continue;
+        }
+        if (bus.effect_count == max_bus_effects) {
+            reporter.error(table->position,
+                           MessageBuilder().append("a bus can have at most 8 effects"));
+            break;
+        }
+        EffectDefinition effect{.position = table->position};
+        if (!read_effect(*table, types, effect, reporter)) {
+            continue;
+        }
+        if (const std::expected<void, Error> added = out.effects.push_back(effect); !added) {
+            return added;
+        }
+        ++bus.effect_count;
+    }
+    return {};
+}
+
+// Checks the key `parent` of a bus. read_parents() reads it later, when all
+// buses are known.
+void check_parent(const TomlValue& key, bool master, Reporter& reporter) noexcept {
+    if (master) {
+        reporter.error(key.position, MessageBuilder().append("the master bus has no parent"));
+    } else if (key.type != TomlType::string) {
+        reporter.error(key.position, MessageBuilder().append("'parent' must be the name of a bus"));
+    }
+}
+
+// Checks the key `sends` of a bus. read_sends() reads it later, when all
+// buses are known.
+void check_sends(const TomlValue& key, bool master, Reporter& reporter) noexcept {
+    if (master) {
+        reporter.error(key.position, MessageBuilder().append("the master bus cannot have sends"));
+    } else if (key.type != TomlType::table) {
+        reporter.error(key.position, MessageBuilder().append("'sends' must be a table"));
+    }
+}
+
 // Reads the keys of the table of one bus, except the parent name and the
 // sends, which read_parents() and read_sends() read when all buses are known.
-void read_bus(const TomlValue& table, bool master, double sample_rate, BusDefinition& bus,
-              MixDefinition& out, Reporter& reporter) noexcept {
+std::expected<void, Error> read_bus(const TomlValue& table, bool master, double sample_rate,
+                                    std::span<EffectType* const> effect_types, BusDefinition& bus,
+                                    MixDefinition& out, Reporter& reporter) noexcept {
     const double max_cutoff = max_cutoff_hz(sample_rate);
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "parent") {
-            if (master) {
-                reporter.error(key->position,
-                               MessageBuilder().append("the master bus has no parent"));
-            } else if (key->type != TomlType::string) {
-                reporter.error(key->position,
-                               MessageBuilder().append("'parent' must be the name of a bus"));
-            }
+            check_parent(*key, master, reporter);
         } else if (key->key == "volume_db") {
             read_number(*key, min_volume_db, max_volume_db, "-96 to 24", bus.volume_db, reporter);
         } else if (key->key == "low_pass_hz") {
@@ -144,16 +258,18 @@ void read_bus(const TomlValue& table, bool master, double sample_rate, BusDefini
         } else if (key->key == "reverb") {
             read_reverb(*key, master, bus, reporter);
         } else if (key->key == "sends") {
-            if (master) {
-                reporter.error(key->position,
-                               MessageBuilder().append("the master bus cannot have sends"));
-            } else if (key->type != TomlType::table) {
-                reporter.error(key->position, MessageBuilder().append("'sends' must be a table"));
+            check_sends(*key, master, reporter);
+        } else if (key->key == "effects") {
+            if (const std::expected<void, Error> read =
+                    read_effects(*key, effect_types, bus, out, reporter);
+                !read) {
+                return read;
             }
         } else {
             reporter.unknown_key(*key);
         }
     }
+    return {};
 }
 
 // The index of the bus with `name` in `buses`, or no_bus.
@@ -463,10 +579,11 @@ std::expected<void, Error> read_snapshot_bus(const TomlValue& table, const Snaps
             .range_text = cutoff_range,
         },
     };
-    constexpr std::array<FixedKey, 3> fixed_keys = {
+    constexpr std::array<FixedKey, 4> fixed_keys = {
         FixedKey{.name = "parent", .hint = ""},
         FixedKey{.name = "sends", .hint = ""},
         FixedKey{.name = "limiter", .hint = ""},
+        FixedKey{.name = "effects", .hint = ""},
     };
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         const std::expected<void, Error> read =
@@ -714,7 +831,7 @@ std::expected<void, Error> sort_by_steps(MixDefinition& mix) noexcept {
 // Reads the tables of the `bus` table into `out`, in file order, with the
 // master bus first. `tables` gets the TOML table of each bus.
 std::expected<void, Error> read_buses(const TomlValue& bus_table, double sample_rate,
-                                      MixDefinition& out,
+                                      std::span<EffectType* const> effect_types, MixDefinition& out,
                                       std::span<const TomlValue*, max_buses> tables,
                                       Reporter& reporter) noexcept {
     for (const TomlValue* table = bus_table.first_child; table != nullptr; table = table->next) {
@@ -750,7 +867,11 @@ std::expected<void, Error> read_buses(const TomlValue& bus_table, double sample_
         BusDefinition& bus = out.buses[index];
         bus.position = table->key_position;
         tables[index] = table;
-        read_bus(*table, master, sample_rate, bus, out, reporter);
+        if (const std::expected<void, Error> read =
+                read_bus(*table, master, sample_rate, effect_types, bus, out, reporter);
+            !read) {
+            return read;
+        }
     }
     return {};
 }
@@ -758,6 +879,7 @@ std::expected<void, Error> read_buses(const TomlValue& bus_table, double sample_
 } // namespace
 
 std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_rate,
+                                         std::span<EffectType* const> effect_types,
                                          const DiagnosticSink& sink, MixDefinition& out) noexcept {
     Reporter reporter(sink);
     if (const std::expected<void, Error> added = out.buses.push_back(BusDefinition{
@@ -785,7 +907,7 @@ std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_ra
             continue;
         }
         if (const std::expected<void, Error> read =
-                read_buses(*key, sample_rate, out, tables, reporter);
+                read_buses(*key, sample_rate, effect_types, out, tables, reporter);
             !read) {
             return read;
         }

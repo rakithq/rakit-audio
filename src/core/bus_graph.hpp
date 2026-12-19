@@ -9,6 +9,7 @@
 
 #include "core/bus_value.hpp"
 #include "core/effects.hpp"
+#include "core/plugins.hpp"
 #include "core/reverb.hpp"
 
 #include <cstdint>
@@ -80,6 +81,18 @@ struct BusSend {
     RampedGain level;
 };
 
+// An effect plug-in on a bus.
+struct BusEffect {
+    const EffectType* type = nullptr;
+    void* effect = nullptr;
+    // The settings of the effect in this graph, one for each setting of the
+    // type.
+    const float* settings = nullptr;
+    // The effect is from the graph that this one replaces, and gets these
+    // settings when this graph takes the state of that one.
+    bool new_settings = false;
+};
+
 // The settings and the state of one bus. Only the audio thread uses it,
 // after the game thread made it.
 struct BusState {
@@ -99,6 +112,8 @@ struct BusState {
     // one with the same reverb.
     double reverb_decay_seconds = 0.0;
     double reverb_damping = 0.0;
+    // The effect plug-ins of the bus, in file order.
+    std::span<BusEffect> effects;
     // The sends of the bus. Like the parent, each target has a lower index
     // than this bus.
     std::span<BusSend> sends;
@@ -204,7 +219,7 @@ class BusGraph {
     }
 
     // Ends the block: filters each bus, plays it through its reverb, applies
-    // its volumes and adds it to its parent and to the targets of its sends,
+    // its effects and its volumes and adds it to its parent and to the targets of its sends,
     // then filters the master bus in `out` and limits it.
     void end_block(float* out, std::uint32_t frame_count) noexcept;
 

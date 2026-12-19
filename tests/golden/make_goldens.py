@@ -93,6 +93,21 @@ tone_played = [quantize(value, 16) for value in tone]
 # The tone plays once, then the output is silent.
 write_float_wav("event_tone_stereo", 2, mono_to_stereo(tone_played, 14400))
 
+
+def write_raw_pcm(name, channels, values, sample_rate=SAMPLE_RATE):
+    """Writes interleaved 16-bit samples in the raw PCM format of the example
+    decoder plug-in of docs/plugins.md to NAME.pcm: the magic bytes
+    "RAWPCM16", the sample rate, the channel count and 2 bytes of zero, then
+    the samples."""
+    data = bytearray(b"RAWPCM16" + struct.pack("<IHH", sample_rate, channels, 0))
+    for value in values:
+        data += int(round(quantize(value, 16) * 32768)).to_bytes(2, "little", signed=True)
+    (FOLDER / (name + ".pcm")).write_bytes(bytes(data))
+
+
+# The same tone in the raw PCM format: it plays as event_tone_stereo.
+write_raw_pcm("input_tone_16bit_mono", 1, tone)
+
 # A stop after 4800 frames with a fade of 0.05 seconds (2400 frames): the
 # volume goes down in a straight line and is 0 at the last frame of the fade.
 STOP_FRAME = 4800
@@ -101,6 +116,28 @@ faded = tone_played[:STOP_FRAME] + [
     tone_played[STOP_FRAME + k] * (FADE_FRAMES - 1 - k) / FADE_FRAMES for k in range(FADE_FRAMES)
 ]
 write_float_wav("event_stop_fade_stereo", 2, mono_to_stereo(faded, 9600))
+
+
+def bit_crush(values, bits, downsample):
+    """The example bit-crusher of docs/plugins.md: it rounds each sample to
+    2^(bits - 1) steps for one unit and keeps each value for `downsample`
+    frames. The rounding is exact in 32-bit floats too, as the steps are a
+    power of 2 and the samples have 16 bits."""
+    steps = 2.0 ** (bits - 1)
+    crushed = []
+    held = 0.0
+    for index, value in enumerate(values):
+        if index % downsample == 0:
+            held = math.floor(value * steps + 0.5) / steps
+        crushed.append(held)
+    return crushed
+
+
+# The tone through the example bit-crusher on its bus, with 4 bits and each
+# value kept for 6 frames. The effect also runs on the silence after the
+# tone.
+write_float_wav("plugin_bit_crusher_tone_stereo", 2,
+                mono_to_stereo(bit_crush(tone_played + [0.0] * 2400, 4, 6), 14400))
 
 # ---------------------------------------------------------------------------
 # The resampler: 4-point, 3rd-order Hermite interpolation (the x-form of

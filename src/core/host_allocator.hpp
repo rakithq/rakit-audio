@@ -79,6 +79,31 @@ class HostAllocator {
         deallocate(static_cast<void*>(memory), count * sizeof(T), alignof(T), tag);
     }
 
+    // A block of `size` bytes with `alignment`, which must be a power of
+    // two, for memory of plug-ins.
+    [[nodiscard]] std::expected<void*, Error>
+    allocate_block(std::size_t size, std::size_t alignment, rkau_memory_tag tag) const noexcept {
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            return std::unexpected(Error::invalid_argument);
+        }
+        void* memory = allocate(size, alignment, tag);
+        if (memory == nullptr) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (reinterpret_cast<std::uintptr_t>(memory) % alignment != 0) {
+            deallocate(memory, size, alignment, tag);
+            return std::unexpected(Error::invalid_argument);
+        }
+        return memory;
+    }
+
+    // Releases a block from allocate_block() with the same size, alignment
+    // and tag.
+    void deallocate_block(void* memory, std::size_t size, std::size_t alignment,
+                          rkau_memory_tag tag) const noexcept {
+        deallocate(memory, size, alignment, tag);
+    }
+
   private:
     // Memory for `count` objects of T. Gives Error::out_of_memory when the
     // host has no memory or the size does not fit in size_t, and

@@ -384,8 +384,8 @@ InstancePool::RankCounts InstancePool::rank_instances(std::span<const float> bus
             .loudness = instance.replaced ? -1.0F : volume * margin,
             .priority = instance.start.rules.priority,
         };
-        if (instance.start.voice.sound->kind == SourceKind::vorbis) {
-            // The first one that is not Vorbis makes place for it.
+        if (needs_decoder(instance.start.voice.sound->kind)) {
+            // The first one that needs no decoder makes place for it.
             ranks_[counts.all] = ranks_[counts.vorbis];
             ranks_[counts.vorbis] = rank;
             ++counts.vorbis;
@@ -509,7 +509,7 @@ VoiceStart InstancePool::voice_values(const Instance& instance) const noexcept {
 }
 
 bool InstancePool::take_decoder(Instance& instance) noexcept {
-    return instance.start.voice.sound->kind != SourceKind::vorbis ||
+    return !needs_decoder(instance.start.voice.sound->kind) ||
            sources_->reserve_decoder(instance.source) ||
            (release_kept_decoder() && sources_->reserve_decoder(instance.source));
 }
@@ -605,9 +605,9 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
     // For the next time that it is virtual: the new pitch can come in the
     // same update as the voice.
     voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
-    // Only a Vorbis file has reader memory.
+    // Only a Vorbis file and a file of a decoder plug-in have reader memory.
     const bool keeps_reader =
-        plan.sound->kind != SourceKind::vorbis || instance.source.decoder != SourceTicket::none;
+        !needs_decoder(plan.sound->kind) || instance.source.decoder != SourceTicket::none;
     if (!take_decoder(instance)) {
         return PendingStep::wait;
     }

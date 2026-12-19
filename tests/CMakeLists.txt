@@ -38,6 +38,11 @@ if(NOT WIN32)
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
+    # The code of docs/plugins.md is the code of the example plug-ins that
+    # the C API tests compile.
+    add_test(NAME rakit_docs_examples_test
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-doc-examples.sh docs/plugins.md
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endif()
 
 # Test of the changelog script, in a new git repository. It needs a POSIX
@@ -92,6 +97,11 @@ rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/adpcm_tests.cpp
         capi/context_tests.cpp
+        capi/decoder_plugin_tests.cpp
+        capi/effect_plugin_tests.cpp
+        capi/plugin_golden_tests.cpp
+        plugins/bit_crusher.c
+        plugins/raw_pcm.c
         capi/event_tests.cpp
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp
@@ -117,7 +127,8 @@ target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 # There is no debug interface yet: the stream tests read the underrun count
 # of the core through src/capi/capi.hpp.
-target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
 
 # The stress test of the two thread roles. CI runs it with ThreadSanitizer
 # too (the ci-tsan preset builds and runs only this test).

@@ -9,7 +9,9 @@
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
 #include "core/markers.hpp"
+#include "core/plugins.hpp"
 #include "core/stream_ring.hpp"
+#include "rakit_audio.h"
 
 #include <array>
 #include <cstddef>
@@ -29,7 +31,14 @@ enum class SourceKind : std::uint8_t {
     stream,
     // An IMA ADPCM WAV file in memory that decodes while it plays.
     ima,
+    // A file in memory that a decoder plug-in decodes while it plays.
+    plugin,
 };
+
+// True for a kind whose real voices need a decoder slot.
+[[nodiscard]] constexpr bool needs_decoder(SourceKind kind) noexcept {
+    return kind == SourceKind::vorbis || kind == SourceKind::plugin;
+}
 
 // The samples of an IMA ADPCM WAV file in memory.
 struct ImaSound {
@@ -38,6 +47,14 @@ struct ImaSound {
     // the end.
     std::string_view samples;
     std::uint64_t frame_count = 0;
+};
+
+// A file in memory of a decoder plug-in.
+struct PluginSound {
+    const DecoderType* type = nullptr;
+    rkau_decoder_info info{};
+    // The encoded audio.
+    std::string_view data;
 };
 
 // What a loaded sound gives to a play: its kind and where its data is. The
@@ -52,6 +69,8 @@ struct SoundData {
     std::string_view path;
     // For ima.
     ImaSound ima;
+    // For plugin.
+    const PluginSound* plugin = nullptr;
     // The marker points of the sound.
     std::span<const MarkerPoint> markers;
 };
@@ -60,9 +79,12 @@ struct SoundData {
 struct SourceStart {
     SourceKind kind = SourceKind::decoded;
     const codec::DecodedSound* decoded = nullptr;
-    // For vorbis: the file, and the memory of its reader.
+    // For vorbis: the file, and the memory of its reader. For plugin: the
+    // memory of the voice, empty for a virtual voice.
     const codec::VorbisFile* vorbis = nullptr;
     std::span<std::byte> reader_memory;
+    // For plugin: the sound, which does not move while it plays.
+    const PluginSound* plugin = nullptr;
     // For stream: the stream, ready to play.
     StreamSlot* stream = nullptr;
     // For ima: the sound, which does not move while it plays.
@@ -80,12 +102,15 @@ struct SourceStart {
         return source.stream->sample_rate;
     case SourceKind::ima:
         return source.ima->format.sample_rate;
+    case SourceKind::plugin:
+        return source.plugin->info.sample_rate;
     }
     return 0;
 }
 
 // The frames of one pass of the sound of `source`: 0 for a Vorbis stream,
-// whose length only its end tells.
+// whose length only its end tells, and for a stream of a decoder plug-in
+// that does not tell it.
 [[nodiscard]] inline std::uint64_t frame_count_of(const SourceStart& source) noexcept {
     switch (source.kind) {
     case SourceKind::decoded:
@@ -93,9 +118,11 @@ struct SourceStart {
     case SourceKind::ima:
         return source.ima->frame_count;
     case SourceKind::stream:
-        return source.stream->format == StreamFormat::wav ? source.stream->frame_count : 0;
+        return source.stream->format == StreamFormat::vorbis ? 0 : source.stream->frame_count;
     case SourceKind::vorbis:
         return source.vorbis->frame_count();
+    case SourceKind::plugin:
+        return source.plugin->info.frame_count;
     }
     return 0;
 }
@@ -187,6 +214,16 @@ class VoiceSource {
     void seek_ima(std::uint64_t frame) noexcept;
     [[nodiscard]] Read read_stream_wav(Frame& out) noexcept;
     [[nodiscard]] Read read_stream_ima(Frame& out) noexcept;
+    // Decodes the next frames of a decoder plug-in, when the last ones are
+    // used.
+    [[nodiscard]] Read next_plugin_frames() noexcept;
+    [[nodiscard]] Read decode_plugin_file() noexcept;
+    [[nodiscard]] Read decode_plugin_stream() noexcept;
+    // Takes `count` frames of the decoder plug-in, after the frames to skip.
+    void set_plugin_frames(std::uint32_t count) noexcept;
+    // Makes the voice of a decoder plug-in ready for the frame `frame` of a
+    // pass.
+    void seek_plugin(std::uint64_t frame) noexcept;
     // The next frame of the IMA ADPCM block that the reader is in.
     void ima_frame(Frame& out) noexcept;
     void set_packet(const codec::VorbisPacket& packet) noexcept;
@@ -237,6 +274,18 @@ class VoiceSource {
     codec::ImaBlockReader ima_;
     std::uint32_t ima_frames_left_ = 0;
     std::uint32_t ima_block_size_ = 0;
+
+    // plugin, also for a stream: the decoder, the voice memory, and the
+    // frames that the plug-in gave, in packet_frames_ and packet_index_.
+    const DecoderType* plugin_type_ = nullptr;
+    const rkau_decoder_info* plugin_info_ = nullptr;
+    void* plugin_voice_ = nullptr;
+    float* plugin_frames_ = nullptr;
+    // The frames that the next decodes drop after a seek.
+    std::uint64_t plugin_skip_ = 0;
+    // The encoded audio of a file in memory, and the next byte.
+    std::string_view plugin_data_;
+    std::size_t plugin_cursor_ = 0;
 
     // stream
     codec::VorbisDecoder decoder_;

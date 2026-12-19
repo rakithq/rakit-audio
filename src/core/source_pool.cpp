@@ -7,6 +7,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/markers.hpp"
+#include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -145,6 +146,31 @@ std::expected<std::uint64_t, Prepare> read_wav_header(std::string_view bytes, St
     return layout->data_offset;
 }
 
+// Opens a stream of a decoder plug-in from the start of its file, and gives
+// the offset of its encoded audio. The audio must start in `bytes`, the
+// first blocks of the ring: the stream plays from there.
+std::expected<std::uint64_t, Prepare> read_plugin_header(DecoderType& type, std::string_view bytes,
+                                                         std::span<std::byte> memory,
+                                                         StreamSlot& slot,
+                                                         StreamReader& reader) noexcept {
+    rkau_decoder_info info{};
+    if (!type.open(bytes, reader.file_size, info) || type.slot_size() > memory.size() ||
+        info.data_offset > bytes.size()) {
+        return std::unexpected(Prepare::failed);
+    }
+    slot.format = StreamFormat::plugin;
+    slot.plugin = &type;
+    slot.plugin_info = info;
+    slot.plugin_memory = memory;
+    slot.frame_count = info.frame_count;
+    slot.data_end = info.data_offset + info.data_size;
+    slot.channel_count = info.channel_count;
+    slot.sample_rate = info.sample_rate;
+    reader.loop_start = info.data_offset;
+    reader.loop_end = slot.data_end;
+    return info.data_offset;
+}
+
 // Sends reads into the empty blocks of a stream, in ring order, until a
 // block is not empty, the file has no more bytes, or the host takes no more
 // reads.
@@ -185,8 +211,9 @@ void send_reads(StreamCalls& host, const StreamSlot& slot, StreamReader& reader)
 } // namespace
 
 SourcePool::SourcePool(const SourceMemory& memory, StreamCalls& streams,
-                       std::uint32_t max_stream_markers) noexcept
-    : memory_(memory), host_(&streams), max_stream_markers_(max_stream_markers) {
+                       std::uint32_t max_stream_markers, const PluginRegistry& plugins) noexcept
+    : memory_(memory), host_(&streams), plugins_(&plugins),
+      max_stream_markers_(max_stream_markers) {
     // Free lists that give the lowest index first.
     for (std::size_t index = memory_.free_decoders.size(); index-- > 0;) {
         memory_.free_decoders[free_decoder_count_++] = static_cast<std::uint32_t>(index);
@@ -238,7 +265,9 @@ SourcePool::prepare(const SourceTicket& ticket, const SoundData& sound, bool loo
         start.ima = &sound.ima;
         return start;
     case SourceKind::vorbis:
+    case SourceKind::plugin:
         start.vorbis = sound.vorbis;
+        start.plugin = sound.plugin;
         if (ticket.decoder != SourceTicket::none) {
             start.reader_memory = memory_.decoders.subspan(
                 std::size_t{ticket.decoder} * memory_.decoder_stride, memory_.decoder_stride);
@@ -324,18 +353,39 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket)
     // More bytes can come when the file and the ring have room for them.
     const bool can_grow =
         *prefix < reader.file_size && *prefix < std::size_t{slot.block_size} * slot.blocks.size();
+    const std::span<std::byte> decoder_memory = memory_.stream_decoders.subspan(
+        std::size_t{ticket.stream} * memory_.stream_decoder_stride, memory_.stream_decoder_stride);
+    if (plugins_->may_decode(reader.path)) {
+        // A decoder plug-in gets the bytes of the whole ring, or the whole
+        // file.
+        if (can_grow) {
+            return std::unexpected(Prepare::wait);
+        }
+        if (DecoderType* type = plugins_->find_decoder(reader.path, bytes); type != nullptr) {
+            const std::expected<std::uint64_t, Prepare> header =
+                read_plugin_header(*type, bytes, decoder_memory, slot, reader);
+            if (!header) {
+                return std::unexpected(header.error());
+            }
+            slot.start_block = static_cast<std::uint32_t>(*header / slot.block_size);
+            slot.start_offset = static_cast<std::uint32_t>(*header % slot.block_size);
+            if (slot.start_block > 0 && slot.start_offset == 0) {
+                // The audio starts at the end of the block before, as for
+                // the built-in formats.
+                --slot.start_block;
+                slot.start_offset = slot.block_size;
+            }
+            reader.header_read = true;
+            return {};
+        }
+    }
     constexpr std::size_t magic_size = 4;
     if (bytes.size() < magic_size) {
         return std::unexpected(can_grow ? Prepare::wait : Prepare::failed);
     }
     const std::expected<std::uint64_t, Prepare> header =
-        codec::is_ogg(bytes)
-            ? read_vorbis_header(bytes,
-                                 memory_.stream_decoders.subspan(std::size_t{ticket.stream} *
-                                                                     memory_.stream_decoder_stride,
-                                                                 memory_.stream_decoder_stride),
-                                 slot, reader)
-            : read_wav_header(bytes, slot, reader);
+        codec::is_ogg(bytes) ? read_vorbis_header(bytes, decoder_memory, slot, reader)
+                             : read_wav_header(bytes, slot, reader);
     if (!header) {
         return std::unexpected(header.error() == Prepare::wait && !can_grow ? Prepare::failed
                                                                             : header.error());

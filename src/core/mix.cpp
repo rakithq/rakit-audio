@@ -8,6 +8,7 @@
 #include "core/host_allocator.hpp"
 #include "core/mix_data.hpp"
 #include "core/mix_names.hpp"
+#include "core/plugins.hpp"
 #include "data/mix_reader.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
@@ -24,9 +25,9 @@
 
 namespace rakit::audio {
 
-Mix::Mix(const HostAllocator& allocator, std::uint32_t sample_rate,
-         std::uint32_t channel_count) noexcept
-    : allocator_(allocator),
+Mix::Mix(const HostAllocator& allocator, std::uint32_t sample_rate, std::uint32_t channel_count,
+         PluginRegistry& plugins) noexcept
+    : allocator_(allocator), plugins_(&plugins),
       format_{
           .sample_rate = static_cast<double>(sample_rate),
           .channel_count = channel_count,
@@ -75,8 +76,8 @@ std::expected<void, Error> Mix::load_data(std::string_view path, const rkau_file
         return std::unexpected(document.error());
     }
     data::MixDefinition definition(allocator_, RKAU_MEMORY_TAG_TEMPORARY);
-    if (const std::expected<void, Error> read =
-            data::read_mix_file(document->root(), format_.sample_rate, sink, definition);
+    if (const std::expected<void, Error> read = data::read_mix_file(
+            document->root(), format_.sample_rate, plugins_->effect_types(), sink, definition);
         !read) {
         return read;
     }
@@ -96,6 +97,8 @@ std::expected<void, Error> Mix::load_data(std::string_view path, const rkau_file
                                            .snapshot_names = &snapshot_names_,
                                            .sent = sent_,
                                            .last = data_,
+                                           .effect_types = plugins_->effect_types(),
+                                           .sink = &sink,
                                        });
             });
     if (!made) {
