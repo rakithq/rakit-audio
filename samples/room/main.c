@@ -11,8 +11,9 @@
  * The program reads all of its files next to its program file, through two
  * desktop file watches: one for the audio context (events.toml, mix.toml and
  * the sounds) and one for the UI (room.html, room.css and the fonts). Save a
- * file while the room runs, and the change applies at once. A file with an
- * error keeps the old data, and the hot reload panel shows the error.
+ * file while the room runs, and the change applies at once. An event or mix
+ * file with an error keeps the old data, and the hot reload panel shows the
+ * error.
  *
  *   room           opens the window; close it or press Esc to stop
  *   room --auto    runs a tour of all parts on a timer with no window, then
@@ -97,8 +98,13 @@ static void report_audio(void* user_data, const rkau_diagnostic* diagnostic) {
             diagnostic->severity == RKAU_SEVERITY_ERROR ? "error" : "warning",
             (int)diagnostic->file_length, diagnostic->file, (unsigned)diagnostic->line,
             (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
-    room_show_problem((room_state*)user_data, diagnostic);
+    room_show_problem((room_state*)user_data, diagnostic->file, diagnostic->file_length,
+                      diagnostic);
 }
+
+/* The files of the UI load again together, so their problems are one row
+ * of the hot reload panel. */
+static const char ui_files[] = "room.html or room.css";
 
 /* The same for a file of the UI. */
 static void report_ui(void* user_data, const rkui_diagnostic* diagnostic) {
@@ -113,7 +119,11 @@ static void report_ui(void* user_data, const rkui_diagnostic* diagnostic) {
     same.column = diagnostic->column;
     same.message = diagnostic->message;
     same.message_length = diagnostic->message_length;
-    report_audio(user_data, &same);
+    SDL_Log("%s: %.*s:%u:%u: %.*s",
+            diagnostic->severity == RKUI_SEVERITY_ERROR ? "error" : "warning",
+            (int)diagnostic->file_length, diagnostic->file, (unsigned)diagnostic->line,
+            (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
+    room_show_problem((room_state*)user_data, ui_files, sizeof(ui_files) - 1, &same);
 }
 
 /* ---- Host side: audio files and streams ---- */
@@ -353,23 +363,22 @@ static void stop_ui(ui_host* ui) {
 /* Gives the saved UI files to the context. While room.html does not load, a
  * saved file loads it again. */
 static void reload_ui_files(ui_host* ui, room_state* room) {
-    static const char files[] = "room.html or room.css";
     uint32_t changed = 0;
     const rkui_result result = rkui_desktop_watch_poll(ui->watch, ui->context, &changed);
     if (result != RKUI_OK) {
         SDL_Log("a saved UI file has an error: the old page stays");
-        room_show_reload(room, files, sizeof(files) - 1, 0);
+        room_show_reload(room, ui_files, sizeof(ui_files) - 1, 0);
         return;
     }
     if (changed == 0) {
         return;
     }
     if (ui->document == 0 && !load_page(ui)) {
-        room_show_reload(room, files, sizeof(files) - 1, 0);
+        room_show_reload(room, ui_files, sizeof(ui_files) - 1, 0);
         return;
     }
     SDL_Log("loaded again: %u UI file(s)", (unsigned)changed);
-    room_show_reload(room, files, sizeof(files) - 1, 1);
+    room_show_reload(room, ui_files, sizeof(ui_files) - 1, 1);
 }
 
 /* ---- The frame ---- */

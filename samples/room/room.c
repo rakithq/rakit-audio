@@ -57,6 +57,51 @@ static double clamp(double value, double low, double high) {
     return value < low ? low : (value > high ? high : value);
 }
 
+/* ---- The problems of the files ---- */
+
+/* The row of `source`, or a free row, or NULL when all rows have problems of
+ * other files. */
+static room_problem* find_problem(room_state* room, const char* source, size_t source_length) {
+    room_problem* free_row = NULL;
+    size_t index;
+    for (index = 0; index < ROOM_PROBLEM_FILES; ++index) {
+        room_problem* slot = &room->problems[index];
+        if (!slot->used) {
+            free_row = free_row == NULL ? slot : free_row;
+        } else if (strlen(slot->source) == source_length &&
+                   memcmp(slot->source, source, source_length) == 0) {
+            return slot;
+        }
+    }
+    return free_row;
+}
+
+/* Puts the first problem in the panel, with the number of the other files
+ * that have one. */
+static void show_problems(room_state* room) {
+    const room_problem* first = NULL;
+    int others = 0;
+    size_t index;
+    for (index = 0; index < ROOM_PROBLEM_FILES; ++index) {
+        if (room->problems[index].used) {
+            if (first == NULL) {
+                first = &room->problems[index];
+            } else {
+                ++others;
+            }
+        }
+    }
+    if (first == NULL) {
+        copy_text(room->problem, sizeof(room->problem), "No problems", 11);
+    } else if (others == 0) {
+        copy_text(room->problem, sizeof(room->problem), first->text, strlen(first->text));
+    } else {
+        /* The text of the first problem gives room to the count. */
+        snprintf(room->problem, sizeof(room->problem), "%.280s (and %d more %s)", first->text,
+                 others, others == 1 ? "file" : "files");
+    }
+}
+
 /* ---- Start ---- */
 
 static int find_event(room_state* room, const char* name, rkau_event_id* out_event) {
@@ -112,9 +157,7 @@ int room_start(room_state* room, rkau_context* audio) {
     room->fly_speed = 16.0;
     room->path_size = 18.0;
     copy_text(room->reload_status, sizeof(room->reload_status), "Watching the files", 18);
-    if (room->file_problems == 0) {
-        copy_text(room->problem, sizeof(room->problem), "No problems", 11);
-    }
+    show_problems(room);
 
     ok = find_event(room, "music", &room->music_event) &&
          find_event(room, "step", &room->step_event) &&
@@ -523,6 +566,7 @@ static void read_debug_data(room_state* room) {
 
 void room_update(room_state* room, float delta_time) {
     const double dt = delta_time > 0.0f ? (double)delta_time : 0.0;
+    size_t index;
     apply_controls(room);
     /* A paused game does not walk or move: its sounds wait on the paused
      * bus. */
@@ -537,6 +581,11 @@ void room_update(room_state* room, float delta_time) {
     if (room->debug_wait <= 0.0) {
         room->debug_wait = DEBUG_INTERVAL;
         read_debug_data(room);
+    }
+    /* The problems of this frame are old for the reloads of the next
+     * frames. */
+    for (index = 0; index < ROOM_PROBLEM_FILES; ++index) {
+        room->problems[index].fresh = false;
     }
 }
 
@@ -578,23 +627,61 @@ void room_notify(void* user_data, const rkau_notification* notification) {
     }
 }
 
-void room_show_problem(room_state* room, const rkau_diagnostic* diagnostic) {
-    snprintf(room->problem, sizeof(room->problem), "%s: %.*s:%u:%u: %.*s",
-             diagnostic->severity == RKAU_SEVERITY_ERROR ? "Error" : "Warning",
-             (int)diagnostic->file_length, diagnostic->file, (unsigned)diagnostic->line,
-             (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
+void room_show_problem(room_state* room, const char* source, size_t source_length,
+                       const rkau_diagnostic* diagnostic) {
+    room_problem* slot = find_problem(room, source, source_length);
+    const char* file = diagnostic->file;
+    size_t file_length = diagnostic->file_length;
+    size_t message_length = 0;
+    size_t index;
+    /* The panel shows the name of the file with no folder, and the first
+     * line of the message. */
+    for (index = 0; index < diagnostic->file_length; ++index) {
+        if (diagnostic->file[index] == '/' || diagnostic->file[index] == '\\') {
+            file = diagnostic->file + index + 1;
+            file_length = diagnostic->file_length - index - 1;
+        }
+    }
+    while (message_length < diagnostic->message_length &&
+           diagnostic->message[message_length] != '\n') {
+        ++message_length;
+    }
+    if (slot == NULL) {
+        /* All rows have problems: the last one gives its place. */
+        slot = &room->problems[ROOM_PROBLEM_FILES - 1];
+    }
+    if (!slot->used) {
+        copy_text(slot->source, sizeof(slot->source), source, source_length);
+    }
+    snprintf(slot->text, sizeof(slot->text), "%s: %.*s:%u:%u: %.*s",
+             diagnostic->severity == RKAU_SEVERITY_ERROR ? "Error" : "Warning", (int)file_length,
+             file, (unsigned)diagnostic->line, (unsigned)diagnostic->column, (int)message_length,
+             diagnostic->message);
+    slot->used = true;
+    slot->fresh = true;
     ++room->file_problems;
-    room->new_problem = true;
+    show_problems(room);
 }
 
-void room_show_reload(room_state* room, const char* path, size_t path_length, int loaded) {
+void room_show_reload(room_state* room, const char* source, size_t source_length, int loaded) {
+    char quoted[100];
+    size_t index;
     snprintf(room->reload_status, sizeof(room->reload_status), "%s %.*s",
-             loaded ? "Loaded again:" : "Kept the old data of", (int)path_length, path);
-    /* A load with no warning clears the problem of an earlier load. */
-    if (loaded && !room->new_problem) {
-        copy_text(room->problem, sizeof(room->problem), "No problems", 11);
+             loaded ? "Loaded again:" : "Kept the old data of", (int)source_length, source);
+    /* A warning about a sound file names it in quotes, and is a problem of
+     * the event file: a load of the sound file with no new problem fixes it
+     * too. */
+    snprintf(quoted, sizeof(quoted), "'%.*s'", (int)source_length, source);
+    for (index = 0; index < ROOM_PROBLEM_FILES; ++index) {
+        room_problem* slot = &room->problems[index];
+        const bool same = strlen(slot->source) == source_length &&
+                          memcmp(slot->source, source, source_length) == 0;
+        if (loaded && slot->used && !slot->fresh && (same || strstr(slot->text, quoted) != NULL)) {
+            slot->used = false;
+        }
+        slot->fresh = false;
     }
-    room->new_problem = false;
+    show_problems(room);
 }
 
 /* ---- The UI model ---- */

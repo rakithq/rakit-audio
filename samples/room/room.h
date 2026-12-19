@@ -24,6 +24,8 @@ extern "C" {
 
 /* The rows of the voice list in the debug panel, at most. */
 #define ROOM_VOICE_ROWS 10
+/* The files that can have a problem in the hot reload panel at one time. */
+#define ROOM_PROBLEM_FILES 8
 /* The buses that the debug panel shows with a level meter. */
 #define ROOM_METERS 7
 
@@ -59,6 +61,17 @@ typedef struct room_voice_row {
     char loudness[16];
     char distance[16];
 } room_voice_row;
+
+/* The last problem of a file (or of a group of files that load together),
+ * until the file loads again with no problem. */
+typedef struct room_problem {
+    char source[96];
+    char text[320];
+    bool used;
+    /* The problem came in this frame, before the call of room_show_reload
+     * for its file: that reload does not clear it. */
+    bool fresh;
+} room_problem;
 
 /* A level meter of a bus: the widths of the bars in percent of the meter
  * (-60 dB to 0 dB), and the peak as text. */
@@ -106,8 +119,7 @@ typedef struct room_state {
     int file_problems;
     /* The subtitles that showed since the start. */
     int subtitles_shown;
-    /* A problem came after the last call of room_show_reload. */
-    bool new_problem;
+    room_problem problems[ROOM_PROBLEM_FILES];
     /* Writes a line to the log of the program; NULL for no log. */
     void (*log)(void* user_data, const char* text);
     void* log_user_data;
@@ -166,12 +178,17 @@ void room_update(room_state* room, float delta_time);
  * user data is the room. */
 void room_notify(void* user_data, const rkau_notification* notification);
 
-/* Shows a warning or an error of a file in the hot reload panel. */
-void room_show_problem(room_state* room, const rkau_diagnostic* diagnostic);
+/* Shows a warning or an error of a file in the hot reload panel. `source`
+ * names the file, or the group of files, that loads again to fix it: the
+ * same text that room_show_reload gets. The panel keeps the problem until
+ * `source` loads again with no problem. */
+void room_show_problem(room_state* room, const char* source, size_t source_length,
+                       const rkau_diagnostic* diagnostic);
 
-/* Shows the result of a reload of the file at `path` in the hot reload
- * panel. */
-void room_show_reload(room_state* room, const char* path, size_t path_length, int loaded);
+/* Shows the result of a reload of `source` in the hot reload panel. A load
+ * with no new problem clears the problems of `source`, and the warnings that
+ * name `source` as a sound file. */
+void room_show_reload(room_state* room, const char* source, size_t source_length, int loaded);
 
 #ifdef __cplusplus
 }
