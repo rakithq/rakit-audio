@@ -40,8 +40,9 @@ rules 7.2).
    the rate of the render calls, and a short peak stays in the window.
 6. The published values are 64-bit atomic words with a sequence count (a
    sequence lock). The audio thread writes with no wait. A read on the game
-   thread tries again when a write was in progress, and gives zeros when
-   all tries fail. All shared values are atomic, so ThreadSanitizer checks
+   thread tries again when a write was in progress. When all tries fail,
+   it gives the values of its last read, which it keeps in memory of its
+   own, so a read never gives zeros that look like silence. All shared values are atomic, so ThreadSanitizer checks
    them.
 7. A bus level is the peak and the RMS of each output channel, as linear
    amplitudes, at the output of the bus: after its filters, reverb,
@@ -56,7 +57,7 @@ rules 7.2).
    position. The names are pointers into the memory of the library, valid
    until the next load of their file. The host gives an array and its
    capacity, and gets the count of all rows.
-9. The memory of the bus levels (about 50 KB) comes from the host at the
+9. The memory of the bus levels (about 70 KB) comes from the host at the
    first `rkau_debug_enable` that turns them on, and stays until the
    context is destroyed. A game that never turns them on never pays for
    them.

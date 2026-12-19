@@ -173,13 +173,14 @@ if(TARGET rakit_audio_sdl3)
 endif()
 
 # Module seams: the TOML parser, the event reader, the decoders and the
-# resampler.
+# resampler, the debug data.
 rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/adpcm_tests.cpp
         codec/vorbis_tests.cpp
         codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
+        core/debug_data_tests.cpp
         core/effects_tests.cpp
         core/panner_tests.cpp
         core/resampler_tests.cpp

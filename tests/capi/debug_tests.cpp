@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -156,6 +157,27 @@ TEST_CASE("debug pools: decoders and streams in use") {
     CHECK(streams.peak_used == 1);
 }
 
+TEST_CASE("debug pools: a stream that stops before its start frees its stream") {
+    Scene scene(Limits{.voices = 8, .instances = 8, .streams = 3}, loops);
+    REQUIRE(scene.ok());
+    const rkau_instance stream = scene.play("stream");
+    scene.stop(stream);
+    scene.run(2048);
+    CHECK(pool_of(scene.get(), RKAU_DEBUG_POOL_STREAMS).used == 0);
+}
+
+TEST_CASE("debug pools: the bytes of all pools are the pool and stream memory") {
+    Scene scene(Limits{.voices = 8, .instances = 8, .streams = 3}, loops);
+    REQUIRE(scene.ok());
+    std::uint64_t bytes = 0;
+    for (rkau_debug_pool pool = RKAU_DEBUG_POOL_INSTANCES; pool <= RKAU_DEBUG_POOL_MARKERS;
+         ++pool) {
+        bytes += pool_of(scene.get(), pool).bytes;
+    }
+    CHECK(bytes == memory_of(scene.get(), RKAU_MEMORY_TAG_POOL).current_bytes +
+                       memory_of(scene.get(), RKAU_MEMORY_TAG_STREAM).current_bytes);
+}
+
 TEST_CASE("debug pools: the bytes of a pool grow with its size") {
     Scene small(Limits{.instances = 8}, loops);
     Scene large(Limits{.instances = 16}, loops);
@@ -239,9 +261,9 @@ rkau_debug_render_times render_times_of(const rkau_context* context) {
 TEST_CASE("debug render times: last call, and average and max of a 100 ms window") {
     MixContext mix;
     REQUIRE(mix.get() != nullptr);
-    // Each render call starts 1 ms after the last one and takes 100 or
-    // 300 microseconds.
-    StepClock clock{.steps = {1000000, 100000, 1000000, 300000}};
+    // Each render call starts 1 ms after the last one and takes 300 or
+    // 100 microseconds.
+    StepClock clock{.steps = {1000000, 300000, 1000000, 100000}};
     const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_RENDER_TIMES);
     REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
     // Off until the next update.
@@ -257,13 +279,36 @@ TEST_CASE("debug render times: last call, and average and max of a 100 ms window
     mix.skip(512);
     const rkau_debug_render_times times = render_times_of(mix.get());
     CHECK(times.last_frames == 512);
-    CHECK(std::abs(times.last_microseconds - 300.0F) < 0.01F);
+    CHECK(std::abs(times.last_microseconds - 100.0F) < 0.01F);
     CHECK(times.window_calls == 10);
     CHECK(std::abs(times.average_microseconds - 200.0F) < 0.01F);
     CHECK(std::abs(times.max_microseconds - 300.0F) < 0.01F);
     // 512 frames are 10.667 ms of output.
     CHECK(std::abs(times.average_load - 0.01875F) < 1e-5F);
     CHECK(std::abs(times.max_load - 0.028125F) < 1e-5F);
+}
+
+TEST_CASE("debug render times start a new window with a new clock") {
+    MixContext mix;
+    REQUIRE(mix.get() != nullptr);
+    StepClock first{.steps = {1000, 50000}};
+    StepClock second{.steps = {1000, 50000}};
+    rkau_debug_desc desc = first.desc(RKAU_DEBUG_RENDER_TIMES);
+    REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    mix.update();
+    for (int call = 0; call < 5; ++call) {
+        mix.skip(512);
+    }
+    desc = second.desc(RKAU_DEBUG_RENDER_TIMES);
+    REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    mix.update();
+    // The window counts only the calls with the new clock.
+    for (int call = 0; call < 9; ++call) {
+        mix.skip(512);
+    }
+    CHECK(render_times_of(mix.get()).window_calls == 0);
+    mix.skip(512);
+    CHECK(render_times_of(mix.get()).window_calls == 10);
 }
 
 TEST_CASE("debug render times stay at their last values after the part is off") {
@@ -455,15 +500,17 @@ TEST_CASE("debug voices: count past the capacity, paused bus, and play positions
     static_cast<void>(scene.play("step"));
     scene.pause("music", true);
     scene.run(4800);
-    std::vector<rkau_debug_voice> rows(2);
+    std::vector<rkau_debug_voice> rows(3);
     rows[0].struct_size = sizeof(rkau_debug_voice);
-    rows[1].instance = 77;
+    rows[2].instance = 77;
     std::uint32_t count = 0;
-    REQUIRE(rkau_debug_get_voices(scene.get(), rows.data(), 1, &count) == RKAU_OK);
+    REQUIRE(rkau_debug_get_voices(scene.get(), rows.data(), 2, &count) == RKAU_OK);
     CHECK(count == 3);
     CHECK(rows[0].loudness_db == RKAU_DEBUG_SILENCE_DB);
-    CHECK(rows[0].play_seconds == 0.0);
-    CHECK(rows[1].instance == 77);
+    // The step plays, but play positions are off.
+    CHECK(rows[1].state == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(rows[1].play_seconds == 0.0);
+    CHECK(rows[2].instance == 77);
     REQUIRE(rkau_debug_get_voices(scene.get(), nullptr, 0, &count) == RKAU_OK);
     CHECK(count == 3);
 }
@@ -504,6 +551,73 @@ TEST_CASE("debug voices: play positions of sounds that decode while they play") 
     for (const rkau_debug_voice& row : rows) {
         CHECK(std::abs(row.play_seconds - 0.1) < 0.011);
     }
+}
+
+TEST_CASE("debug voices: the play position of a Vorbis stream starts again at a loop") {
+    Scene scene(Limits{.voices = 4, .instances = 8},
+                "[events.music]\nsounds = ['loop.ogg']\nload = 'stream'\nloop = true\n");
+    REQUIRE(scene.ok());
+    StepClock clock{.steps = {1000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_PLAY_POSITIONS);
+    REQUIRE(rkau_debug_enable(scene.get(), &desc) == RKAU_OK);
+    scene.play("music");
+    REQUIRE(scene.last() == RKAU_OK);
+    // loop.ogg has 12000 frames at 48 kHz: after 30000 frames, the third
+    // pass is at 6000.
+    scene.run(30000);
+    const std::vector<rkau_debug_voice> rows = voices_of(scene.get(), 8);
+    REQUIRE(rows.size() == 1);
+    CHECK(std::abs(rows[0].play_seconds - 0.125) < 0.011);
+}
+
+namespace {
+
+// Reads the bus names of the voice list at each diagnostic.
+struct BusNamesAtDiagnostics {
+    rkau_context* context = nullptr;
+    std::vector<std::string> names;
+
+    static void report(void* user_data, const rkau_diagnostic* /*diagnostic*/) {
+        auto* self = static_cast<BusNamesAtDiagnostics*>(user_data);
+        if (self->context == nullptr) {
+            return;
+        }
+        for (const rkau_debug_voice& row : voices_of(self->context, 4)) {
+            self->names.emplace_back(row.bus_name, row.bus_name_length);
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("debug voices in a diagnostic of a mix reload name the bus of the instance") {
+    rakit::test::TestHost host;
+    host.files.add("tone.wav", rakit::test::flat_wav(48000, 0.5));
+    host.files.add("events.toml", "[events.tone]\nsounds = ['tone.wav']\nbus = 'music'\n");
+    host.files.add("mix.toml", "[bus.music]\n[bus.sfx]\n");
+    BusNamesAtDiagnostics reader;
+    rkau_context_desc desc = host.context_desc();
+    desc.diagnostics =
+        rkau_diagnostic_callback{.user_data = &reader, .report = &BusNamesAtDiagnostics::report};
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_mix_load(context, "mix.toml", 8) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    rkau_event_id event = 0;
+    REQUIRE(rkau_event_find(context, "tone", 4, &event) == RKAU_OK);
+    REQUIRE(rkau_event_play(context, event, nullptr) == RKAU_OK);
+    REQUIRE(rkau_context_update(context, 0.0F) == RKAU_OK);
+    // The music bus goes, so the event plays on the master bus, with a
+    // warning; sfx takes the index of music.
+    host.files.add("mix.toml", "[bus.sfx]\nunknown_key = 1\n");
+    reader.context = context;
+    CHECK(rkau_file_changed(context, "mix.toml", 8) == RKAU_OK);
+    reader.context = nullptr;
+    CHECK(!reader.names.empty());
+    for (const std::string& name : reader.names) {
+        CHECK(name != "sfx");
+    }
+    rkau_context_destroy(context);
 }
 
 TEST_CASE("debug voices: argument errors") {
@@ -625,6 +739,62 @@ TEST_CASE("debug bus levels stay after the part is off, and are 0 before it is o
     scene.mix.update();
     scene.mix.skip(9600);
     CHECK(peak_at(levels_of(scene.mix.get(), music), 0) == peak);
+}
+
+TEST_CASE("debug bus levels: the peak of a negative signal") {
+    MixContext mix;
+    REQUIRE(mix.get() != nullptr);
+    mix.host.files.add("minus.wav", rakit::test::flat_wav(48000, -0.5));
+    REQUIRE(mix.load_mix(one_bus) == RKAU_OK);
+    REQUIRE(mix.load_events("[events.minus]\nsounds = ['minus.wav']\n") == RKAU_OK);
+    StepClock clock{.steps = {1000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_BUS_LEVELS);
+    REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    static_cast<void>(mix.play("minus"));
+    mix.update();
+    mix.skip(4800);
+    CHECK(std::abs(peak_at(levels_of(mix.get(), mix.bus("master")), 0) - 0.5F) < 1e-3F);
+}
+
+TEST_CASE("debug bus levels after a mix reload are of the new buses only") {
+    LevelScene scene(one_bus);
+    // One window, and half of the next one, of the tone on music.
+    scene.mix.skip(7200);
+    CHECK(peak_at(levels_of(scene.mix.get(), scene.mix.bus("music")), 0) > 0.1F);
+    // quiet takes the index of music, and the tone goes to master.
+    scene.mix.host.files.add("mix.toml", "[bus.quiet]\n");
+    REQUIRE(rkau_file_changed(scene.mix.get(), "mix.toml", 8) == RKAU_OK);
+    scene.mix.update();
+    const rkau_bus_id quiet = scene.mix.bus("quiet");
+    scene.mix.skip(512);
+    CHECK(peak_at(levels_of(scene.mix.get(), quiet), 0) == 0.0F);
+    scene.mix.skip(4288);
+    CHECK(peak_at(levels_of(scene.mix.get(), quiet), 0) == 0.0F);
+    // The first window of the new mix.
+    scene.mix.skip(512);
+    CHECK(peak_at(levels_of(scene.mix.get(), quiet), 0) == 0.0F);
+    CHECK(peak_at(levels_of(scene.mix.get(), scene.mix.bus("master")), 0) > 0.1F);
+}
+
+TEST_CASE("debug bus levels on again start a new window") {
+    LevelScene scene(one_bus);
+    const rkau_bus_id music = scene.mix.bus("music");
+    scene.mix.skip(2400);
+    rkau_debug_desc desc = scene.clock.desc(0);
+    REQUIRE(rkau_debug_enable(scene.mix.get(), &desc) == RKAU_OK);
+    rkau_instance_stop(scene.mix.get(), scene.tone, 0.0F);
+    scene.mix.update();
+    scene.mix.skip(512);
+    const std::uint64_t memory = memory_of(scene.mix.get(), RKAU_MEMORY_TAG_CONTEXT).current_bytes;
+    desc.flags = RKAU_DEBUG_BUS_LEVELS;
+    REQUIRE(rkau_debug_enable(scene.mix.get(), &desc) == RKAU_OK);
+    // The memory of the levels stays from the first enable.
+    CHECK(memory_of(scene.mix.get(), RKAU_MEMORY_TAG_CONTEXT).current_bytes == memory);
+    scene.mix.update();
+    // The half window of the tone before the part was off does not count.
+    scene.mix.skip(4800);
+    CHECK(levels_of(scene.mix.get(), music).channel_count == 2);
+    CHECK(peak_at(levels_of(scene.mix.get(), music), 0) == 0.0F);
 }
 
 TEST_CASE("debug bus levels: argument errors") {

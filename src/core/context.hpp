@@ -328,9 +328,13 @@ class Context {
     // Gives `instance` the new values of `event`, its event.
     void take_values(Instance& instance, const Event& event) noexcept;
     // Sets the bus of each event of the event file with the index `file`, or
-    // of all for EventStore::no_file, from its bus name. With a mix, an
-    // event whose bus is not in it plays on the master bus, with a warning.
+    // of all for EventStore::no_file, from its bus name. An event whose bus
+    // is not in the mix plays on the master bus.
     void find_event_buses(std::uint32_t file) noexcept;
+    // With a mix, warns about each event of `file` (or of all files) whose
+    // bus is not in the mix. Call it after the instances took their new
+    // buses: a callback can read them.
+    void warn_missing_buses(std::uint32_t file) noexcept;
     // `seconds` (0 or more) as frames of the output, rounded, at most the
     // largest count.
     [[nodiscard]] std::uint32_t seconds_to_frames(double seconds) const noexcept;

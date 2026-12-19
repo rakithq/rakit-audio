@@ -188,6 +188,10 @@ class VoiceSource {
     // end of the sound.
     [[nodiscard]] bool failed() const noexcept { return failed_; }
 
+    // The frames of one pass of a Vorbis stream, known after its first
+    // loop: 0 until then.
+    [[nodiscard]] std::uint64_t pass_length() const noexcept { return pass_length_; }
+
   private:
     enum class Read : std::uint8_t { frame, end, late };
     enum class Bytes : std::uint8_t { ok, late, failed };
@@ -258,6 +262,8 @@ class VoiceSource {
     // The frames of this pass that the source read. A loop with no frames in a
     // pass ends, so that a broken file cannot loop with no end.
     std::uint64_t pass_frames_ = 0;
+    // The frames of the first pass that ended in a loop, or 0.
+    std::uint64_t pass_length_ = 0;
 
     // The last Vorbis packet, and the next frame of it.
     const float* const* packet_ = nullptr;

@@ -16,7 +16,6 @@
 #include "core/instance_pool.hpp"
 #include "core/markers.hpp"
 #include "core/mix.hpp"
-#include "core/mix_names.hpp"
 #include "core/mixer.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
@@ -437,6 +436,7 @@ std::expected<void, Error> Context::load_mix(std::string_view path) noexcept {
         mix_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
     if (loaded) {
         find_event_buses(EventStore::no_file);
+        warn_missing_buses(EventStore::no_file);
     }
     diagnostics_file_ = {};
     loading_ = false;
@@ -489,6 +489,9 @@ std::expected<void, Error> Context::reload_mix() noexcept {
         plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
         instance.sent_bus = Instance::unknown_bus;
     });
+    // After the change of the instances, so that a diagnostic callback that
+    // reads the voice list sees the buses of the new mix.
+    warn_missing_buses(EventStore::no_file);
     return reloaded;
 }
 
@@ -510,6 +513,7 @@ void Context::use_events(std::uint32_t file) noexcept {
             take_values(instance, event);
         }
     });
+    warn_missing_buses(file);
 }
 
 void Context::take_values(Instance& instance, const Event& event) noexcept {
@@ -532,32 +536,52 @@ void Context::take_values(Instance& instance, const Event& event) noexcept {
     }
 }
 
+namespace {
+
+// The name of the bus of `event`: master when the event names none.
+std::string_view bus_name_of(const Event& event) noexcept {
+    return event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
+}
+
+} // namespace
+
 void Context::find_event_buses(std::uint32_t file) noexcept {
-    const std::string_view load_file = diagnostics_file_;
     for (Event& event : events_.events()) {
         if (event.removed || (file != EventStore::no_file && event.file != file)) {
             continue;
         }
-        const std::string_view name =
-            event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
-        const std::uint32_t bus = mix_.bus_index(name);
+        const std::uint32_t bus = mix_.bus_index(bus_name_of(event));
         event.bus = bus == Mix::no_bus ? 0 : bus;
-        if (bus == Mix::no_bus && mix_.loaded()) {
-            // The warning is about the event file, also during a mix load.
-            diagnostics_file_ = events_.file_path(event);
-            report(this, Diagnostic{
-                             .severity = Severity::warning,
-                             .position = event.bus_position,
-                             .message = MessageBuilder()
-                                            .append("the bus '")
-                                            .append(name)
-                                            .append("' of the event '")
-                                            .append(event.name.view())
-                                            .append("' is not in the mix; the event plays on "
-                                                    "the master bus")
-                                            .view(),
-                         });
+    }
+}
+
+void Context::warn_missing_buses(std::uint32_t file) noexcept {
+    if (!mix_.loaded()) {
+        return;
+    }
+    const std::string_view load_file = diagnostics_file_;
+    for (const Event& event : events_.events()) {
+        if (event.removed || (file != EventStore::no_file && event.file != file)) {
+            continue;
         }
+        const std::string_view name = bus_name_of(event);
+        if (mix_.bus_index(name) != Mix::no_bus) {
+            continue;
+        }
+        // The warning is about the event file, also during a mix load.
+        diagnostics_file_ = events_.file_path(event);
+        report(this, Diagnostic{
+                         .severity = Severity::warning,
+                         .position = event.bus_position,
+                         .message = MessageBuilder()
+                                        .append("the bus '")
+                                        .append(name)
+                                        .append("' of the event '")
+                                        .append(event.name.view())
+                                        .append("' is not in the mix; the event plays on "
+                                                "the master bus")
+                                        .view(),
+                     });
     }
     diagnostics_file_ = load_file;
 }
@@ -963,9 +987,11 @@ std::expected<BusMeter::Levels, Error> Context::bus_levels(std::uint32_t bus_id)
         return std::unexpected(index.error());
     }
     const std::optional<std::uint32_t> graph = mix_.graph_number();
-    if (meter_ == nullptr || *index == MixNames::none || !graph) {
+    if (meter_ == nullptr || !graph) {
         return BusMeter::Levels();
     }
+    // A bus that is not in the mix has the index MixNames::none, for which
+    // the meter has no levels.
     return meter_->levels(*index, *graph);
 }
 

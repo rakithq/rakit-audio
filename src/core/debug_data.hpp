@@ -17,10 +17,11 @@ namespace rakit::audio {
 constexpr double nanoseconds_per_second = 1e9;
 constexpr double nanoseconds_per_microsecond = 1e3;
 
-// The frames of a window of the debug data at `sample_rate`.
+// The frames of a window of the debug data at `sample_rate`: 100 ms,
+// rounded up.
 [[nodiscard]] constexpr std::uint32_t debug_window_frames(std::uint32_t sample_rate) noexcept {
     constexpr std::uint32_t window_divider = 1000U / RKAU_DEBUG_WINDOW_MILLISECONDS;
-    return sample_rate / window_divider;
+    return (sample_rate + window_divider - 1) / window_divider;
 }
 
 class BusMeter;
@@ -36,10 +37,14 @@ struct DebugSettings {
 
 // A block of 64-bit words that one thread writes and another thread reads,
 // with no lock: a sequence lock. The writer never waits. The reader tries
-// again when a write was in progress, and gives up after a few tries.
+// again when a write was in progress. After a few tries it gives the words
+// of its last read, from memory of its own.
 class PublishedWords {
   public:
-    explicit PublishedWords(std::span<std::atomic<std::uint64_t>> words) noexcept : words_(words) {}
+    // `last_read` has the size of `words`, and only the reader uses it.
+    PublishedWords(std::span<std::atomic<std::uint64_t>> words,
+                   std::span<std::uint64_t> last_read) noexcept
+        : words_(words), last_read_(last_read) {}
 
     // Writer thread: starts a write. Readers do not take the words until
     // end_write().
@@ -56,9 +61,10 @@ class PublishedWords {
     }
 
     // Reader thread: copies the words from `first` to `out`, all from one
-    // write. Gives false when a write was in progress at each try: `out` then
-    // has no use.
-    [[nodiscard]] bool read(std::size_t first, std::span<std::uint64_t> out) const noexcept {
+    // write. When a write was in progress at each try, gives the words of
+    // the last read of the same words (zeros before the first read).
+    void read(std::size_t first, std::span<std::uint64_t> out) const noexcept {
+        const std::span<std::uint64_t> last = last_read_.subspan(first, out.size());
         for (int attempt = 0; attempt < read_attempts; ++attempt) {
             const std::uint32_t before = sequence_.load(std::memory_order_acquire);
             if ((before & 1U) != 0) {
@@ -69,10 +75,11 @@ class PublishedWords {
             }
             std::atomic_thread_fence(std::memory_order_acquire);
             if (sequence_.load(std::memory_order_relaxed) == before) {
-                return true;
+                std::ranges::copy(out, last.begin());
+                return;
             }
         }
-        return false;
+        std::ranges::copy(last, out.begin());
     }
 
   private:
@@ -81,6 +88,7 @@ class PublishedWords {
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 
     std::span<std::atomic<std::uint64_t>> words_;
+    std::span<std::uint64_t> last_read_;
     // Odd while a write is in progress.
     std::atomic<std::uint32_t> sequence_{0};
 };
@@ -105,7 +113,8 @@ class RenderTimer {
   public:
     // `window_frames` is the length of a window, 1 or more.
     RenderTimer(std::uint32_t sample_rate, std::uint32_t window_frames) noexcept
-        : sample_rate_(sample_rate), window_frames_(window_frames), published_(words_) {}
+        : sample_rate_(sample_rate), window_frames_(window_frames), published_(words_, last_read_) {
+    }
     ~RenderTimer() = default;
     // The published words point to a member.
     RenderTimer(const RenderTimer&) = delete;
@@ -168,9 +177,7 @@ class RenderTimer {
     // Game thread: the times of the last call and the last complete window.
     [[nodiscard]] RenderTimes times() const noexcept {
         std::array<std::uint64_t, word_count> words{};
-        if (!published_.read(0, words)) {
-            return {};
-        }
+        published_.read(0, words);
         return RenderTimes{
             .last_frames = static_cast<std::uint32_t>(words[Word::last_frames]),
             .last_nanoseconds = words[Word::last_nanoseconds],
@@ -217,6 +224,8 @@ class RenderTimer {
     std::uint64_t start_time_ = 0;
     Window window_;
     std::array<std::atomic<std::uint64_t>, word_count> words_{};
+    // Game thread.
+    std::array<std::uint64_t, word_count> last_read_{};
     PublishedWords published_;
 };
 

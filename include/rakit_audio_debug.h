@@ -35,7 +35,7 @@ enum {
     /**
      * @brief The bus levels: rkau_debug_get_bus_levels. The first
      * rkau_debug_enable that turns them on allocates their memory, about
-     * 50 KB, with RKAU_MEMORY_TAG_CONTEXT. The context keeps it until
+     * 70 KB, with RKAU_MEMORY_TAG_CONTEXT. The context keeps it until
      * rkau_context_destroy.
      */
     RKAU_DEBUG_BUS_LEVELS = 4,
@@ -77,6 +77,10 @@ typedef struct rkau_debug_desc {
 /**
  * @brief The time of output that each window of the debug data has: 100 ms,
  * rounded up to whole render calls or mixer blocks.
+ *
+ * A read gives the values of the last complete window. When the audio
+ * thread writes new values during each try of a read, which is rare, the
+ * read gives the values of the last read of the same values.
  */
 #define RKAU_DEBUG_WINDOW_MILLISECONDS 100u
 
@@ -141,7 +145,8 @@ typedef struct rkau_debug_render_times {
  *
  * @param context The context.
  * @param out_times Gets the values. The host sets its struct_size first. On
- * failure, all fields after struct_size are zero.
+ * failure, all fields after struct_size are zero, except with
+ * RKAU_ERROR_INVALID_STRUCT_SIZE: then the library writes nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
  * RKAU_ERROR_INVALID_STRUCT_SIZE.
  */
@@ -184,7 +189,8 @@ typedef struct rkau_debug_bus_levels {
  * @param bus An id from rkau_bus_find. A bus that the mix of now does not
  * have gives levels of 0.
  * @param out_levels Gets the levels. The host sets its struct_size first. On
- * failure, all fields after struct_size are zero.
+ * failure, all fields after struct_size are zero, except with
+ * RKAU_ERROR_INVALID_STRUCT_SIZE: then the library writes nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that
  * rkau_bus_find never gave) or RKAU_ERROR_INVALID_STRUCT_SIZE.
  */
@@ -301,7 +307,8 @@ typedef struct rkau_debug_memory {
  * @param context The context.
  * @param tag A memory tag, for example RKAU_MEMORY_TAG_SOUND.
  * @param out_memory Gets the values. The host sets its struct_size first. On
- * failure, all fields after struct_size are zero.
+ * failure, all fields after struct_size are zero, except with
+ * RKAU_ERROR_INVALID_STRUCT_SIZE: then the library writes nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a tag that is not
  * an RKAU_MEMORY_TAG_ value) or RKAU_ERROR_INVALID_STRUCT_SIZE.
  */
@@ -380,7 +387,8 @@ typedef struct rkau_debug_pool_use {
  * @param context The context.
  * @param pool An RKAU_DEBUG_POOL_ value.
  * @param out_use Gets the values. The host sets its struct_size first. On
- * failure, all fields after struct_size are zero.
+ * failure, all fields after struct_size are zero, except with
+ * RKAU_ERROR_INVALID_STRUCT_SIZE: then the library writes nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a pool that is
  * not an RKAU_DEBUG_POOL_ value) or RKAU_ERROR_INVALID_STRUCT_SIZE.
  */
@@ -421,8 +429,9 @@ typedef struct rkau_debug_counters {
  * counter can be higher at the next call.
  *
  * @param context The context.
- * @param out_counters Gets the values. The host sets its struct_size first.
- * On failure, all fields after struct_size are zero.
+ * @param out_counters Gets the values. The host sets its struct_size first. On
+ * failure, all fields after struct_size are zero, except with
+ * RKAU_ERROR_INVALID_STRUCT_SIZE: then the library writes nothing.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
  * RKAU_ERROR_INVALID_STRUCT_SIZE.
  */

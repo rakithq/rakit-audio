@@ -78,6 +78,7 @@ class Scene {
         host_.files.add("events.toml", std::string(events));
         host_.streams.add("stream.wav", flat_wav(48000, 0.25));
         host_.streams.add("stream_two.wav", flat_wav(48000, 0.5));
+        host_.streams.add("loop.ogg", rakit::test::golden_bytes("input_vorbis_loop_stereo.ogg"));
         rkau_context_desc desc = host_.context_desc();
         desc.max_voices = limits.voices;
         desc.max_instances = limits.instances;

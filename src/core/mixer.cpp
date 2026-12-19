@@ -616,7 +616,13 @@ std::uint64_t Mixer::debug_position(const Voice& voice) noexcept {
     if (voice.sound != nullptr) {
         return voice.position;
     }
-    return (voice.frame << position_fraction_bits) | voice.position;
+    std::uint64_t frame = voice.frame;
+    // The mixer does not know the length of a Vorbis stream, so its frame
+    // goes on over the loops.
+    if (voice.sound_frames == Voice::unknown_length && voice.source.pass_length() > 0) {
+        frame %= voice.source.pass_length();
+    }
+    return (frame << position_fraction_bits) | voice.position;
 }
 
 void Mixer::wrap_position(Voice& voice) noexcept {

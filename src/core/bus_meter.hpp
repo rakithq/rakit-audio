@@ -30,7 +30,8 @@ class BusMeter {
     // `channel_count` is 1 to max_channels, and `window_frames` the length
     // of a window, 1 or more.
     BusMeter(std::uint32_t channel_count, std::uint32_t window_frames) noexcept
-        : channel_count_(channel_count), window_frames_(window_frames), published_(words_) {}
+        : channel_count_(channel_count), window_frames_(window_frames),
+          published_(words_, last_read_) {}
     ~BusMeter() = default;
     // The published words point to a member.
     BusMeter(const BusMeter&) = delete;
@@ -91,10 +92,11 @@ class BusMeter {
     [[nodiscard]] Levels levels(std::uint32_t bus, std::uint32_t graph) const noexcept {
         std::array<std::uint64_t, bus_words> words{};
         Levels levels;
-        if (bus >= data::max_buses ||
-            !published_.read(std::size_t{bus} * bus_words,
-                             std::span(words).first(channel_count_ + 1)) ||
-            words[0] != std::uint64_t{graph} + 1) {
+        if (bus >= data::max_buses) {
+            return levels;
+        }
+        published_.read(std::size_t{bus} * bus_words, std::span(words).first(channel_count_ + 1));
+        if (words[0] != std::uint64_t{graph} + 1) {
             return levels;
         }
         for (std::size_t channel = 0; channel < channel_count_; ++channel) {
@@ -122,6 +124,8 @@ class BusMeter {
     std::uint64_t frames_ = 0;
     std::array<Sum, std::size_t{data::max_buses} * max_channels> sums_{};
     std::array<std::atomic<std::uint64_t>, data::max_buses * bus_words> words_{};
+    // Game thread.
+    std::array<std::uint64_t, data::max_buses * bus_words> last_read_{};
     PublishedWords published_;
 };
 
