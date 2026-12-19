@@ -42,7 +42,7 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
         if (slot.voice.active) {
             play(slot);
             if (publishes_positions_) {
-                slot.debug_position.store(slot.voice.position, std::memory_order_relaxed);
+                slot.debug_position.store(debug_position(slot.voice), std::memory_order_relaxed);
             }
         }
     }
@@ -608,6 +608,15 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
             return;
         }
     }
+}
+
+std::uint64_t Mixer::debug_position(const Voice& voice) noexcept {
+    // A voice that decodes while it plays keeps only the fraction in its
+    // position: the frame is apart.
+    if (voice.sound != nullptr) {
+        return voice.position;
+    }
+    return (voice.frame << position_fraction_bits) | voice.position;
 }
 
 void Mixer::wrap_position(Voice& voice) noexcept {

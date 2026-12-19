@@ -487,6 +487,25 @@ TEST_CASE("debug voices: a new instance in a used slot starts at play position 0
     CHECK(rows[0].play_seconds == 0.0);
 }
 
+TEST_CASE("debug voices: play positions of sounds that decode while they play") {
+    Scene scene(Limits{.voices = 4, .instances = 8}, loops);
+    REQUIRE(scene.ok());
+    StepClock clock{.steps = {1000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_PLAY_POSITIONS);
+    REQUIRE(rkau_debug_enable(scene.get(), &desc) == RKAU_OK);
+    const rkau_instance ogg = scene.play("ogg");
+    const rkau_instance stream = scene.play("stream");
+    REQUIRE(scene.last() == RKAU_OK);
+    scene.run(4800);
+    const std::vector<rkau_debug_voice> rows = voices_of(scene.get(), 8);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].instance == ogg);
+    CHECK(rows[1].instance == stream);
+    for (const rkau_debug_voice& row : rows) {
+        CHECK(std::abs(row.play_seconds - 0.1) < 0.011);
+    }
+}
+
 TEST_CASE("debug voices: argument errors") {
     Scene scene(Limits(), voice_events, voice_mix);
     REQUIRE(scene.ok());
