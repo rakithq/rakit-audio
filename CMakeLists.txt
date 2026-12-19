@@ -46,6 +46,7 @@ add_library(rakit_audio_core OBJECT
     src/core/event_store.cpp
     src/core/panner.cpp
     src/core/param_names.cpp
+    src/core/plugins.cpp
     src/core/instance_pool.cpp
     src/core/mix.cpp
     src/core/mix_data.cpp
@@ -78,6 +79,7 @@ add_library(rakit_audio
     src/capi/context.cpp
     src/capi/event.cpp
     src/capi/param.cpp
+    src/capi/plugin.cpp
     src/capi/spatial.cpp
     src/capi/mix.cpp
     src/capi/reload.cpp

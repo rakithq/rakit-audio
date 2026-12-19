@@ -171,6 +171,11 @@ void BusGraph::take_bus_state(const BusGraph& old, BusState& bus) const noexcept
     if (bus.reverb != nullptr && bus.reverb == old_bus.reverb) {
         bus.reverb->set_levels(bus.reverb_decay_seconds, bus.reverb_damping, ramp_frames_);
     }
+    for (const BusEffect& effect : bus.effects) {
+        if (effect.new_settings) {
+            effect.type->set_settings(effect.effect, effect.settings);
+        }
+    }
 }
 
 void BusGraph::take_send_levels(std::span<const BusSend> old,
@@ -250,6 +255,9 @@ void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) 
     if (bus.reverb != nullptr) {
         bus.reverb->process(buffer, frame_count);
     }
+    for (const BusEffect& effect : bus.effects) {
+        effect.type->process(effect.effect, buffer, frame_count);
+    }
     bus.volume.apply(buffer, frame_count, channel_count_);
     bus.ducking.apply(buffer, frame_count, channel_count_);
 }
@@ -259,7 +267,8 @@ bool BusGraph::is_idle(const BusState& bus) noexcept {
     const bool moves = bus.high_pass.is_moving() || bus.low_pass.is_moving() ||
                        (bus.reverb != nullptr && bus.reverb->is_moving()) ||
                        bus.volume.is_moving() || bus.ducking.is_moving();
-    return !moves && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
+    // The state of an effect plug-in is not known: it can have a tail.
+    return !moves && bus.effects.empty() && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
            (bus.reverb == nullptr || bus.reverb->is_silent());
 }
 

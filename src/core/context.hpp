@@ -12,6 +12,7 @@
 #include "core/mixer.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
+#include "core/plugins.hpp"
 #include "core/random.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_calls.hpp"
@@ -107,6 +108,8 @@ class Context {
     // True during update(), so also in its notification callback.
     [[nodiscard]] bool is_updating() const noexcept { return updating_; }
 
+    // Game thread: adds an effect plug-in (rkau_effect_register).
+    [[nodiscard]] std::expected<void, Error> register_effect(const rkau_effect_desc& desc) noexcept;
     // Game thread: loads an event file and its sound files.
     [[nodiscard]] std::expected<void, Error> load_event_file(std::string_view path) noexcept;
     [[nodiscard]] std::expected<std::uint32_t, Error>
@@ -161,7 +164,7 @@ class Context {
     // (notifications, streams), and during a stream callback: these cannot
     // update or destroy the context then.
     [[nodiscard]] bool is_busy() const noexcept {
-        return updating_ || destroying_ || streams_.in_call();
+        return updating_ || destroying_ || in_host_call();
     }
     [[nodiscard]] std::expected<InstanceState, Error>
     instance_state(std::uint64_t instance) const noexcept {
@@ -180,6 +183,8 @@ class Context {
   private:
     static void report(void* user_data, const Diagnostic& diagnostic) noexcept;
     // Gives a warning about the sound file of a stream (StreamWarning).
+    // Gives a warning about a plug-in, with no file.
+    static void report_plugin(void* user_data, std::string_view message) noexcept;
     static void report_stream(void* user_data, std::string_view path,
                               std::string_view message) noexcept;
     // A parameter of an event and a value for it, after the checks of
@@ -215,7 +220,12 @@ class Context {
     void notify_markers() noexcept;
     // True when a load cannot start now.
     [[nodiscard]] bool cannot_load() const noexcept {
-        return loading_ || updating_ || destroying_ || streams_.in_call();
+        return loading_ || updating_ || destroying_ || in_host_call();
+    }
+    // True while a stream callback or a plug-in call runs: in the middle of a
+    // change of the instances, the mix or the sounds.
+    [[nodiscard]] bool in_host_call() const noexcept {
+        return streams_.in_call() || plugins_.in_call();
     }
     // Loads the event file with the index `file` again, and gives the
     // instances of its events the new values.
@@ -239,6 +249,8 @@ class Context {
     HostAllocator allocator_;
     ContextSettings settings_;
     ContextPools pools_;
+    // Before the mix and the events, whose effects and sounds use it.
+    PluginRegistry plugins_;
     CommandQueue commands_;
     MarkerQueue markers_;
     Mix mix_;

@@ -126,6 +126,19 @@ void MixData::destroy(MixData* mix) noexcept {
 }
 
 MixData::~MixData() {
+    for (SharedEffect* shared : shared_effects_) {
+        if (shared == nullptr) {
+            continue;
+        }
+        --shared->users;
+        if (shared->users == 0) {
+            shared->type->destroy(shared->effect);
+            allocator_.destroy(shared, RKAU_MEMORY_TAG_MIX);
+        }
+    }
+    release_array(allocator_, shared_effects_);
+    release_array(allocator_, effects_);
+    release_array(allocator_, effect_settings_);
     for (SharedReverb* reverb : reverbs_) {
         if (reverb == nullptr) {
             continue;
@@ -184,7 +197,8 @@ std::expected<void, Error> MixData::make(const MixFormat& format, const Source& 
                 make_buses(source, format);
                 return make_sends(source);
             })
-            .and_then([&] noexcept { return make_reverbs(source, format); });
+            .and_then([&] noexcept { return make_reverbs(source, format); })
+            .and_then([&] noexcept { return make_effects(source, format); });
     if (!made) {
         return made;
     }
@@ -405,6 +419,87 @@ std::expected<SharedReverb*, Error> MixData::make_reverb(const ReverbSettings& s
     return reverb;
 }
 
+std::expected<void, Error> MixData::make_effects(const Source& source,
+                                                 const MixFormat& format) noexcept {
+    const std::size_t count = source.definition->effects.size();
+    if (const std::expected<void, Error> made =
+            make_array(allocator_, count, shared_effects_)
+                .and_then([&] noexcept { return make_array(allocator_, count, effects_); })
+                .and_then([&] noexcept {
+                    return make_array(allocator_, count * max_effect_settings, effect_settings_);
+                });
+        !made) {
+        return made;
+    }
+    const std::span<const data::BusDefinition> buses = source.definition->buses.span();
+    for (std::uint32_t bus = 0; bus < buses.size(); ++bus) {
+        for (std::uint32_t place = 0; place < buses[bus].effect_count; ++place) {
+            if (const std::expected<void, Error> made =
+                    make_effect(source, format, bus, place, buses[bus].first_effect + place);
+                !made) {
+                return made;
+            }
+        }
+        buses_[bus].effects = effects_.subspan(buses[bus].first_effect, buses[bus].effect_count);
+    }
+    return {};
+}
+
+std::expected<void, Error> MixData::make_effect(const Source& source, const MixFormat& format,
+                                                std::uint32_t bus, std::uint32_t place,
+                                                std::size_t index) noexcept {
+    const data::EffectDefinition& definition = source.definition->effects[index];
+    EffectType* const type = source.effect_types[definition.type];
+    const std::size_t setting_count = type->settings().size();
+    const std::span<float> settings =
+        effect_settings_.subspan(index * max_effect_settings, max_effect_settings);
+    std::ranges::copy(definition.settings, settings.begin());
+    BusEffect& effect = effects_[index];
+    effect.type = type;
+    effect.settings = settings.data();
+    // The effect at the same place of the same bus in the graph that this one
+    // replaces goes on, when it has the same type and can take the settings.
+    const std::uint32_t old =
+        source.sent == nullptr ? BusState::no_bus : source.sent->find_bus(bus_numbers()[bus]);
+    if (old != BusState::no_bus && place < source.sent->buses_[old].effects.size()) {
+        const BusEffect& old_effect = source.sent->buses_[old].effects[place];
+        const std::size_t old_index =
+            static_cast<std::size_t>(&old_effect - source.sent->effects_.data());
+        SharedEffect* shared = source.sent->shared_effects_[old_index];
+        const bool same_settings = std::ranges::equal(
+            settings.first(setting_count), std::span(old_effect.settings, setting_count));
+        if (old_effect.type == type && (same_settings || type->can_set_settings())) {
+            ++shared->users;
+            shared_effects_[index] = shared;
+            effect.effect = shared->effect;
+            effect.new_settings = !same_settings;
+            return {};
+        }
+    }
+    void* made = nullptr;
+    const rkau_result result = type->create(static_cast<std::uint32_t>(format.sample_rate),
+                                            format.channel_count, settings.data(), &made);
+    if (result != RKAU_OK) {
+        source.sink->report(Severity::error, definition.position,
+                            MessageBuilder()
+                                .append("the effect plug-in '")
+                                .append(type->name())
+                                .append("' could not make the effect")
+                                .view());
+        return std::unexpected(result == RKAU_ERROR_OUT_OF_MEMORY ? Error::out_of_memory
+                                                                  : Error::invalid_file);
+    }
+    const std::expected<SharedEffect*, Error> shared =
+        allocator_.create<SharedEffect>(RKAU_MEMORY_TAG_MIX, type, made);
+    if (!shared) {
+        type->destroy(made);
+        return std::unexpected(shared.error());
+    }
+    shared_effects_[index] = *shared;
+    effect.effect = made;
+    return {};
+}
+
 std::uint32_t MixData::find_bus(std::uint32_t number) const noexcept {
     const std::span<const std::uint32_t> numbers = bus_numbers();
     const auto found = std::ranges::find(numbers, number);
@@ -449,6 +544,14 @@ double MixData::ducking_level(std::uint32_t when, std::uint32_t target,
 bool MixData::changes_way(const MixData& sent, std::uint32_t sent_bus) const noexcept {
     const std::uint32_t bus = find_bus(sent.bus_numbers()[sent_bus]);
     if (bus == BusState::no_bus) {
+        return true;
+    }
+    const std::span<const BusEffect> effects = buses_[bus].effects;
+    const std::span<const BusEffect> sent_effects = sent.buses_[sent_bus].effects;
+    if (!std::ranges::equal(effects, sent_effects,
+                            [](const BusEffect& first, const BusEffect& second) noexcept {
+                                return first.effect == second.effect;
+                            })) {
         return true;
     }
     if (std::span(reverbs_)[bus] != std::span(sent.reverbs_)[sent_bus] ||

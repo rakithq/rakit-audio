@@ -6,11 +6,13 @@
 #pragma once
 
 #include "core/bus_graph.hpp"
+#include "core/diagnostics.hpp"
 #include "core/ducking.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/mix_names.hpp"
+#include "core/plugins.hpp"
 #include "core/reverb.hpp"
 #include "core/snapshots.hpp"
 #include "data/mix_reader.hpp"
@@ -41,6 +43,16 @@ struct SharedReverb {
     std::uint32_t users = 1;
 };
 
+// An effect of an effect plug-in. The graphs of two loads share it when its
+// type and its place stay, so that its state goes on. Only the game thread
+// uses it; the audio thread uses the effect through the graphs.
+struct SharedEffect {
+    EffectType* type = nullptr;
+    void* effect = nullptr;
+    // The number of MixData that have it.
+    std::uint32_t users = 1;
+};
+
 class MixData {
   public:
     // What a new MixData comes from.
@@ -55,6 +67,11 @@ class MixData {
         // The one that the new one replaces, or null: the new one goes on
         // with its ducking and its snapshots.
         const MixData* last = nullptr;
+        // The effect plug-ins of the context, which the effects of
+        // `definition` name by index.
+        std::span<EffectType* const> effect_types;
+        // Gets an error when an effect plug-in does not make an effect.
+        const DiagnosticSink* sink = nullptr;
     };
 
     // Makes the data of `source`, with memory of RKAU_MEMORY_TAG_MIX.
@@ -132,6 +149,14 @@ class MixData {
                                                           const MixFormat& format) noexcept;
     [[nodiscard]] std::expected<SharedReverb*, Error>
     make_reverb(const ReverbSettings& settings, const MixFormat& format) const noexcept;
+    [[nodiscard]] std::expected<void, Error> make_effects(const Source& source,
+                                                          const MixFormat& format) noexcept;
+    // The effect for the item `index` of the effects of `source`, on the bus
+    // with the index `bus` as the effect `place` of its list.
+    [[nodiscard]] std::expected<void, Error> make_effect(const Source& source,
+                                                         const MixFormat& format, std::uint32_t bus,
+                                                         std::uint32_t place,
+                                                         std::size_t index) noexcept;
     // The level of the rule between the buses with the numbers `when` and
     // `target` after `earlier` other ones, or 0 with no such rule.
     [[nodiscard]] double ducking_level(std::uint32_t when, std::uint32_t target,
@@ -156,6 +181,11 @@ class MixData {
     std::span<BusSend> sends_;
     // The reverb of each bus, or null.
     std::array<SharedReverb*, data::max_buses> reverbs_{};
+    // The effect plug-ins of all buses, and their settings: one item for each
+    // effect of the definition, and max_effect_settings settings for each.
+    std::span<SharedEffect*> shared_effects_;
+    std::span<BusEffect> effects_;
+    std::span<float> effect_settings_;
     // The ducking rules and the buses that they change: one entry for each
     // rule, of which the first ones are in use.
     std::span<DuckingRule> rules_;

@@ -9,12 +9,15 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/plugins.hpp"
 #include "core/reverb.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
 
+#include <array>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 
 namespace rakit::audio::data {
@@ -27,6 +30,8 @@ constexpr std::uint32_t max_bus_depth = 16;
 constexpr std::uint32_t max_ducking_rules = 64;
 constexpr double default_attack_ms = 100.0;
 constexpr double default_release_ms = 500.0;
+// The most effects of a bus.
+constexpr std::uint32_t max_bus_effects = 8;
 // The most snapshots of a mix.
 constexpr std::uint32_t max_snapshots = 64;
 constexpr double default_fade_ms = 500.0;
@@ -40,6 +45,16 @@ struct SendDefinition {
     std::uint32_t target = 0;
     double level_db = 0.0;
     // Where the name of the target bus is.
+    SourcePosition position{};
+};
+
+// An effect plug-in on a bus, a table [[bus.NAME.effects]].
+struct EffectDefinition {
+    // The index of the effect plug-in in the effect types of the context.
+    std::uint32_t type = 0;
+    // A value for each setting of the plug-in, in the order of its settings.
+    std::array<float, max_effect_settings> settings{};
+    // Where the table is.
     SourcePosition position{};
 };
 
@@ -65,6 +80,10 @@ struct BusDefinition {
     std::uint32_t send_count = 0;
     bool has_reverb = false;
     ReverbSettings reverb{};
+    // The effects of the bus, in file order: `effect_count` items of
+    // MixDefinition::effects from `first_effect`.
+    std::uint32_t first_effect = 0;
+    std::uint32_t effect_count = 0;
 };
 
 // A ducking rule: while the bus `when` plays, the bus `target` is quieter.
@@ -105,8 +124,8 @@ struct SnapshotDefinition {
 // The bus tree of a mix file.
 struct MixDefinition {
     MixDefinition(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
-        : buses(allocator, tag), sends(allocator, tag), ducking(allocator, tag),
-          snapshots(allocator, tag), snapshot_values(allocator, tag) {}
+        : buses(allocator, tag), sends(allocator, tag), effects(allocator, tag),
+          ducking(allocator, tag), snapshots(allocator, tag), snapshot_values(allocator, tag) {}
 
     // The master bus first, then each bus after its parent and after the
     // targets of its sends: by the most steps to the master bus, and in file
@@ -115,6 +134,8 @@ struct MixDefinition {
     Array<BusDefinition> buses;
     // The sends of all buses, in file order for each bus.
     Array<SendDefinition> sends;
+    // The effects of all buses, in file order for each bus.
+    Array<EffectDefinition> effects;
     // The ducking rules, in file order.
     Array<DuckingDefinition> ducking;
     // The snapshots in the order in which they apply: by rising priority,
@@ -129,11 +150,13 @@ struct MixDefinition {
 
 // Reads the [bus.NAME] tables, the [[ducking]] rules and the [snapshot.NAME]
 // tables of a mix file into `out`. `sample_rate` is the output rate, which
-// limits the filter cutoffs. It gives each warning and error to `sink` and
+// limits the filter cutoffs. `effect_types` are the effect plug-ins that the
+// tables [[bus.NAME.effects]] can use. It gives each warning and error to `sink` and
 // continues after an error, so that the author sees all problems at once.
 // Gives Error::invalid_file when it found an error, and
 // Error::out_of_memory.
 [[nodiscard]] std::expected<void, Error> read_mix_file(const TomlValue& root, double sample_rate,
+                                                       std::span<EffectType* const> effect_types,
                                                        const DiagnosticSink& sink,
                                                        MixDefinition& out) noexcept;
 

@@ -92,6 +92,9 @@ rakit_add_test(rakit_audio_capi_tests
     SOURCES
         capi/adpcm_tests.cpp
         capi/context_tests.cpp
+        capi/effect_plugin_tests.cpp
+        capi/plugin_golden_tests.cpp
+        plugins/bit_crusher.c
         capi/event_tests.cpp
         capi/instance_tests.cpp
         capi/load_mode_tests.cpp
@@ -117,7 +120,8 @@ target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 # There is no debug interface yet: the stream tests read the underrun count
 # of the core through src/capi/capi.hpp.
-target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(rakit_audio_capi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
 
 # The stress test of the two thread roles. CI runs it with ThreadSanitizer
 # too (the ci-tsan preset builds and runs only this test).

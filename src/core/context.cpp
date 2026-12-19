@@ -339,8 +339,9 @@ void Context::destroy(Context* context) noexcept {
 
 Context::Context(const HostAllocator& allocator, const ContextSettings& settings,
                  const ContextPools& pools) noexcept
-    : allocator_(allocator), settings_(settings), pools_(pools), commands_(pools.commands),
-      markers_(pools.markers), mix_(allocator, settings.sample_rate, settings.channel_count),
+    : allocator_(allocator), settings_(settings), pools_(pools), plugins_(allocator),
+      commands_(pools.commands), markers_(pools.markers),
+      mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames()),
       streams_(settings.streams),
@@ -371,6 +372,13 @@ Context::~Context() {
     // is pending.
     sources_.close_all();
     PoolMaker::release(allocator_, pools_);
+}
+
+std::expected<void, Error> Context::register_effect(const rkau_effect_desc& desc) noexcept {
+    if (cannot_load()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return plugins_.add_effect(desc);
 }
 
 std::expected<void, Error> Context::load_event_file(std::string_view path) noexcept {
@@ -538,7 +546,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
     // A stream callback runs in the middle of a change of the instances: a
     // play could stop the instance that the change is about, at the limit of
     // its event.
-    if (streams_.in_call()) {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<Event*, Error> found = events_.event(event);
@@ -631,7 +639,7 @@ SpatialValues Context::evaluate_place_for(void* user_data, std::uint32_t event,
 }
 
 std::expected<void, Error> Context::set_listener(const Listener& listener) noexcept {
-    if (streams_.in_call()) {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     next_listener_ = listener;
@@ -641,7 +649,7 @@ std::expected<void, Error> Context::set_listener(const Listener& listener) noexc
 
 std::expected<void, Error> Context::set_instance_place(std::uint64_t instance,
                                                        const SourcePlace& place) noexcept {
-    if (streams_.in_call()) {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     if (const std::expected<std::uint32_t, Error> event = instances_.event_of(instance); !event) {
@@ -724,7 +732,7 @@ std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, s
 
 std::expected<void, Error> Context::set_event_param(std::uint32_t event, std::uint32_t param,
                                                     double value) noexcept {
-    if (streams_.in_call()) {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<Event*, Error> found = events_.event(event);
@@ -743,7 +751,7 @@ std::expected<void, Error> Context::set_event_param(std::uint32_t event, std::ui
 
 std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, std::uint32_t param,
                                                        double value) noexcept {
-    if (streams_.in_call()) {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<std::uint32_t, Error> event = instances_.event_of(instance);
@@ -796,6 +804,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.
     sources_.report_marker_problems(&Context::report_stream, this);
+    plugins_.report_misuse(&Context::report_plugin, this);
     // The update read the "finished" values of the voices, which the audio
     // thread writes after the markers of the voice: each marker of an
     // instance comes before its "ended" notification.
@@ -848,7 +857,7 @@ void Context::notify_markers() noexcept {
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
-    if (streams_.in_call()) {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
     const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
@@ -888,6 +897,11 @@ void Context::report_stream(void* user_data, std::string_view path,
     self->diagnostics_file_ = path;
     report(self, Diagnostic{.severity = Severity::warning, .position = {}, .message = message});
     self->diagnostics_file_ = {};
+}
+
+void Context::report_plugin(void* user_data, std::string_view message) noexcept {
+    report(user_data,
+           Diagnostic{.severity = Severity::warning, .position = {}, .message = message});
 }
 
 void Context::report(void* user_data, const Diagnostic& diagnostic) noexcept {

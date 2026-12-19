@@ -156,7 +156,12 @@ enum {
      * @brief The buses of the mix file, with their names, filters, reverbs,
      * sends, limiter and work memory, and the ducking rules.
      */
-    RKAU_MEMORY_TAG_MIX = 6
+    RKAU_MEMORY_TAG_MIX = 6,
+    /**
+     * @brief The registered plug-ins, and the memory that plug-ins get
+     * through rkau_plugin_memory.
+     */
+    RKAU_MEMORY_TAG_PLUGIN = 7
 };
 
 /**
@@ -1471,6 +1476,147 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  * RKAU_ERROR_INVALID_FILE or RKAU_ERROR_OUT_OF_MEMORY.
  */
 RKAU_API rkau_result rkau_file_changed(rkau_context* context, const char* path, size_t path_length);
+
+/* ------------------------------------------------------------------------
+ * Plug-ins
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The memory functions that the library gives to a plug-in. Each
+ * block comes from the host allocator of the context with the tag
+ * RKAU_MEMORY_TAG_PLUGIN.
+ *
+ * The functions work only during the plug-in call that gives them, on the
+ * game thread. At another time, for example in a call on the audio thread,
+ * `allocate` gives null and `deallocate` does nothing, and the next
+ * rkau_context_update gives a warning that names the plug-in. So a plug-in
+ * gets all memory that it needs while it starts, as the library does.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_plugin_memory {
+    /** @brief A value of the library for the two functions. */
+    void* user_data;
+    /**
+     * @brief Gives a block of at least `size` bytes, aligned to `alignment`
+     * (a power of two), or null when there is no memory.
+     */
+    void* (*allocate)(void* user_data, size_t size, size_t alignment);
+    /**
+     * @brief Releases a block from `allocate`, with the same size and
+     * alignment.
+     */
+    void (*deallocate)(void* user_data, void* memory, size_t size, size_t alignment);
+} rkau_plugin_memory;
+
+/** @brief The most effect plug-ins of a context. */
+#define RKAU_MAX_EFFECT_PLUGINS 32u
+/** @brief The most settings of one effect plug-in. */
+#define RKAU_MAX_EFFECT_SETTINGS 16u
+/** @brief The most bytes of the name of a plug-in or of a setting. */
+#define RKAU_MAX_PLUGIN_NAME_LENGTH 64u
+
+/**
+ * @brief A number setting of an effect plug-in: a key of its tables in the
+ * mix file.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_effect_setting {
+    /**
+     * @brief The key (UTF-8, `name_length` bytes, 1 to
+     * RKAU_MAX_PLUGIN_NAME_LENGTH, not "type").
+     */
+    const char* name;
+    size_t name_length;
+    /** @brief The lowest and the highest value, finite. */
+    float min_value;
+    float max_value;
+    /** @brief The value when the mix file has no key, from min to max. */
+    float default_value;
+} rkau_effect_setting;
+
+/**
+ * @brief An effect plug-in: own sound processing on a bus.
+ *
+ * A bus of the mix file uses an effect with a table [[bus.NAME.effects]],
+ * at most 8 for each bus. The key `type` is the name of the effect, and the
+ * other keys are its settings. The effects of a bus play in file order,
+ * after the filters and the reverb of the bus and before its volume and its
+ * sends.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_effect_desc).
+ */
+typedef struct rkau_effect_desc {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief The name (UTF-8, `name_length` bytes, 1 to
+     * RKAU_MAX_PLUGIN_NAME_LENGTH): the `type` in the mix file.
+     */
+    const char* name;
+    size_t name_length;
+    /**
+     * @brief The settings, at most RKAU_MAX_EFFECT_SETTINGS, each with
+     * another name. The library copies them.
+     */
+    const rkau_effect_setting* settings;
+    uint32_t setting_count;
+    /** @brief A value that the library gives back to each callback. */
+    void* user_data;
+    /**
+     * @brief Game thread: makes an effect for one table of the mix file,
+     * during rkau_mix_load or rkau_file_changed. `settings` has a value for
+     * each setting, in the order of the settings. The frames have
+     * `channel_count` channels (see rkau_context_desc) at `sample_rate`.
+     * Gives RKAU_OK and the effect, or another result: the load then fails
+     * with RKAU_ERROR_INVALID_FILE (RKAU_ERROR_OUT_OF_MEMORY for
+     * RKAU_ERROR_OUT_OF_MEMORY) and an error for the table. Required.
+     */
+    rkau_result (*create)(void* user_data, uint32_t sample_rate, uint32_t channel_count,
+                          const float* settings, const rkau_plugin_memory* memory,
+                          void** out_effect);
+    /**
+     * @brief Audio thread: changes `frame_count` interleaved frames in place,
+     * at most 256. The library calls it for each block of the bus, also when
+     * the bus is silent, so that a tail plays out. It must not wait or
+     * allocate. Required.
+     */
+    void (*process)(void* user_data, void* effect, float* frames, uint32_t frame_count);
+    /**
+     * @brief Audio thread: gives an effect new settings, when a reload of the
+     * mix file changes the settings of an effect with the same type at the
+     * same place (the same bus, the same place in its list). The effect keeps
+     * its state, so its tail plays on. Optional: with no function, the reload
+     * makes a new effect.
+     */
+    void (*set_settings)(void* user_data, void* effect, const float* settings);
+    /**
+     * @brief Game thread: destroys an effect from `create`, when the audio
+     * thread does not use it any more: in rkau_context_update,
+     * rkau_mix_load, rkau_file_changed or rkau_context_destroy. Required.
+     */
+    void (*destroy)(void* user_data, void* effect, const rkau_plugin_memory* memory);
+} rkau_effect_desc;
+
+/**
+ * @brief Adds an effect plug-in to the context. It stays until
+ * rkau_context_destroy. Register it before the mix file that uses it loads:
+ * it applies to the loads and the reloads after this call.
+ *
+ * The plug-in callbacks get no context. A callback that calls a game thread
+ * function of the context that loads, plays, stops, updates or destroys gets
+ * RKAU_ERROR_INVALID_ARGUMENT.
+ *
+ * @param context The context.
+ * @param desc The plug-in. The library copies it and its names.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (a null or bad field, a
+ * name that another effect plug-in has, or a call from a callback),
+ * RKAU_ERROR_INVALID_STRUCT_SIZE, RKAU_ERROR_POOL_FULL (the context has
+ * RKAU_MAX_EFFECT_PLUGINS) or RKAU_ERROR_OUT_OF_MEMORY.
+ */
+RKAU_API rkau_result rkau_effect_register(rkau_context* context, const rkau_effect_desc* desc);
 
 #ifdef __cplusplus
 }

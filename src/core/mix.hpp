@@ -11,6 +11,7 @@
 #include "core/host_allocator.hpp"
 #include "core/mix_data.hpp"
 #include "core/mix_names.hpp"
+#include "core/plugins.hpp"
 #include "data/mix_reader.hpp"
 #include "rakit_audio.h"
 
@@ -27,8 +28,10 @@ class Mix {
     // The result of bus_index() for a name that the mix does not have.
     static constexpr std::uint32_t no_bus = 0xFFFFFFFFU;
 
-    Mix(const HostAllocator& allocator, std::uint32_t sample_rate,
-        std::uint32_t channel_count) noexcept;
+    // `plugins` has the effect plug-ins that the mix files can use. It must
+    // stay valid while the mix exists.
+    Mix(const HostAllocator& allocator, std::uint32_t sample_rate, std::uint32_t channel_count,
+        PluginRegistry& plugins) noexcept;
     ~Mix();
     Mix(const Mix&) = delete;
     Mix& operator=(const Mix&) = delete;
@@ -166,6 +169,7 @@ class Mix {
     void find_paused_buses() noexcept;
 
     HostAllocator allocator_;
+    PluginRegistry* plugins_;
     MixFormat format_;
     Array<char> path_;
     MixNames bus_names_;

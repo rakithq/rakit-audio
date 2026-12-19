@@ -102,6 +102,28 @@ faded = tone_played[:STOP_FRAME] + [
 ]
 write_float_wav("event_stop_fade_stereo", 2, mono_to_stereo(faded, 9600))
 
+
+def bit_crush(values, bits, downsample):
+    """The example bit-crusher of docs/plugins.md: it rounds each sample to
+    2^(bits - 1) steps for one unit and keeps each value for `downsample`
+    frames. The rounding is exact in 32-bit floats too, as the steps are a
+    power of 2 and the samples have 16 bits."""
+    steps = 2.0 ** (bits - 1)
+    crushed = []
+    held = 0.0
+    for index, value in enumerate(values):
+        if index % downsample == 0:
+            held = math.floor(value * steps + 0.5) / steps
+        crushed.append(held)
+    return crushed
+
+
+# The tone through the example bit-crusher on its bus, with 4 bits and each
+# value kept for 6 frames. The effect also runs on the silence after the
+# tone.
+write_float_wav("plugin_bit_crusher_tone_stereo", 2,
+                mono_to_stereo(bit_crush(tone_played + [0.0] * 2400, 4, 6), 14400))
+
 # ---------------------------------------------------------------------------
 # The resampler: 4-point, 3rd-order Hermite interpolation (the x-form of
 # Olli Niemitalo, "Polynomial Interpolators for High-Quality Resampling of

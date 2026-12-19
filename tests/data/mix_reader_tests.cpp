@@ -119,7 +119,7 @@ ReadResult read(std::string_view text, double sample_rate = 48000.0,
     const DiagnosticSink sink(&record, &result.diagnostics);
     MixDefinition mix(host, test_tag);
     const std::expected<void, Error> read_result =
-        read_mix_file(document->root(), sample_rate, sink, mix);
+        read_mix_file(document->root(), sample_rate, {}, sink, mix);
     if (read_result) {
         for (const BusDefinition& bus : mix.buses.span()) {
             result.buses +=
