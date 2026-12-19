@@ -23,11 +23,15 @@ constexpr double nanoseconds_per_microsecond = 1e3;
     return sample_rate / window_divider;
 }
 
+class BusMeter;
+
 // The settings of the debug data on the audio thread, from
 // rkau_debug_enable.
 struct DebugSettings {
     rkau_debug_flags flags = 0;
     rkau_debug_clock clock{};
+    // The meter of the bus levels, with RKAU_DEBUG_BUS_LEVELS.
+    BusMeter* meter = nullptr;
 };
 
 // A block of 64-bit words that one thread writes and another thread reads,

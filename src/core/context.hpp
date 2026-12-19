@@ -1,6 +1,7 @@
 #pragma once
 
 #include "codec/vorbis.hpp"
+#include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
 #include "core/debug_data.hpp"
 #include "core/diagnostics.hpp"
@@ -134,10 +135,14 @@ class Context {
     }
     // Game thread: uses `settings` for the debug data from the next update
     // (rkau_debug_enable).
-    void enable_debug(const DebugSettings& settings) noexcept {
-        next_debug_ = settings;
-        debug_changed_ = true;
-    }
+    // The first call with RKAU_DEBUG_BUS_LEVELS makes the meter of the bus
+    // levels: Error::out_of_memory when it cannot.
+    [[nodiscard]] std::expected<void, Error> enable_debug(DebugSettings settings) noexcept;
+    // The levels of the bus with `bus_id` in the last complete window, or
+    // Error::invalid_argument for an id that the mix never gave.
+    [[nodiscard]] std::expected<BusMeter::Levels, Error>
+    bus_levels(std::uint32_t bus_id) const noexcept;
+    [[nodiscard]] std::uint32_t channel_count() const noexcept { return settings_.channel_count; }
     // The render times of the last render call and the last complete window.
     [[nodiscard]] RenderTimes render_times() const noexcept { return mixer_.timer().times(); }
 
@@ -367,6 +372,9 @@ class Context {
                                          std::span<const float> bus_gains) const noexcept;
     // Debug settings that wait for the next update.
     DebugSettings next_debug_;
+    // The meter of the bus levels, from the first enable_debug() that turns
+    // them on.
+    BusMeter* meter_ = nullptr;
     bool debug_changed_ = false;
 };
 

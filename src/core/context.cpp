@@ -4,8 +4,10 @@
 #include "codec/vorbis_file.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
+#include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
 #include "core/curves.hpp"
+#include "core/debug_data.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
@@ -14,6 +16,7 @@
 #include "core/instance_pool.hpp"
 #include "core/markers.hpp"
 #include "core/mix.hpp"
+#include "core/mix_names.hpp"
 #include "core/mixer.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
@@ -23,6 +26,7 @@
 #include "core/voice_source.hpp"
 #include "data/mix_reader.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +36,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -376,6 +381,9 @@ Context::~Context() {
     // The host gets each stream back. The C API layer checked that no read
     // is pending.
     sources_.close_all();
+    if (meter_ != nullptr) {
+        allocator_.destroy(meter_, RKAU_MEMORY_TAG_CONTEXT);
+    }
     PoolMaker::release(allocator_, pools_);
 }
 
@@ -931,6 +939,34 @@ std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
     constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
     const double frames = std::round(seconds * settings_.sample_rate);
     return static_cast<std::uint32_t>(std::min(frames, max_frames));
+}
+
+std::expected<void, Error> Context::enable_debug(DebugSettings settings) noexcept {
+    if ((settings.flags & RKAU_DEBUG_BUS_LEVELS) != 0 && meter_ == nullptr) {
+        const std::expected<BusMeter*, Error> meter =
+            allocator_.create<BusMeter>(RKAU_MEMORY_TAG_CONTEXT, settings_.channel_count,
+                                        debug_window_frames(settings_.sample_rate));
+        if (!meter) {
+            return std::unexpected(meter.error());
+        }
+        meter_ = *meter;
+    }
+    settings.meter = meter_;
+    next_debug_ = settings;
+    debug_changed_ = true;
+    return {};
+}
+
+std::expected<BusMeter::Levels, Error> Context::bus_levels(std::uint32_t bus_id) const noexcept {
+    const std::expected<std::uint32_t, Error> index = mix_.index_of_id(bus_id);
+    if (!index) {
+        return std::unexpected(index.error());
+    }
+    const std::optional<std::uint32_t> graph = mix_.graph_number();
+    if (meter_ == nullptr || *index == MixNames::none || !graph) {
+        return BusMeter::Levels();
+    }
+    return meter_->levels(*index, *graph);
 }
 
 Context::DebugVoice Context::debug_voice(std::uint32_t index,

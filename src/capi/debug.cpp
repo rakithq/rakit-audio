@@ -2,17 +2,23 @@
 #include "rakit_audio_debug.h"
 
 #include "capi/capi.hpp"
+#include "core/bus_meter.hpp"
 #include "core/context.hpp"
 #include "core/debug_data.hpp"
 #include "core/decibels.hpp"
+#include "core/error.hpp"
 #include "core/memory_meter.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
+#include <span>
 
 namespace {
 
+using rakit::audio::BusMeter;
 using rakit::audio::Context;
 using rakit::audio::DebugSettings;
 using rakit::audio::MemoryMeter;
@@ -30,6 +36,8 @@ constexpr std::size_t pool_use_first_size = sizeof(rkau_debug_pool_use);
 // version.
 constexpr std::size_t debug_desc_first_size = sizeof(rkau_debug_desc);
 constexpr std::size_t render_times_first_size = sizeof(rkau_debug_render_times);
+// The size of rkau_debug_bus_levels in the first version.
+constexpr std::size_t bus_levels_first_size = sizeof(rkau_debug_bus_levels);
 // The size of rkau_debug_voice in the first version.
 constexpr std::size_t voice_first_size = sizeof(rkau_debug_voice);
 
@@ -149,9 +157,10 @@ extern "C" rkau_result rkau_debug_enable(rkau_context* context, const rkau_debug
         ((settings.flags & RKAU_DEBUG_RENDER_TIMES) != 0 && settings.clock.now == nullptr)) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    reinterpret_cast<Context*>(context)->enable_debug(
-        DebugSettings{.flags = settings.flags, .clock = settings.clock});
-    return RKAU_OK;
+    const std::expected<void, rakit::audio::Error> enabled =
+        reinterpret_cast<Context*>(context)->enable_debug(
+            DebugSettings{.flags = settings.flags, .clock = settings.clock, .meter = nullptr});
+    return enabled ? RKAU_OK : rakit::audio::capi::to_result(enabled.error());
 }
 
 extern "C" rkau_result rkau_debug_get_render_times(const rkau_context* context,
@@ -218,4 +227,32 @@ extern "C" rkau_result rkau_debug_get_voices(const rkau_context* context, rkau_d
         ++written;
     });
     return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_debug_get_bus_levels(const rkau_context* context, rkau_bus_id bus,
+                                                 rkau_debug_bus_levels* out_levels) {
+    if (out_levels == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    if (out_levels->struct_size < bus_levels_first_size ||
+        out_levels->struct_size > sizeof(rkau_debug_bus_levels)) {
+        return RKAU_ERROR_INVALID_STRUCT_SIZE;
+    }
+    rkau_debug_bus_levels levels{};
+    levels.struct_size = out_levels->struct_size;
+    rkau_result result = RKAU_ERROR_INVALID_ARGUMENT;
+    if (context != nullptr) {
+        const Context* core = from_handle(context);
+        const std::expected<BusMeter::Levels, rakit::audio::Error> values = core->bus_levels(bus);
+        if (values) {
+            levels.channel_count = core->channel_count();
+            std::ranges::copy(values->peak, std::span(levels.peak).begin());
+            std::ranges::copy(values->rms, std::span(levels.rms).begin());
+            result = RKAU_OK;
+        } else {
+            result = rakit::audio::capi::to_result(values.error());
+        }
+    }
+    std::memcpy(out_levels, &levels, out_levels->struct_size);
+    return result;
 }

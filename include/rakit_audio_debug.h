@@ -32,8 +32,15 @@ enum {
     RKAU_DEBUG_RENDER_TIMES = 1,
     /** @brief The play positions of rkau_debug_voice. */
     RKAU_DEBUG_PLAY_POSITIONS = 2,
+    /**
+     * @brief The bus levels: rkau_debug_get_bus_levels. The first
+     * rkau_debug_enable that turns them on allocates their memory, about
+     * 50 KB, with RKAU_MEMORY_TAG_CONTEXT. The context keeps it until
+     * rkau_context_destroy.
+     */
+    RKAU_DEBUG_BUS_LEVELS = 4,
     /** @brief All parts. */
-    RKAU_DEBUG_ALL = 3
+    RKAU_DEBUG_ALL = 7
 };
 
 /**
@@ -140,6 +147,49 @@ typedef struct rkau_debug_render_times {
  */
 RKAU_API rkau_result rkau_debug_get_render_times(const rkau_context* context,
                                                  rkau_debug_render_times* out_times);
+
+/* ------------------------------------------------------------------------
+ * Bus levels
+ * ------------------------------------------------------------------------ */
+
+/** @brief The most output channels: the size of the arrays of the levels. */
+#define RKAU_DEBUG_MAX_CHANNELS 8u
+
+/**
+ * @brief The levels of one bus in the last complete window, as linear
+ * amplitudes (1 is full scale). They are measured at the output of the bus:
+ * after its filters, reverb, effects, volume, ducking and pause. For the
+ * master bus, this is after the limiter.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_debug_bus_levels). All levels are 0 until the first window of
+ * RKAU_DEBUG_BUS_LEVELS is complete, and for a bus of a new mix until its
+ * first window.
+ */
+typedef struct rkau_debug_bus_levels {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /** @brief The output channels: the items of `peak` and `rms` with values. */
+    uint32_t channel_count;
+    /** @brief The largest absolute sample of each channel. */
+    float peak[RKAU_DEBUG_MAX_CHANNELS];
+    /** @brief The root mean square of the samples of each channel. */
+    float rms[RKAU_DEBUG_MAX_CHANNELS];
+} rkau_debug_bus_levels;
+
+/**
+ * @brief Gives the levels of a bus. Call it on the game thread.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find. A bus that the mix of now does not
+ * have gives levels of 0.
+ * @param out_levels Gets the levels. The host sets its struct_size first. On
+ * failure, all fields after struct_size are zero.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that
+ * rkau_bus_find never gave) or RKAU_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKAU_API rkau_result rkau_debug_get_bus_levels(const rkau_context* context, rkau_bus_id bus,
+                                               rkau_debug_bus_levels* out_levels);
 
 /* ------------------------------------------------------------------------
  * Voices

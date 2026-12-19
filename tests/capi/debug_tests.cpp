@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -484,4 +485,120 @@ TEST_CASE("debug voices: argument errors") {
     count = 5;
     CHECK(rkau_debug_get_voices(scene.get(), &row, 1, &count) == RKAU_ERROR_INVALID_STRUCT_SIZE);
     CHECK(count == 0);
+}
+
+namespace {
+
+rkau_debug_bus_levels levels_of(const rkau_context* context, rkau_bus_id bus) {
+    rkau_debug_bus_levels levels{};
+    levels.struct_size = sizeof(levels);
+    CHECK(rkau_debug_get_bus_levels(context, bus, &levels) == RKAU_OK);
+    return levels;
+}
+
+float peak_at(const rkau_debug_bus_levels& levels, std::size_t channel) {
+    return std::span(levels.peak)[channel];
+}
+
+float rms_at(const rkau_debug_bus_levels& levels, std::size_t channel) {
+    return std::span(levels.rms)[channel];
+}
+
+// Checks the levels of a 1 kHz sine of `amplitude` on both channels.
+void check_sine(const rkau_debug_bus_levels& levels, double amplitude) {
+    CHECK(levels.channel_count == 2);
+    for (std::size_t channel = 0; channel < 2; ++channel) {
+        CHECK(std::abs(static_cast<double>(peak_at(levels, channel)) - amplitude) < 1e-4);
+        CHECK(std::abs(static_cast<double>(rms_at(levels, channel)) -
+                       (amplitude / std::sqrt(2.0))) < 1e-4);
+    }
+    CHECK(peak_at(levels, 2) == 0.0F);
+}
+
+// A context that plays the 1 kHz sine of 0.5 "tone" with the mix `mix_file`,
+// and the bus levels on.
+struct LevelScene {
+    MixContext mix;
+    StepClock clock{.steps = {1000}};
+
+    explicit LevelScene(std::string_view mix_file, std::string_view events = one_event) {
+        REQUIRE(mix.get() != nullptr);
+        REQUIRE(mix.load_mix(mix_file) == RKAU_OK);
+        REQUIRE(mix.load_events(events) == RKAU_OK);
+        const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_BUS_LEVELS);
+        REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+        tone = mix.play("tone");
+        mix.update();
+    }
+
+    rkau_instance tone = 0;
+};
+
+} // namespace
+
+TEST_CASE("debug bus levels: peak and RMS of a sine at -6 dB on a bus and the master bus") {
+    const LevelScene scene("[bus.music]\nvolume_db = -6\n[bus.quiet]\n");
+    const rkau_bus_id music = scene.mix.bus("music");
+    scene.mix.skip(4800);
+    const double amplitude = 0.5 * std::pow(10.0, -6.0 / 20.0);
+    check_sine(levels_of(scene.mix.get(), music), amplitude);
+    check_sine(levels_of(scene.mix.get(), scene.mix.bus("master")), amplitude);
+    CHECK(rms_at(levels_of(scene.mix.get(), scene.mix.bus("quiet")), 0) == 0.0F);
+}
+
+TEST_CASE("debug bus levels change only at the end of a window") {
+    const LevelScene scene(one_bus);
+    const rkau_bus_id music = scene.mix.bus("music");
+    scene.mix.skip(4800);
+    rkau_instance_stop(scene.mix.get(), scene.tone, 0.0F);
+    scene.mix.update();
+    scene.mix.skip(4799);
+    CHECK(rms_at(levels_of(scene.mix.get(), music), 0) > 0.1F);
+    scene.mix.skip(1);
+    CHECK(rms_at(levels_of(scene.mix.get(), music), 0) < 0.05F);
+}
+
+TEST_CASE("debug bus levels of the master bus are after the limiter") {
+    const LevelScene scene("[bus.master.limiter]\nceiling_db = -12\n",
+                     "[events.tone]\nsounds = ['tone.wav']\n");
+    scene.mix.skip(9600);
+    const rkau_debug_bus_levels levels = levels_of(scene.mix.get(), scene.mix.bus("master"));
+    CHECK(peak_at(levels, 0) <= std::pow(10.0F, -12.0F / 20.0F) + 1e-4F);
+    CHECK(peak_at(levels, 0) > 0.1F);
+}
+
+TEST_CASE("debug bus levels stay after the part is off, and are 0 before it is on") {
+    LevelScene scene(one_bus);
+    const rkau_bus_id music = scene.mix.bus("music");
+    rkau_debug_desc desc = scene.clock.desc(0);
+    REQUIRE(rkau_debug_enable(scene.mix.get(), &desc) == RKAU_OK);
+    scene.mix.update();
+    scene.mix.skip(9600);
+    CHECK(levels_of(scene.mix.get(), music).channel_count == 2);
+    CHECK(peak_at(levels_of(scene.mix.get(), music), 0) == 0.0F);
+    desc.flags = RKAU_DEBUG_BUS_LEVELS;
+    REQUIRE(rkau_debug_enable(scene.mix.get(), &desc) == RKAU_OK);
+    scene.mix.update();
+    scene.mix.skip(4800);
+    const float peak = peak_at(levels_of(scene.mix.get(), music), 0);
+    CHECK(peak > 0.2F);
+    desc.flags = 0;
+    REQUIRE(rkau_debug_enable(scene.mix.get(), &desc) == RKAU_OK);
+    scene.mix.update();
+    scene.mix.skip(9600);
+    CHECK(peak_at(levels_of(scene.mix.get(), music), 0) == peak);
+}
+
+TEST_CASE("debug bus levels: argument errors") {
+    const LevelScene scene(one_bus);
+    rkau_debug_bus_levels levels{};
+    levels.struct_size = sizeof(levels);
+    levels.channel_count = 7;
+    CHECK(rkau_debug_get_bus_levels(scene.mix.get(), 99, &levels) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(levels.channel_count == 0);
+    CHECK(rkau_debug_get_bus_levels(scene.mix.get(), 0, &levels) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_debug_get_bus_levels(nullptr, 1, &levels) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_debug_get_bus_levels(scene.mix.get(), 1, nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
+    levels.struct_size = 4;
+    CHECK(rkau_debug_get_bus_levels(scene.mix.get(), 1, &levels) == RKAU_ERROR_INVALID_STRUCT_SIZE);
 }

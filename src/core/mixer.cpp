@@ -2,6 +2,7 @@
 
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
+#include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
 #include "core/markers.hpp"
 #include "core/panner.hpp"
@@ -45,7 +46,11 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
             }
         }
     }
-    graph_->end_block(block, frame_count);
+    graph_->end_block(block, frame_count, meter_);
+    if (meter_ != nullptr) {
+        meter_->end_block(frame_count, graph_->bus_count(),
+                          graphs_taken_.load(std::memory_order_relaxed));
+    }
     if (next_graph_ != nullptr || output_level_ < ramp_frames_) {
         fade_output(block, frame_count);
     }
@@ -63,6 +68,10 @@ void Mixer::take_graph(BusGraph& graph) noexcept {
     }
     graph_ = &graph;
     graphs_taken_.fetch_add(1, std::memory_order_release);
+    if (meter_ != nullptr) {
+        // The bus indexes of the levels change.
+        meter_->reset();
+    }
 }
 
 void Mixer::fade_output(float* block, std::uint32_t frame_count) noexcept {
@@ -169,6 +178,12 @@ void Mixer::apply(const Command& command) noexcept {
     if (command.type == CommandType::set_debug) {
         timer_.set(command.debug);
         publishes_positions_ = (command.debug.flags & RKAU_DEBUG_PLAY_POSITIONS) != 0;
+        BusMeter* const meter =
+            (command.debug.flags & RKAU_DEBUG_BUS_LEVELS) != 0 ? command.debug.meter : nullptr;
+        if (meter != nullptr && meter_ == nullptr) {
+            meter->reset();
+        }
+        meter_ = meter;
         return;
     }
     if (command.type == CommandType::set_bus_graph) {

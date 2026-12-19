@@ -127,7 +127,10 @@ enum {
 /** @brief Tells the host what an allocation is for. */
 typedef uint32_t rkau_memory_tag;
 enum {
-    /** @brief The context object. */
+    /**
+     * @brief The context object, and the memory of the bus levels of the
+     * debug tools (rakit_audio_debug.h).
+     */
     RKAU_MEMORY_TAG_CONTEXT = 0,
     /**
      * @brief The fixed-size pools of the context: voices, event instances,

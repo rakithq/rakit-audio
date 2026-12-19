@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -105,6 +106,19 @@ class Mix {
     // Writes the gains of find_bus_gains() to `gains`, which has bus_count()
     // items, and changes nothing.
     void compute_bus_gains(std::span<float> gains) const noexcept;
+    // The index of the bus with `bus_id` in the mix of now, MixNames::none
+    // for a bus that the mix of now does not have, or Error::invalid_argument
+    // for an id that find() never gave.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    index_of_id(std::uint32_t bus_id) const noexcept;
+    // The number of the graph of the mix of now, as Mixer::graphs_taken()
+    // counts it, or nothing when it did not go to the mixer yet.
+    [[nodiscard]] std::optional<std::uint32_t> graph_number() const noexcept {
+        if (data_ != sent_) {
+            return std::nullopt;
+        }
+        return graphs_sent_;
+    }
     // The id and the name of the bus with the index `bus`.
     [[nodiscard]] std::uint32_t bus_id(std::uint32_t bus) const noexcept;
     [[nodiscard]] std::string_view bus_name(std::uint32_t bus) const noexcept;

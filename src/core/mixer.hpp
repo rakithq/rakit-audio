@@ -324,6 +324,8 @@ class Mixer {
     RenderTimer timer_;
     // The debug tools want the play positions of the voices.
     bool publishes_positions_ = false;
+    // The meter of the bus levels, or null when they are off.
+    BusMeter* meter_ = nullptr;
     std::atomic<std::uint64_t> underruns_{0};
     std::atomic<std::uint64_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.
