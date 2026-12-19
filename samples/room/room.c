@@ -102,6 +102,24 @@ static void show_problems(room_state* room) {
     }
 }
 
+/* Keeps `text` as the problem of `source` and shows it. */
+static void keep_problem(room_state* room, const char* source, size_t source_length,
+                         const char* text) {
+    room_problem* slot = find_problem(room, source, source_length);
+    if (slot == NULL) {
+        /* All rows have problems: the last one gives its place. */
+        slot = &room->problems[ROOM_PROBLEM_FILES - 1];
+    }
+    copy_text(slot->source, sizeof(slot->source), source, source_length);
+    copy_text(slot->text, sizeof(slot->text), text, strlen(text));
+    slot->used = true;
+    slot->fresh = true;
+    show_problems(room);
+}
+
+/* The problem of the music: the stream stopped before the music ended. */
+static const char music_source[] = "music";
+
 /* ---- Start ---- */
 
 static int find_event(room_state* room, const char* name, rkau_event_id* out_event) {
@@ -284,6 +302,11 @@ static void apply_controls(room_state* room) {
     if (room->music_on != room->music_applied) {
         room->music_applied = room->music_on;
         if (room->music_on) {
+            room_problem* slot = find_problem(room, music_source, sizeof(music_source) - 1);
+            if (slot != NULL && slot->used) {
+                slot->used = false;
+                show_problems(room);
+            }
             check(room, rkau_event_play(room->audio, room->music_event, &room->music),
                   "play music");
         } else {
@@ -349,7 +372,7 @@ static void walk(room_state* room, double delta_time) {
 /* The place and the velocity of the source on its path: a circle of radius
  * `size`, whose middle is size/2 in front of the listener. So the distance
  * changes from size/2 to 1.5 size, and the source comes nearer and goes
- * away: the Doppler shift moves its pitch. */
+ * away: the Doppler pitch changes. */
 static void path_point(const room_state* room, rkau_instance_position* out) {
     const double size = clamp(room->path_size, PATH_SIZE_MIN, PATH_SIZE_MAX);
     const double speed = clamp(room->fly_speed, FLY_SPEED_MIN, FLY_SPEED_MAX);
@@ -594,6 +617,20 @@ void room_update(room_state* room, float delta_time) {
 void room_notify(void* user_data, const rkau_notification* notification) {
     room_state* room = user_data;
     char text[200];
+    if (notification->type == RKAU_NOTIFICATION_ENDED && room->music != 0 &&
+        notification->instance == room->music) {
+        /* The music loops, so it ends only when its stream cannot read the
+         * file: the file changed or went away while it played. The control
+         * shows that the music is off. */
+        room->music = 0;
+        room->music_on = false;
+        room->music_applied = false;
+        keep_problem(room, music_source, sizeof(music_source) - 1,
+                     "Warning: the music stopped: its stream cannot read sounds/music.ogg. Press "
+                     "Play music to start it again.");
+        write_log(room, "music: stopped, the stream cannot read its file");
+        return;
+    }
     if (notification->instance != room->line || room->line == 0) {
         return;
     }
@@ -629,7 +666,7 @@ void room_notify(void* user_data, const rkau_notification* notification) {
 
 void room_show_problem(room_state* room, const char* source, size_t source_length,
                        const rkau_diagnostic* diagnostic) {
-    room_problem* slot = find_problem(room, source, source_length);
+    char text[sizeof(room->problems[0].text)];
     const char* file = diagnostic->file;
     size_t file_length = diagnostic->file_length;
     size_t message_length = 0;
@@ -646,21 +683,12 @@ void room_show_problem(room_state* room, const char* source, size_t source_lengt
            diagnostic->message[message_length] != '\n') {
         ++message_length;
     }
-    if (slot == NULL) {
-        /* All rows have problems: the last one gives its place. */
-        slot = &room->problems[ROOM_PROBLEM_FILES - 1];
-    }
-    if (!slot->used) {
-        copy_text(slot->source, sizeof(slot->source), source, source_length);
-    }
-    snprintf(slot->text, sizeof(slot->text), "%s: %.*s:%u:%u: %.*s",
+    snprintf(text, sizeof(text), "%s: %.*s:%u:%u: %.*s",
              diagnostic->severity == RKAU_SEVERITY_ERROR ? "Error" : "Warning", (int)file_length,
              file, (unsigned)diagnostic->line, (unsigned)diagnostic->column, (int)message_length,
              diagnostic->message);
-    slot->used = true;
-    slot->fresh = true;
+    keep_problem(room, source, source_length, text);
     ++room->file_problems;
-    show_problems(room);
 }
 
 void room_show_reload(room_state* room, const char* source, size_t source_length, int loaded) {

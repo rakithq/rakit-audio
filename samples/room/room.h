@@ -24,6 +24,8 @@ extern "C" {
 
 /* The rows of the voice list in the debug panel, at most. */
 #define ROOM_VOICE_ROWS 10
+/* The regions of sounds/dialog.wav: one subtitle each. */
+#define ROOM_DIALOG_REGIONS 6
 /* The files that can have a problem in the hot reload panel at one time. */
 #define ROOM_PROBLEM_FILES 8
 /* The buses that the debug panel shows with a level meter. */

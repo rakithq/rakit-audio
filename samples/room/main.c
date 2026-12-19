@@ -16,11 +16,13 @@
  * error.
  *
  *   room           opens the window; close it or press Esc to stop
- *   room --auto    runs a tour of all parts on a timer with no window, then
- *                  stops. It fails on an error or a warning in a file, a
- *                  file that it cannot read, a failed call, or a tour with
- *                  no subtitle, so that a test can run it with the dummy
- *                  audio driver of SDL3.
+ *   room --auto    runs a tour of all parts but hot reload on a timer with
+ *                  no window, then stops. It fails on an error or a warning
+ *                  in a file, a file that it cannot read, a failed call, or
+ *                  a dialog line that does not show all of its subtitles, so
+ *                  that a test can run it with the dummy audio driver of
+ *                  SDL3.
+
  *   room --screenshot FILE [STEP]...
  *                  runs the steps with no window and draws the last frame to
  *                  FILE (PNG when FILE ends in ".png", else BMP)
@@ -819,8 +821,9 @@ static int run_auto(room_app* app) {
         }
     }
     stop_ui(&app->ui);
-    if (ok && app->room.subtitles_shown == 0) {
-        SDL_Log("--auto failed: the dialog line showed no subtitle");
+    if (ok && app->room.subtitles_shown != ROOM_DIALOG_REGIONS) {
+        SDL_Log("--auto failed: the dialog line showed %d of its %d subtitles",
+                app->room.subtitles_shown, ROOM_DIALOG_REGIONS);
         ok = 0;
     }
     return ok;

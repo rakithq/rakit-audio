@@ -36,7 +36,7 @@ and Enter and Space press the focused control. Esc quits.
 | Footsteps: speed | Walk ... Run range | [ and ] | The number parameter `speed` changes the time between two steps, and curves make a fast step louder and higher. |
 | Footsteps | Walk | W | Plays a step at each interval. Each step picks another file (`random_no_repeat`) with a little random volume and pitch. |
 | 3D source | Move | O | A drone loop flies on a circle that comes near the listener and goes away again. It gets quieter with distance, its pitch rises as it comes nearer and falls as it goes away (Doppler), and it pans from side to side. The top view shows the listener (square) and the drone (dot), with forward up. |
-| 3D source: speed | Speed range | , and . | A faster drone has a larger Doppler shift. |
+| 3D source: speed | Speed range | , and . | A faster drone has a larger change of Doppler pitch. |
 | 3D source: path | Path range | 9 and 0 | The radius of the circle, from 6 m to 30 m. |
 | Hall reverb | Hall | H | The `hall` snapshot fades in the `hall` bus, a reverb that the `game` and `dialog` buses send to. |
 | Dialog and ducking | Play the line | L | Six voice lines in one IMA ADPCM WAV file. The `dialog` bus ducks the music by 12 dB while it plays. |
@@ -56,10 +56,11 @@ room --auto
 room --screenshot FILE [STEP]...
 ```
 
-`--auto` runs a tour of all parts on a timer for 13 seconds with no window,
-then stops. It fails on an error or a warning in a file, a file that it
-cannot read, a failed call, or a dialog line with no subtitle. The tests run
-it with the dummy audio driver of SDL3: `SDL_AUDIO_DRIVER=dummy room --auto`.
+`--auto` runs a tour of all parts but hot reload on a timer for 13 seconds
+with no window, then stops. It fails on an error or a warning in a file, a
+file that it cannot read, a failed call, or a dialog line that does not show
+all of its subtitles. The tests run it with the dummy audio driver of SDL3:
+`SDL_AUDIO_DRIVER=dummy room --auto`.
 
 `--screenshot` runs the steps with no window and saves the last frame to
 FILE (PNG when FILE ends in `.png`). The steps are `key K` (a key of the
