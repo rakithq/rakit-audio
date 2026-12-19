@@ -3,6 +3,7 @@
 
 #include "core/context.hpp"
 #include "core/error.hpp"
+#include "core/instance_pool.hpp"
 #include "rakit_audio.h"
 
 #include <utility>

@@ -70,78 +70,96 @@ const Context* from_handle(const rkau_context* context) noexcept {
     return reinterpret_cast<const Context*>(context);
 }
 
+// The C render times of the values of the core.
+rkau_debug_render_times to_render_times(const RenderTimes& values,
+                                        std::uint32_t sample_rate) noexcept {
+    rkau_debug_render_times times{};
+    times.last_frames = values.last_frames;
+    times.last_microseconds = static_cast<float>(static_cast<double>(values.last_nanoseconds) /
+                                                 nanoseconds_per_microsecond);
+    times.window_calls = values.window_calls;
+    if (values.window_calls == 0) {
+        return times;
+    }
+    times.average_microseconds = static_cast<float>(
+        static_cast<double>(values.window_nanoseconds) /
+        (static_cast<double>(values.window_calls) * nanoseconds_per_microsecond));
+    times.max_microseconds = static_cast<float>(static_cast<double>(values.max_nanoseconds) /
+                                                nanoseconds_per_microsecond);
+    times.average_load = static_cast<float>(
+        static_cast<double>(values.window_nanoseconds) * static_cast<double>(sample_rate) /
+        (static_cast<double>(values.window_frames) * nanoseconds_per_second));
+    times.max_load = static_cast<float>(values.max_load);
+    return times;
+}
+
+// Writes the output struct `out` of the host: checks its struct_size, then
+// lets `fill(values)` set the values and give the result. On failure, all
+// fields after struct_size are zero (docs/c-api-rules.md, rule 5.2). Writes
+// only the fields that the struct of the host has (rule 4.3).
+template <class Out, class Fill>
+rkau_result write_output(Out* out, std::size_t first_size, const Fill& fill) {
+    if (out == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    if (out->struct_size < first_size || out->struct_size > sizeof(Out)) {
+        return RKAU_ERROR_INVALID_STRUCT_SIZE;
+    }
+    Out values{};
+    const rkau_result result = fill(values);
+    if (result != RKAU_OK) {
+        values = Out{};
+    }
+    values.struct_size = out->struct_size;
+    std::memcpy(out, &values, out->struct_size);
+    return result;
+}
+
 } // namespace
 
 extern "C" rkau_result rkau_debug_get_memory(const rkau_context* context, rkau_memory_tag tag,
                                              rkau_debug_memory* out_memory) {
-    if (out_memory == nullptr) {
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    }
-    if (out_memory->struct_size < memory_first_size ||
-        out_memory->struct_size > sizeof(rkau_debug_memory)) {
-        return RKAU_ERROR_INVALID_STRUCT_SIZE;
-    }
-    rkau_debug_memory memory{};
-    memory.struct_size = out_memory->struct_size;
-    // On failure, the output gets zero values (docs/c-api-rules.md, rule 5.2).
-    rkau_result result = RKAU_ERROR_INVALID_ARGUMENT;
-    if (context != nullptr && tag < MemoryMeter::tag_count) {
-        const MemoryMeter::Stats values =
-            MemoryMeter::of(from_handle(context)->allocator().callbacks()).stats(tag);
-        memory.current_bytes = values.current;
-        memory.peak_bytes = values.peak;
-        result = RKAU_OK;
-    }
-    // Write only the fields that the struct of the host has.
-    std::memcpy(out_memory, &memory, out_memory->struct_size);
-    return result;
+    return write_output(
+        out_memory, memory_first_size, [&](rkau_debug_memory& memory) -> rkau_result {
+            if (context == nullptr || tag >= MemoryMeter::tag_count) {
+                return RKAU_ERROR_INVALID_ARGUMENT;
+            }
+            const MemoryMeter::Stats values =
+                MemoryMeter::of(from_handle(context)->allocator().callbacks()).stats(tag);
+            memory.current_bytes = values.current;
+            memory.peak_bytes = values.peak;
+            return RKAU_OK;
+        });
 }
 
 extern "C" rkau_result rkau_debug_get_counters(const rkau_context* context,
                                                rkau_debug_counters* out_counters) {
-    if (out_counters == nullptr) {
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    }
-    if (out_counters->struct_size < counters_first_size ||
-        out_counters->struct_size > sizeof(rkau_debug_counters)) {
-        return RKAU_ERROR_INVALID_STRUCT_SIZE;
-    }
-    rkau_debug_counters counters{};
-    counters.struct_size = out_counters->struct_size;
-    rkau_result result = RKAU_ERROR_INVALID_ARGUMENT;
-    if (context != nullptr) {
-        const Context* core = from_handle(context);
-        counters.stream_underruns = core->stream_underruns();
-        counters.dropped_markers = core->dropped_markers();
-        result = RKAU_OK;
-    }
-    std::memcpy(out_counters, &counters, out_counters->struct_size);
-    return result;
+    return write_output(out_counters, counters_first_size,
+                        [&](rkau_debug_counters& counters) -> rkau_result {
+                            if (context == nullptr) {
+                                return RKAU_ERROR_INVALID_ARGUMENT;
+                            }
+                            const Context* core = from_handle(context);
+                            counters.stream_underruns = core->stream_underruns();
+                            counters.dropped_markers = core->dropped_markers();
+                            return RKAU_OK;
+                        });
 }
 
 extern "C" rkau_result rkau_debug_get_pool(const rkau_context* context, rkau_debug_pool pool,
                                            rkau_debug_pool_use* out_use) {
-    if (out_use == nullptr) {
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    }
-    if (out_use->struct_size < pool_use_first_size ||
-        out_use->struct_size > sizeof(rkau_debug_pool_use)) {
-        return RKAU_ERROR_INVALID_STRUCT_SIZE;
-    }
-    rkau_debug_pool_use use{};
-    use.struct_size = out_use->struct_size;
-    rkau_result result = RKAU_ERROR_INVALID_ARGUMENT;
-    if (context != nullptr && pool < rakit::audio::pool_count) {
+    return write_output(out_use, pool_use_first_size, [&](rkau_debug_pool_use& use) -> rkau_result {
+        if (context == nullptr || pool >= rakit::audio::pool_count) {
+            return RKAU_ERROR_INVALID_ARGUMENT;
+        }
         const rakit::audio::PoolUse values =
             from_handle(context)->pool_use(static_cast<rakit::audio::Pool>(pool));
         use.size = values.size;
         use.used = values.used;
         use.peak_used = values.peak_used;
         use.bytes = values.bytes;
-        result = RKAU_OK;
-    }
-    std::memcpy(out_use, &use, out_use->struct_size);
-    return result;
+        return RKAU_OK;
+    });
 }
 
 extern "C" rkau_result rkau_debug_enable(rkau_context* context, const rkau_debug_desc* desc) {
@@ -165,39 +183,35 @@ extern "C" rkau_result rkau_debug_enable(rkau_context* context, const rkau_debug
 
 extern "C" rkau_result rkau_debug_get_render_times(const rkau_context* context,
                                                    rkau_debug_render_times* out_times) {
-    if (out_times == nullptr) {
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    }
-    if (out_times->struct_size < render_times_first_size ||
-        out_times->struct_size > sizeof(rkau_debug_render_times)) {
-        return RKAU_ERROR_INVALID_STRUCT_SIZE;
-    }
-    rkau_debug_render_times times{};
-    times.struct_size = out_times->struct_size;
-    rkau_result result = RKAU_ERROR_INVALID_ARGUMENT;
-    if (context != nullptr) {
-        const Context* core = from_handle(context);
-        const RenderTimes values = core->render_times();
-        times.last_frames = values.last_frames;
-        times.last_microseconds = static_cast<float>(static_cast<double>(values.last_nanoseconds) /
-                                                     nanoseconds_per_microsecond);
-        times.window_calls = values.window_calls;
-        if (values.window_calls > 0) {
-            times.average_microseconds = static_cast<float>(
-                static_cast<double>(values.window_nanoseconds) /
-                (static_cast<double>(values.window_calls) * nanoseconds_per_microsecond));
-            times.max_microseconds = static_cast<float>(
-                static_cast<double>(values.max_nanoseconds) / nanoseconds_per_microsecond);
-            times.average_load = static_cast<float>(
-                static_cast<double>(values.window_nanoseconds) *
-                static_cast<double>(core->sample_rate()) /
-                (static_cast<double>(values.window_frames) * nanoseconds_per_second));
-            times.max_load = static_cast<float>(values.max_load);
-        }
-        result = RKAU_OK;
-    }
-    std::memcpy(out_times, &times, out_times->struct_size);
-    return result;
+    return write_output(out_times, render_times_first_size,
+                        [&](rkau_debug_render_times& times) -> rkau_result {
+                            if (context == nullptr) {
+                                return RKAU_ERROR_INVALID_ARGUMENT;
+                            }
+                            const Context* core = from_handle(context);
+                            times = to_render_times(core->render_times(), core->sample_rate());
+                            return RKAU_OK;
+                        });
+}
+
+extern "C" rkau_result rkau_debug_get_bus_levels(const rkau_context* context, rkau_bus_id bus,
+                                                 rkau_debug_bus_levels* out_levels) {
+    return write_output(out_levels, bus_levels_first_size,
+                        [&](rkau_debug_bus_levels& levels) -> rkau_result {
+                            if (context == nullptr) {
+                                return RKAU_ERROR_INVALID_ARGUMENT;
+                            }
+                            const Context* core = from_handle(context);
+                            const std::expected<BusMeter::Levels, rakit::audio::Error> values =
+                                core->bus_levels(bus);
+                            if (!values) {
+                                return rakit::audio::capi::to_result(values.error());
+                            }
+                            levels.channel_count = core->channel_count();
+                            std::ranges::copy(values->peak, std::span(levels.peak).begin());
+                            std::ranges::copy(values->rms, std::span(levels.rms).begin());
+                            return RKAU_OK;
+                        });
 }
 
 extern "C" rkau_result rkau_debug_get_voices(const rkau_context* context, rkau_debug_voice* voices,
@@ -227,32 +241,4 @@ extern "C" rkau_result rkau_debug_get_voices(const rkau_context* context, rkau_d
         ++written;
     });
     return RKAU_OK;
-}
-
-extern "C" rkau_result rkau_debug_get_bus_levels(const rkau_context* context, rkau_bus_id bus,
-                                                 rkau_debug_bus_levels* out_levels) {
-    if (out_levels == nullptr) {
-        return RKAU_ERROR_INVALID_ARGUMENT;
-    }
-    if (out_levels->struct_size < bus_levels_first_size ||
-        out_levels->struct_size > sizeof(rkau_debug_bus_levels)) {
-        return RKAU_ERROR_INVALID_STRUCT_SIZE;
-    }
-    rkau_debug_bus_levels levels{};
-    levels.struct_size = out_levels->struct_size;
-    rkau_result result = RKAU_ERROR_INVALID_ARGUMENT;
-    if (context != nullptr) {
-        const Context* core = from_handle(context);
-        const std::expected<BusMeter::Levels, rakit::audio::Error> values = core->bus_levels(bus);
-        if (values) {
-            levels.channel_count = core->channel_count();
-            std::ranges::copy(values->peak, std::span(levels.peak).begin());
-            std::ranges::copy(values->rms, std::span(levels.rms).begin());
-            result = RKAU_OK;
-        } else {
-            result = rakit::audio::capi::to_result(values.error());
-        }
-    }
-    std::memcpy(out_levels, &levels, out_levels->struct_size);
-    return result;
 }
