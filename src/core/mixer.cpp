@@ -229,7 +229,6 @@ void Mixer::apply(const Command& command) noexcept {
 }
 
 void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
-    slot.debug_position.store(0, std::memory_order_relaxed);
     const VoiceStart& start = command.start;
     const bool fades_in = start.fade_in_frames > 0;
     const SourceStart& source = start.source;

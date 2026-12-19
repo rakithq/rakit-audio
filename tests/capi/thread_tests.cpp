@@ -673,7 +673,7 @@ std::size_t play_and_reload(TestHost& host, rkau_context* context,
                             const std::vector<ChangedFile>& files,
                             const std::atomic<std::size_t>& blocks) {
     std::size_t unexpected_results = 0;
-    const auto expect = [&](bool allowed) { unexpected_results += allowed ? 0 : 1; };
+    const auto expect = [&](bool allowed) { unexpected_results += allowed ? 0U : 1U; };
     std::vector<rkau_event_id> events(3);
     for (std::size_t index = 0; index < events.size(); ++index) {
         const std::string name = "e" + std::to_string(index);
@@ -940,29 +940,29 @@ std::size_t read_debug_data(const rkau_context* context, rkau_bus_id music,
     std::size_t unexpected_results = 0;
     rkau_debug_render_times times{};
     times.struct_size = sizeof(times);
-    unexpected_results += rkau_debug_get_render_times(context, &times) == RKAU_OK ? 0 : 1;
+    unexpected_results += rkau_debug_get_render_times(context, &times) == RKAU_OK ? 0U : 1U;
     rkau_debug_bus_levels levels{};
     levels.struct_size = sizeof(levels);
-    unexpected_results += rkau_debug_get_bus_levels(context, music, &levels) == RKAU_OK ? 0 : 1;
-    unexpected_results += levels.peak[0] >= 0.0F && levels.peak[0] < 2.0F ? 0 : 1;
+    unexpected_results += rkau_debug_get_bus_levels(context, music, &levels) == RKAU_OK ? 0U : 1U;
+    unexpected_results += levels.peak[0] >= 0.0F && levels.peak[0] < 2.0F ? 0U : 1U;
     rows[0].struct_size = sizeof(rkau_debug_voice);
     std::uint32_t count = 0;
     unexpected_results +=
         rkau_debug_get_voices(context, rows.data(), static_cast<std::uint32_t>(rows.size()),
                               &count) == RKAU_OK
-            ? 0
-            : 1;
+            ? 0U
+            : 1U;
     rkau_debug_counters counters{};
     counters.struct_size = sizeof(counters);
-    unexpected_results += rkau_debug_get_counters(context, &counters) == RKAU_OK ? 0 : 1;
+    unexpected_results += rkau_debug_get_counters(context, &counters) == RKAU_OK ? 0U : 1U;
     rkau_debug_pool_use pool{};
     pool.struct_size = sizeof(pool);
     unexpected_results +=
-        rkau_debug_get_pool(context, RKAU_DEBUG_POOL_VOICES, &pool) == RKAU_OK ? 0 : 1;
+        rkau_debug_get_pool(context, RKAU_DEBUG_POOL_VOICES, &pool) == RKAU_OK ? 0U : 1U;
     rkau_debug_memory memory{};
     memory.struct_size = sizeof(memory);
     unexpected_results +=
-        rkau_debug_get_memory(context, RKAU_MEMORY_TAG_POOL, &memory) == RKAU_OK ? 0 : 1;
+        rkau_debug_get_memory(context, RKAU_MEMORY_TAG_POOL, &memory) == RKAU_OK ? 0U : 1U;
     return unexpected_results;
 }
 
@@ -987,15 +987,15 @@ DebugRun play_and_read_debug(rkau_context* context, rkau_event_id event,
          ++step) {
         if (step == 500) {
             // The bus indexes change while the levels are on.
-            unexpected_results += rkau_mix_load(context, "mix.toml", 8) == RKAU_OK ? 0 : 1;
-            unexpected_results += rkau_bus_find(context, "music", 5, &music) == RKAU_OK ? 0 : 1;
+            unexpected_results += rkau_mix_load(context, "mix.toml", 8) == RKAU_OK ? 0U : 1U;
+            unexpected_results += rkau_bus_find(context, "music", 5, &music) == RKAU_OK ? 0U : 1U;
         }
         if (step % 4 == 0) {
             rkau_instance instance = 0;
             const rkau_result played = rkau_event_play(context, event, &instance);
-            unexpected_results += played == RKAU_OK || played == RKAU_ERROR_POOL_FULL ? 0 : 1;
+            unexpected_results += played == RKAU_OK || played == RKAU_ERROR_POOL_FULL ? 0U : 1U;
         }
-        unexpected_results += rkau_context_update(context, 1.0F / 60.0F) == RKAU_OK ? 0 : 1;
+        unexpected_results += rkau_context_update(context, 1.0F / 60.0F) == RKAU_OK ? 0U : 1U;
         const std::size_t allocations = allocator.total_allocations();
         unexpected_results += read_debug_data(context, music, rows);
         read_allocations += allocator.total_allocations() - allocations;

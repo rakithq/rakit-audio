@@ -468,6 +468,25 @@ TEST_CASE("debug voices: count past the capacity, paused bus, and play positions
     CHECK(count == 3);
 }
 
+TEST_CASE("debug voices: a new instance in a used slot starts at play position 0") {
+    Scene scene(Limits{.voices = 2, .instances = 1}, voice_events, voice_mix);
+    REQUIRE(scene.ok());
+    StepClock clock{.steps = {1000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_PLAY_POSITIONS);
+    REQUIRE(rkau_debug_enable(scene.get(), &desc) == RKAU_OK);
+    const rkau_instance first = scene.play("step");
+    scene.run(4800);
+    scene.stop(first);
+    scene.run(1536);
+    const rkau_instance second = scene.play("step");
+    REQUIRE(scene.last() == RKAU_OK);
+    scene.update();
+    const std::vector<rkau_debug_voice> rows = voices_of(scene.get(), 1);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].instance == second);
+    CHECK(rows[0].play_seconds == 0.0);
+}
+
 TEST_CASE("debug voices: argument errors") {
     Scene scene(Limits(), voice_events, voice_mix);
     REQUIRE(scene.ok());
@@ -560,7 +579,7 @@ TEST_CASE("debug bus levels change only at the end of a window") {
 
 TEST_CASE("debug bus levels of the master bus are after the limiter") {
     const LevelScene scene("[bus.master.limiter]\nceiling_db = -12\n",
-                     "[events.tone]\nsounds = ['tone.wav']\n");
+                           "[events.tone]\nsounds = ['tone.wav']\n");
     scene.mix.skip(9600);
     const rkau_debug_bus_levels levels = levels_of(scene.mix.get(), scene.mix.bus("master"));
     CHECK(peak_at(levels, 0) <= std::pow(10.0F, -12.0F / 20.0F) + 1e-4F);

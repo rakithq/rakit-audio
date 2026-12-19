@@ -169,6 +169,9 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.source = source;
     instance.play_number = ++play_count_;
     stream_count_ += is_stream(instance) ? 1U : 0U;
+    // The voice of a free slot finished, so the audio thread does not write
+    // its play position until the start of this instance.
+    voices_[index].debug_position.store(0, std::memory_order_relaxed);
     add_pending(index);
     return handle_of(index);
 }

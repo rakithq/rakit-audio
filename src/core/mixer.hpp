@@ -149,8 +149,8 @@ struct VoiceSlot {
     // at each update without filling the queue.
     std::atomic<std::uint64_t> virtual_step{0};
     // The play position of the voice for the debug tools, as Voice::position:
-    // 0 at the start, then the position after each block while the play
-    // positions are on.
+    // 0 from the play of its instance (the game thread sets it), then the
+    // position after each block while the play positions are on.
     std::atomic<std::uint64_t> debug_position{0};
 };
 
