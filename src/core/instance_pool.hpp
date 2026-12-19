@@ -292,6 +292,13 @@ class InstancePool {
         }
     }
 
+    // The instances that are not free: they play, fade out after a stop, or
+    // wait for their "ended" notification.
+    [[nodiscard]] std::uint32_t live_count() const noexcept { return live_count_; }
+    // The instances that have a real voice, also the ones whose voice fades
+    // out to become virtual.
+    [[nodiscard]] std::uint32_t voice_count() const noexcept;
+
     // True when an instance uses the sound with `data`.
     [[nodiscard]] bool uses_sound(const SoundData& data) const noexcept;
 
@@ -443,6 +450,8 @@ class InstancePool {
     VoiceLimits limits_;
     // The live instances with a stream: each one has a real voice.
     std::uint32_t stream_count_ = 0;
+    // The instances that are not free.
+    std::uint32_t live_count_ = 0;
     // The paused instances that keep reader memory, since the last choice.
     std::uint32_t kept_decoder_count_ = 0;
     CommandQueue* commands_;

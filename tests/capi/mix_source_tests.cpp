@@ -1,9 +1,9 @@
 // Tests of the mix with voices that decode while they play: compressed
 // Vorbis files and streams (WAV and Vorbis) on buses, with the bus pause,
 // the bus volume and the limiter.
-#include "capi/capi.hpp"
 #include "golden_audio.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
@@ -43,8 +43,11 @@ std::string ramp_wav() {
     return rakit::test::make_wav(WavSpec{.encoding = WavEncoding::float32}, samples);
 }
 
-std::uint32_t underruns(rkau_context* context) {
-    return rakit::audio::capi::from_handle(context)->stream_underruns();
+std::uint64_t underruns(const rkau_context* context) {
+    rkau_debug_counters counters{};
+    counters.struct_size = sizeof(counters);
+    rkau_debug_get_counters(context, &counters);
+    return counters.stream_underruns;
 }
 
 // The mix of the tests: "game" with the child "steps", and "menu".
@@ -186,7 +189,7 @@ struct PauseRun {
     std::vector<float> before;
     std::vector<float> paused;
     std::vector<float> resumed;
-    std::uint32_t underruns = 0;
+    std::uint64_t underruns = 0;
 };
 
 PauseRun pause_run(std::string_view event) {

@@ -179,16 +179,14 @@ class Mixer {
     void render_block(float* block, std::uint32_t frame_count) noexcept;
 
     // The times that a stream had no data in time, since the context was
-    // made. Any thread can read it. There is no debug interface yet, so only
-    // tests read it.
-    [[nodiscard]] std::uint32_t stream_underruns() const noexcept {
+    // made. Any thread can read it.
+    [[nodiscard]] std::uint64_t stream_underruns() const noexcept {
         return underruns_.load(std::memory_order_relaxed);
     }
 
     // The markers that the full marker queue dropped, since the context was
-    // made. Any thread can read it. There is no debug interface yet, so only
-    // tests read it.
-    [[nodiscard]] std::uint32_t dropped_markers() const noexcept {
+    // made. Any thread can read it.
+    [[nodiscard]] std::uint64_t dropped_markers() const noexcept {
         return dropped_markers_.load(std::memory_order_relaxed);
     }
 
@@ -312,8 +310,8 @@ class Mixer {
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
-    std::atomic<std::uint32_t> underruns_{0};
-    std::atomic<std::uint32_t> dropped_markers_{0};
+    std::atomic<std::uint64_t> underruns_{0};
+    std::atomic<std::uint64_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.
     BusState default_master_;
     BusGraph default_graph_;

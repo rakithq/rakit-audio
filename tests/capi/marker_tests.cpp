@@ -1,7 +1,7 @@
 // Tests of WAV markers and their notifications through the C API.
-#include "capi/capi.hpp"
 #include "golden_audio.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
@@ -17,6 +17,14 @@ using rakit::test::append_u32;
 using rakit::test::TestHost;
 
 namespace {
+
+// The markers that the full marker queue dropped, from the debug tools.
+std::uint64_t dropped_markers(const rkau_context* context) {
+    rkau_debug_counters counters{};
+    counters.struct_size = sizeof(counters);
+    rkau_debug_get_counters(context, &counters);
+    return counters.dropped_markers;
+}
 
 struct CuePoint {
     std::uint32_t id = 0;
@@ -355,7 +363,13 @@ TEST_CASE("a full marker queue drops the new markers and counts them, and ended 
         marked.ended(instance),
     };
     CHECK(marked.update() == kept);
-    CHECK(rakit::audio::capi::from_handle(marked.context)->dropped_markers() == 1);
+    CHECK(dropped_markers(marked.context) == 1);
+    rkau_debug_pool_use queue{};
+    queue.struct_size = sizeof(queue);
+    CHECK(rkau_debug_get_pool(marked.context, RKAU_DEBUG_POOL_MARKERS, &queue) == RKAU_OK);
+    CHECK(queue.size == 4);
+    CHECK(queue.used == 4);
+    CHECK(queue.peak_used == 4);
 }
 
 TEST_CASE("a context with no notification callback makes no marker queue") {
@@ -374,7 +388,7 @@ TEST_CASE("a context with no notification callback makes no marker queue") {
         marked.update();
         (notify ? with_queue : without_queue) =
             marked.host.allocator.live_bytes(RKAU_MEMORY_TAG_POOL);
-        CHECK(rakit::audio::capi::from_handle(marked.context)->dropped_markers() == 0);
+        CHECK(dropped_markers(marked.context) == 0);
     }
     CHECK(with_queue > without_queue);
 }

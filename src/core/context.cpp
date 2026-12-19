@@ -367,7 +367,9 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .plugins = &plugins_,
                   .plugin_slot_size = reader_slot_size(settings),
               }),
-      random_(settings.random_seed) {}
+      random_(settings.random_seed) {
+    measure_pools();
+}
 
 Context::~Context() {
     // The host gets each stream back. The C API layer checked that no read
@@ -633,7 +635,9 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
         };
         apply_curve_values(start.voice, start.curve);
     }
-    return instances_.play(*plan, start, params, source);
+    const std::uint64_t handle = instances_.play(*plan, start, params, source);
+    use_pool(Pool::instances, instances_.live_count());
+    return handle;
 }
 
 SpatialValues Context::evaluate_place(std::uint32_t event, const SourcePlace& place) noexcept {
@@ -839,12 +843,49 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     // The instances that ended do not use their sounds any more.
     events_.release_unused_sounds(
         [this](const SoundData& data) noexcept { return instances_.uses_sound(data); });
+    track_pools();
     updating_ = false;
     return {};
 }
 
+void Context::measure_pools() noexcept {
+    const auto set = [this](Pool pool, std::size_t size, std::size_t bytes) noexcept {
+        PoolUse& use = std::span(pool_use_)[static_cast<std::size_t>(pool)];
+        use.size = static_cast<std::uint32_t>(size);
+        use.bytes = bytes;
+    };
+    set(Pool::instances, pools_.instances.size(),
+        pools_.instances.size_bytes() + pools_.ranks.size_bytes());
+    set(Pool::voices, settings_.max_voices, pools_.voices.size_bytes());
+    set(Pool::commands, pools_.commands.size(), pools_.commands.size_bytes());
+    set(Pool::decoders, pools_.free_decoders.size(),
+        pools_.decoders.size_bytes() + pools_.free_decoders.size_bytes());
+    set(Pool::streams, pools_.streams.size(),
+        pools_.streams.size_bytes() + pools_.readers.size_bytes() + pools_.blocks.size_bytes() +
+            pools_.rings.size_bytes() + pools_.stream_decoders.size_bytes() +
+            pools_.stream_markers.size_bytes());
+    set(Pool::markers, pools_.markers.size(), pools_.markers.size_bytes());
+}
+
+void Context::use_pool(Pool pool, std::uint32_t used) noexcept {
+    PoolUse& use = std::span(pool_use_)[static_cast<std::size_t>(pool)];
+    use.used = used;
+    use.peak_used = std::max(use.peak_used, used);
+}
+
+void Context::track_pools() noexcept {
+    use_pool(Pool::instances, instances_.live_count());
+    use_pool(Pool::voices, instances_.voice_count());
+    use_pool(Pool::commands, commands_.size());
+    use_pool(Pool::decoders, sources_.used_decoders());
+    use_pool(Pool::streams, sources_.used_streams());
+}
+
 void Context::notify_markers() noexcept {
     const rkau_notification_callback& callback = settings_.notifications;
+    // The markers that wait now: a callback can play sounds whose markers
+    // come at the next update.
+    use_pool(Pool::markers, markers_.size());
     MarkerReached reached;
     while (callback.notify != nullptr && markers_.pop(reached)) {
         const codec::WavMarker& marker = *reached.marker;

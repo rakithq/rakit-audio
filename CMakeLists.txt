@@ -41,6 +41,7 @@ add_library(rakit_audio_core OBJECT
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp
+    src/core/memory_meter.cpp
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
@@ -77,6 +78,7 @@ set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
 # The public library: the stable C API over the core.
 add_library(rakit_audio
     src/capi/context.cpp
+    src/capi/debug.cpp
     src/capi/event.cpp
     src/capi/param.cpp
     src/capi/plugin.cpp

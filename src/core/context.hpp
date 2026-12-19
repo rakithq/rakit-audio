@@ -74,6 +74,26 @@ struct ContextPools {
     std::span<std::byte> stream_markers;
 };
 
+// The use of one fixed-size pool of a context, for the debug tools.
+struct PoolUse {
+    std::uint32_t size = 0;
+    std::uint32_t used = 0;
+    std::uint32_t peak_used = 0;
+    std::uint64_t bytes = 0;
+};
+
+// The fixed-size pools of a context, in the order of the RKAU_DEBUG_POOL_
+// values.
+enum class Pool : std::uint8_t {
+    instances,
+    voices,
+    commands,
+    decoders,
+    streams,
+    markers,
+};
+constexpr std::size_t pool_count = static_cast<std::size_t>(Pool::markers) + 1;
+
 // All state of one context. The C API handle rkau_context points to it.
 class Context {
   public:
@@ -91,6 +111,8 @@ class Context {
     Context(Context&&) = delete;
     Context& operator=(Context&&) = delete;
 
+    // The memory source of the context.
+    [[nodiscard]] const HostAllocator& allocator() const noexcept { return allocator_; }
     // True during load_event_file(), load_mix() and reload_file(), so also in
     // their diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
@@ -98,12 +120,16 @@ class Context {
     // context cannot be destroyed then.
     [[nodiscard]] bool has_pending_reads() const noexcept { return sources_.has_pending_reads(); }
     // The times that a stream had no data in time (Mixer::stream_underruns).
-    [[nodiscard]] std::uint32_t stream_underruns() const noexcept {
+    [[nodiscard]] std::uint64_t stream_underruns() const noexcept {
         return mixer_.stream_underruns();
     }
     // The markers that the full marker queue dropped (Mixer::dropped_markers).
-    [[nodiscard]] std::uint32_t dropped_markers() const noexcept {
+    [[nodiscard]] std::uint64_t dropped_markers() const noexcept {
         return mixer_.dropped_markers();
+    }
+    // The use of `pool` after the last change that the game thread made.
+    [[nodiscard]] PoolUse pool_use(Pool pool) const noexcept {
+        return std::span(pool_use_)[static_cast<std::size_t>(pool)];
     }
     // True during update(), so also in its notification callback.
     [[nodiscard]] bool is_updating() const noexcept { return updating_; }
@@ -221,6 +247,13 @@ class Context {
     }
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
+    // Sets the sizes and the bytes of the pools.
+    void measure_pools() noexcept;
+    // Sets the use of `pool` to `used`, and its peak.
+    void use_pool(Pool pool, std::uint32_t used) noexcept;
+    // Sets the use of the pools of instances, voices, commands, decoders and
+    // streams after a change.
+    void track_pools() noexcept;
     // True when a load cannot start now.
     [[nodiscard]] bool cannot_load() const noexcept {
         return loading_ || updating_ || destroying_ || in_host_call();
@@ -280,6 +313,7 @@ class Context {
     Listener listener_;
     Listener next_listener_;
     bool listener_changed_ = false;
+    std::array<PoolUse, pool_count> pool_use_{};
 };
 
 } // namespace rakit::audio

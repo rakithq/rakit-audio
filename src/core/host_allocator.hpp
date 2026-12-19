@@ -19,6 +19,9 @@ class HostAllocator {
   public:
     explicit HostAllocator(const rkau_allocator& allocator) noexcept : allocator_(allocator) {}
 
+    // The callbacks of the host that this allocator calls.
+    [[nodiscard]] const rkau_allocator& callbacks() const noexcept { return allocator_; }
+
     // Makes a T in memory from this allocator. Gives Error::out_of_memory when
     // the host has no memory, and Error::invalid_argument when the host gives
     // a block without the alignment of T: a T there is undefined behavior.

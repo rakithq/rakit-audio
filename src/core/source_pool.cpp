@@ -221,6 +221,7 @@ SourcePool::SourcePool(const SourceMemory& memory, StreamCalls& streams,
     for (std::size_t index = memory_.readers.size(); index-- > 0;) {
         memory_.readers[index].next_free = first_free_stream_;
         first_free_stream_ = static_cast<std::uint32_t>(index);
+        ++free_stream_count_;
     }
 }
 
@@ -247,6 +248,7 @@ std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) n
         ticket.stream = first_free_stream_;
         StreamReader& reader = memory_.readers[ticket.stream];
         first_free_stream_ = reader.next_free;
+        --free_stream_count_;
         reader = StreamReader{};
         reader.phase = StreamReader::Phase::reserved;
     }
@@ -498,6 +500,7 @@ void SourcePool::release(SourceTicket& ticket) noexcept {
         reader.phase = StreamReader::Phase::free;
         reader.next_free = first_free_stream_;
         first_free_stream_ = ticket.stream;
+        ++free_stream_count_;
         return;
     }
     if (!has_request(memory_.streams[ticket.stream])) {
@@ -535,6 +538,7 @@ void SourcePool::close(std::uint32_t stream) noexcept {
     reader = StreamReader{};
     reader.next_free = first_free_stream_;
     first_free_stream_ = stream;
+    ++free_stream_count_;
 }
 
 bool SourcePool::has_pending_reads() const noexcept {

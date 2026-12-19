@@ -151,6 +151,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     const std::uint32_t index = first_free_;
     Instance& instance = instances_[index];
     first_free_ = instance.next_free;
+    ++live_count_;
     instance.phase = InstancePhase::playing;
     instance.start_sent = false;
     instance.stop_requested = false;
@@ -837,8 +838,17 @@ void InstancePool::end_instance(std::uint32_t index) noexcept {
     instance.phase = InstancePhase::ended;
 }
 
+std::uint32_t InstancePool::voice_count() const noexcept {
+    return static_cast<std::uint32_t>(
+        std::ranges::count_if(instances_, [](const Instance& instance) {
+            return instance.phase != InstancePhase::free &&
+                   instance.voice != VoiceState::is_virtual;
+        }));
+}
+
 void InstancePool::free_instance(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
+    --live_count_;
     instance.phase = InstancePhase::free;
     instance.start = InstanceStart{};
     // Skip 0 when the count wraps, so that no handle is 0.

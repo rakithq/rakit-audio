@@ -1,10 +1,10 @@
 // Stress test of the thread roles: a game thread plays, stops and updates
 // while an audio thread renders, and a third thread completes stream reads.
 // CI runs it with ThreadSanitizer.
-#include "capi/capi.hpp"
 #include "golden_audio.hpp"
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
@@ -335,7 +335,10 @@ TEST_CASE("streamed music at normal timing has no underrun") {
     }
     audio.join();
 
-    CHECK(rakit::audio::capi::from_handle(context)->stream_underruns() == 0);
+    rkau_debug_counters counters{};
+    counters.struct_size = sizeof(counters);
+    CHECK(rkau_debug_get_counters(context, &counters) == RKAU_OK);
+    CHECK(counters.stream_underruns == 0);
     CHECK(loud_blocks.load() > 200);
     rkau_instance_stop(context, instance, 0.0F);
     CHECK(destroy_when_reads_are_done(context));
