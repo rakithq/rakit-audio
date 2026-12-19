@@ -321,7 +321,9 @@ enum {
      * @brief The voices that make sound: rkau_context_desc.max_voices. An
      * instance uses one while it is real, and also while it fades out to
      * become virtual. Its bytes are the voice memory of all instances: each
-     * instance has a voice, real or virtual.
+     * instance has a voice, real or virtual. A new voice can start before
+     * the voice that it replaces finishes its fade, so `used` and
+     * `peak_used` can be more than `size` for the time of a fade.
      */
     RKAU_DEBUG_POOL_VOICES = 1,
     /**
