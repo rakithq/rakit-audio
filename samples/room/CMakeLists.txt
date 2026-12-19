@@ -38,18 +38,21 @@ list(TRANSFORM _room_sounds PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/sounds/")
 set(_room_fonts NotoSans-Regular.ttf NotoSans-Bold.ttf OFL.txt)
 list(TRANSFORM _room_fonts PREPEND "${rakit_ui_SOURCE_DIR}/tests/browser/fonts/")
 
-# Copies the files of the room into the folder `destination` after each
-# build of the room.
-function(room_copy_files destination)
-    add_custom_command(TARGET room POST_BUILD
+# Copies the files of the room into the folder `destination`, at each build
+# (also when the program does not change), with the target `name`. More
+# commands can follow the copy.
+function(room_copy_files name destination)
+    add_custom_target(${name} ALL
         COMMAND "${CMAKE_COMMAND}" -E make_directory
             "${destination}/sounds" "${destination}/fonts"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_room_files} "${destination}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_room_sounds} "${destination}/sounds"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_room_fonts} "${destination}/fonts"
+        ${ARGN}
         VERBATIM)
+    add_dependencies(room ${name})
 endfunction()
-room_copy_files("$<TARGET_FILE_DIR:room>")
+room_copy_files(room_files "$<TARGET_FILE_DIR:room>")
 rakit_audio_copy_sdl3_library(room)
 
 # The tour of --auto with the dummy audio driver of SDL3: it needs no audio
@@ -65,11 +68,11 @@ if(RAKIT_AUDIO_BUILD_TESTS)
     # A copy of the room in broken_sound/, whose drone.ogg is not an Ogg file
     # (mix.toml is written over it): its tour must exit with 1 and tell why.
     set(_broken "$<TARGET_FILE_DIR:room>/broken_sound")
-    room_copy_files("${_broken}")
+    room_copy_files(room_broken_files "${_broken}"
+        COMMAND "${CMAKE_COMMAND}" -E copy
+            "${CMAKE_CURRENT_SOURCE_DIR}/mix.toml" "${_broken}/sounds/drone.ogg")
     add_custom_command(TARGET room POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:room>" "${_broken}"
-        COMMAND "${CMAKE_COMMAND}" -E copy
-            "${CMAKE_CURRENT_SOURCE_DIR}/mix.toml" "${_broken}/sounds/drone.ogg"
         VERBATIM)
     rakit_audio_copy_sdl3_library(room DESTINATION "${_broken}")
     add_test(NAME room_auto_fails_on_a_broken_sound
