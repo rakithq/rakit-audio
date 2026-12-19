@@ -63,6 +63,18 @@ build/samples/samples/tiny
 It loads its files again when you save them: press 1, change `tiny.toml` next
 to the program, and hear the hum change.
 
+The sound test room ([samples/room](samples/room/README.md)) is a tour of all
+parts of the library in one window, with on-screen controls from
+[Rakit UI](https://github.com/rakithq/rakit-ui) and the debug data of the
+context: streamed music with a pause snapshot, footsteps with surface and
+speed parameters, a 3D source with Doppler, a hall reverb, dialog that ducks
+the music and shows subtitles from markers, and hot reload. The `samples`
+preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`, which downloads Rakit UI):
+
+```sh
+build/samples/samples/room/room
+```
+
 Set `SDL3_DIR` or `SDL3_ROOT` when CMake cannot find SDL3. On Windows, the
 build copies `SDL3.dll` next to the sample.
 
