@@ -147,13 +147,15 @@ std::expected<std::uint64_t, Prepare> read_wav_header(std::string_view bytes, St
 }
 
 // Opens a stream of a decoder plug-in from the start of its file, and gives
-// the offset of its encoded audio.
+// the offset of its encoded audio. The audio must start in `bytes`, the
+// first blocks of the ring: the stream plays from there.
 std::expected<std::uint64_t, Prepare> read_plugin_header(DecoderType& type, std::string_view bytes,
                                                          std::span<std::byte> memory,
                                                          StreamSlot& slot,
                                                          StreamReader& reader) noexcept {
     rkau_decoder_info info{};
-    if (!type.open(bytes, reader.file_size, info) || type.slot_size() > memory.size()) {
+    if (!type.open(bytes, reader.file_size, info) || type.slot_size() > memory.size() ||
+        info.data_offset > bytes.size()) {
         return std::unexpected(Prepare::failed);
     }
     slot.format = StreamFormat::plugin;

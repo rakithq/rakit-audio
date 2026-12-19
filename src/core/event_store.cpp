@@ -30,6 +30,12 @@
 namespace rakit::audio {
 namespace {
 
+// The reason of the warning for a decoder plug-in whose voice memory does
+// not fit in a decoder slot.
+constexpr const char* no_room_for_plugin =
+    "the voice memory of its decoder plug-in does not fit in a decoder slot "
+    "(decoder_memory_size)";
+
 void release_host_file(const rkau_file_interface& files, std::string_view bytes) noexcept {
     files.release(files.user_data, bytes.data(), bytes.size());
 }
@@ -863,6 +869,11 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
             return {};
         }
         settings_.streams->close(stream);
+        if (settings_.plugins != nullptr &&
+            !settings_.plugins->may_fit(path, settings_.decoder_memory_size)) {
+            sound.problem = SoundProblem::undecodable;
+            sound.reason = no_room_for_plugin;
+        }
         return {};
     }
     HostFile file(settings_.files);
@@ -981,8 +992,7 @@ std::expected<void, Error> EventStore::read_plugin(DecoderType& type, std::strin
         reason = "its decoder plug-in gives no frame count, which the decoded and the "
                  "compressed load modes need";
     } else if (type.slot_size() > settings_.plugin_slot_size) {
-        reason = "the voice memory of its decoder plug-in does not fit in a decoder slot "
-                 "(decoder_memory_size)";
+        reason = no_room_for_plugin;
     }
     if (reason != nullptr) {
         sound.problem = SoundProblem::undecodable;
@@ -1004,30 +1014,24 @@ std::expected<void, Error> EventStore::decode_plugin(const DecoderType& type,
                                                      std::string_view data,
                                                      Sound& sound) const noexcept {
     const std::size_t slot_size = type.slot_size();
-    auto* slot = static_cast<std::byte*>(
-        allocator_.allocate_block(slot_size, decoder_voice_alignment, RKAU_MEMORY_TAG_TEMPORARY));
-    if (slot == nullptr) {
-        return std::unexpected(Error::out_of_memory);
+    const std::expected<void*, Error> block =
+        allocator_.allocate_block(slot_size, decoder_voice_alignment, RKAU_MEMORY_TAG_TEMPORARY);
+    if (!block) {
+        return std::unexpected(block.error());
     }
-    const auto frame_count = static_cast<std::size_t>(info.frame_count);
-    const std::size_t channels = info.channel_count;
-    const std::expected<float*, Error> samples =
-        allocator_.allocate_array<float>(frame_count * channels, RKAU_MEMORY_TAG_SOUND);
-    if (!samples) {
-        allocator_.deallocate_block(slot, slot_size, decoder_voice_alignment,
-                                    RKAU_MEMORY_TAG_TEMPORARY);
-        return std::unexpected(samples.error());
-    }
-    const std::span<float> out(*samples, frame_count * channels);
+    auto* slot = static_cast<std::byte*>(*block);
     auto* frames = reinterpret_cast<float*>(slot + type.voice_size());
-    std::size_t written = 0;
-    {
+    const std::size_t channels = info.channel_count;
+    // Decodes the sound from its start, at most its frame count, into `out`
+    // when it is not empty. Gives the frames.
+    const auto decode = [&](std::span<float> out) noexcept {
         const DecoderType::GameCall call(type);
         std::uint64_t byte = 0;
         std::uint64_t skip = 0;
         type.seek(slot, info, 0, byte, skip);
         std::size_t cursor = static_cast<std::size_t>(std::min<std::uint64_t>(byte, data.size()));
-        while (written < frame_count) {
+        std::uint64_t written = 0;
+        while (written < info.frame_count) {
             std::size_t used = 0;
             const std::uint32_t count = type.decode(slot, info, data.substr(cursor), frames, used);
             if (used > data.size() - cursor || count > max_decoder_frames ||
@@ -1037,17 +1041,36 @@ std::expected<void, Error> EventStore::decode_plugin(const DecoderType& type,
             cursor += used;
             const std::size_t skipped = std::min<std::uint64_t>(skip, count);
             skip -= skipped;
-            const std::size_t taken = std::min(count - skipped, frame_count - written);
-            codec::copy_safe_samples(frames + (skipped * channels), taken * channels,
-                                     out.data() + (written * channels));
+            const auto taken = static_cast<std::size_t>(
+                std::min<std::uint64_t>(count - skipped, info.frame_count - written));
+            if (!out.empty()) {
+                codec::copy_safe_samples(frames + (skipped * channels), taken * channels,
+                                         out.data() + (written * channels));
+            }
             written += taken;
         }
+        return static_cast<std::size_t>(written);
+    };
+    // The first decode counts the frames, so that a wrong frame count of a
+    // broken file asks for no more memory than its audio needs.
+    const std::size_t frame_count = decode({});
+    float* samples = nullptr;
+    if (frame_count > 0) {
+        const std::expected<float*, Error> made =
+            allocator_.allocate_array<float>(frame_count * channels, RKAU_MEMORY_TAG_SOUND);
+        if (!made) {
+            allocator_.deallocate_block(slot, slot_size, decoder_voice_alignment,
+                                        RKAU_MEMORY_TAG_TEMPORARY);
+            return std::unexpected(made.error());
+        }
+        samples = *made;
+        const std::size_t written = decode(std::span(samples, frame_count * channels));
+        // A plug-in that decodes less the second time plays silence there.
+        std::fill(samples + (written * channels), samples + (frame_count * channels), 0.0F);
     }
-    // A short decode plays silence at the end.
-    std::fill(out.begin() + static_cast<std::ptrdiff_t>(written * channels), out.end(), 0.0F);
     allocator_.deallocate_block(slot, slot_size, decoder_voice_alignment,
                                 RKAU_MEMORY_TAG_TEMPORARY);
-    sound.decoded = codec::DecodedSound(allocator_, RKAU_MEMORY_TAG_SOUND, *samples, frame_count,
+    sound.decoded = codec::DecodedSound(allocator_, RKAU_MEMORY_TAG_SOUND, samples, frame_count,
                                         info.channel_count, info.sample_rate);
     return {};
 }

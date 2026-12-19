@@ -1653,14 +1653,17 @@ typedef struct rkau_decoder_info {
     uint32_t channel_count;
     /**
      * @brief The encoded audio: `data_size` bytes from the byte
-     * `data_offset` of the file. They must be in the file.
+     * `data_offset` of the file. They must be in the file. In a stream, the
+     * audio must start in the bytes that `open` gets, else the stream plays
+     * nothing.
      */
     uint64_t data_offset;
     uint64_t data_size;
     /**
      * @brief The frames of the sound, more than 0. A stream can give 0 when
      * only its end tells its length. The decoded and the compressed load
-     * modes need the frame count.
+     * modes need the frame count. A decoded sound has the frames that
+     * `decode` gives, at most this count.
      */
     uint64_t frame_count;
 } rkau_decoder_info;

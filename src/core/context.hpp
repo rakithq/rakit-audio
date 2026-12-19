@@ -185,9 +185,9 @@ class Context {
 
   private:
     static void report(void* user_data, const Diagnostic& diagnostic) noexcept;
-    // Gives a warning about the sound file of a stream (StreamWarning).
     // Gives a warning about a plug-in, with no file.
     static void report_plugin(void* user_data, std::string_view message) noexcept;
+    // Gives a warning about the sound file of a stream (StreamWarning).
     static void report_stream(void* user_data, std::string_view path,
                               std::string_view message) noexcept;
     // A parameter of an event and a value for it, after the checks of

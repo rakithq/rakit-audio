@@ -214,11 +214,13 @@ The load modes work as for the built-in formats:
 | --- | --- |
 | `decoded` | The load decodes the whole sound, on the game thread. |
 | `compressed` | The file bytes stay in memory. Each real voice decodes while it plays, in a decoder slot. |
-| `stream` | The stream reads the file in blocks. `open` gets the first blocks, as many as the stream memory holds. One unit of the format must fit in one block. |
+| `stream` | The stream reads the file in blocks. `open` gets the first blocks, as many as the stream memory holds, and the encoded audio must start in them. One unit of the format must fit in one block. |
 
 The voice memory of the plug-in and 64 frames must fit in a decoder slot
 (`rkau_context_desc.decoder_memory_size`). When they do not fit, the load
-gives a warning and the variant does not load. Sounds of decoder plug-ins
+gives a warning and the variant does not load. For a stream, the load checks
+the plug-ins with the extension of the path, because the first play reads
+the file. Sounds of decoder plug-ins
 have no markers.
 
 ### Example: raw PCM

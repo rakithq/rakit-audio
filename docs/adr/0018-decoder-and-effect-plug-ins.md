@@ -88,6 +88,15 @@ bytes of its blocks; IMA ADPCM decodes whole blocks.
   format that needs one must make it again in `seek`, or keep it in the voice
   memory. A later version can add an optional file state with a new field of
   the desc.
+- The memory functions of an effect plug-in work while a `create` or a
+  `destroy` call of that plug-in runs on the game thread. A `process` call
+  that uses them at the same time on the audio thread gets memory and no
+  warning: the core has no global state, so it cannot tell the threads
+  apart. The rule stays that `process` must not allocate, and a test that
+  counts the allocations of a render sees a plug-in that breaks it.
+- The decoded load mode decodes a sound two times: the first time counts its
+  frames, so that a broken file that tells a very large frame count asks for
+  no more memory than its audio needs. Vorbis files load the same way.
 - An effect setting is a number. A plug-in that needs a file, for example an
   impulse response, must load it itself before it registers.
 - The bus of an effect is never idle, so it costs the effect for each block

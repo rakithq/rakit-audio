@@ -1,4 +1,6 @@
 // Tests of the decoder plug-ins (rkau_decoder_register) through the C API.
+#include "byte_decoder.hpp"
+#include "global_new_counter.hpp"
 #include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -11,135 +13,15 @@
 #include <limits>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
+using rakit::test::byte_file;
+using rakit::test::ByteDecoder;
 using rakit::test::MixContext;
 using rakit::test::TestHost;
+using rakit::test::value_at;
 
 namespace {
-
-// A test decoder: files that start with "TEST", whose samples are bytes
-// after a header of 8 bytes: each byte b plays as (b - 128) / 128. It
-// decodes whole units of `unit` frames.
-struct ByteDecoder {
-    std::array<rkau_file_extension, 1> extensions{{{.text = "tst", .length = 3}}};
-    std::string magic = "TEST";
-    std::uint32_t channel_count = 1;
-    std::uint32_t sample_rate = 48000;
-    std::uint32_t unit = 1;
-    std::size_t voice_memory_size = 0;
-    // A frame count of 0, as a stream can give.
-    bool hides_frame_count = false;
-    // Bytes of encoded audio that the file does not have.
-    std::uint64_t extra_data = 0;
-    // The decode gives frames only when it gets at least these bytes.
-    std::size_t min_bytes = 0;
-    rkau_result open_result = RKAU_OK;
-    // When set, open() calls functions of this context and keeps their
-    // results.
-    rkau_context* reenter = nullptr;
-    std::vector<rkau_result> reentry_results;
-    int opens = 0;
-
-    static rkau_result open(void* user_data, const void* /*bytes*/, std::size_t /*size*/,
-                            std::uint64_t file_size, rkau_decoder_info* out_info) {
-        auto* decoder = static_cast<ByteDecoder*>(user_data);
-        ++decoder->opens;
-        if (decoder->reenter != nullptr) {
-            rkau_context* context = std::exchange(decoder->reenter, nullptr);
-            rkau_event_id event = 0;
-            rkau_event_find(context, "other", 5, &event);
-            decoder->reentry_results = {
-                rkau_event_file_load(context, "events2.toml", 12),
-                rkau_mix_load(context, "mix.toml", 8),
-                rkau_event_play(context, event, nullptr),
-                rkau_context_update(context, 0.0F),
-                rkau_file_changed(context, "events.toml", 11),
-                rkau_context_destroy(context),
-            };
-        }
-        if (decoder->open_result != RKAU_OK || file_size < 8) {
-            return decoder->open_result;
-        }
-        out_info->sample_rate = decoder->sample_rate;
-        out_info->channel_count = decoder->channel_count;
-        out_info->data_offset = 8;
-        out_info->frame_count = (file_size - 8) / decoder->channel_count;
-        out_info->data_size =
-            (out_info->frame_count * decoder->channel_count) + decoder->extra_data;
-        if (decoder->hides_frame_count) {
-            out_info->frame_count = 0;
-        }
-        return RKAU_OK;
-    }
-    static void seek(void* user_data, void* /*voice*/, const rkau_decoder_info* info,
-                     std::uint64_t frame, std::uint64_t* out_byte, std::uint64_t* out_skip_frames) {
-        // From the start of the unit of the frame.
-        const std::uint32_t unit = static_cast<ByteDecoder*>(user_data)->unit;
-        *out_byte = frame / unit * unit * info->channel_count;
-        *out_skip_frames = frame % unit;
-    }
-    static std::uint32_t decode(void* user_data, void* /*voice*/, const rkau_decoder_info* info,
-                                const void* bytes, std::size_t size, float* frames,
-                                std::uint32_t max_frames, std::size_t* out_used) {
-        const std::uint32_t unit = static_cast<ByteDecoder*>(user_data)->unit;
-        if (size < static_cast<ByteDecoder*>(user_data)->min_bytes) {
-            *out_used = 0;
-            return 0;
-        }
-        const auto* samples = static_cast<const unsigned char*>(bytes);
-        std::size_t count = std::min<std::size_t>(size / info->channel_count, max_frames);
-        count = count / unit * unit;
-        for (std::size_t index = 0; index < count * info->channel_count; ++index) {
-            frames[index] = (static_cast<float>(samples[index]) - 128.0F) / 128.0F;
-        }
-        *out_used = count * info->channel_count;
-        return static_cast<std::uint32_t>(count);
-    }
-
-    [[nodiscard]] rkau_decoder_desc desc(std::string_view name = "bytes") {
-        return rkau_decoder_desc{
-            .struct_size = sizeof(rkau_decoder_desc),
-            .name = name.data(),
-            .name_length = name.size(),
-            .extensions = extensions.data(),
-            .extension_count = static_cast<std::uint32_t>(extensions.size()),
-            .magic = magic.data(),
-            .magic_size = magic.size(),
-            .voice_memory_size = voice_memory_size,
-            .user_data = this,
-            .open = &ByteDecoder::open,
-            .seek = &ByteDecoder::seek,
-            .decode = &ByteDecoder::decode,
-        };
-    }
-
-    void add_to(rkau_context* context, std::string_view name = "bytes") {
-        const rkau_decoder_desc made = desc(name);
-        REQUIRE(rkau_decoder_register(context, &made) == RKAU_OK);
-    }
-};
-
-// The byte of the sample `index` of the test files.
-unsigned char byte_at(std::size_t index) {
-    return static_cast<unsigned char>((index * 7) % 256);
-}
-
-// What the test decoder plays for byte_at(index).
-float value_at(std::size_t index) {
-    return (static_cast<float>(byte_at(index)) - 128.0F) / 128.0F;
-}
-
-// A file of the test decoder with `samples` samples.
-std::string byte_file(std::size_t samples, std::string_view magic = "TEST") {
-    std::string bytes(magic);
-    bytes.resize(8, '\0');
-    for (std::size_t index = 0; index < samples; ++index) {
-        bytes.push_back(static_cast<char>(byte_at(index)));
-    }
-    return bytes;
-}
 
 // A context with small stream blocks, so that a short file fills more than
 // one ring.
@@ -342,14 +224,22 @@ TEST_CASE("a file that its decoder plug-in cannot use does not load, with a warn
 
 TEST_CASE("a decoder plug-in whose voice memory does not fit in a decoder slot gives a warning") {
     ByteDecoder decoder;
-    MixContext context;
     decoder.voice_memory_size = std::size_t{1} << 30U;
+    MixContext context;
     decoder.add_to(context.get());
     context.host.files.add("a.tst", byte_file(100));
-    CHECK(context.load_events("[events.a]\nsounds = ['a.tst']\n") == RKAU_OK);
-    CHECK(context.host.diagnostics.text() ==
-          "warning events.toml:2:11 cannot use the sound file 'a.tst': the voice memory of its "
-          "decoder plug-in does not fit in a decoder slot (decoder_memory_size)\n");
+    context.host.streams.add("a.tst", byte_file(100));
+    // In each load mode. A stream checks it at the load too, by the
+    // extension: the first play reads the file.
+    CHECK(context.load_events("[events.a]\nsounds = ['a.tst']\n"
+                              "[events.b]\nsounds = ['a.tst']\nload = 'decoded'\n"
+                              "[events.c]\nsounds = ['a.tst']\nload = 'stream'\n") == RKAU_OK);
+    const std::string warning = "cannot use the sound file 'a.tst': the voice memory of its "
+                                "decoder plug-in does not fit in a decoder slot "
+                                "(decoder_memory_size)\n";
+    CHECK(context.host.diagnostics.text() == "warning events.toml:2:11 " + warning +
+                                                 "warning events.toml:4:11 " + warning +
+                                                 "warning events.toml:7:11 " + warning);
 }
 
 TEST_CASE("a sound of a decoder plug-in loops in each load mode") {
@@ -504,6 +394,122 @@ TEST_CASE("a stream whose decoder plug-in needs more than two blocks plays nothi
     const std::vector<float> left = context.render_left(4096);
     CHECK(std::ranges::all_of(left, [](float sample) { return sample == 0.0F; }));
     rkau_context_update(context.get(), 0.0F);
+    rkau_instance_state state = 99;
+    rkau_instance_get_state(context.get(), instance, &state);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}
+
+namespace {
+
+// Plays a stream of 30000 frames after a header of `header_size` bytes, in
+// a ring of 3 blocks of 4096 bytes, which the plug-in sees at open. Gives
+// its left channel, and the state of the instance after it.
+void play_after_header(std::size_t header_size, std::vector<float>& left,
+                       rkau_instance_state& state) {
+    ByteDecoder decoder;
+    decoder.header_size = header_size;
+    SmallStreams context;
+    decoder.add_to(context.get());
+    context.host.streams.add("a.tst", byte_file(30000, "TEST", header_size));
+    REQUIRE(context.load("[events.a]\nsounds = ['a.tst']\nload = 'stream'\n") == RKAU_OK);
+    rkau_event_id event = 0;
+    REQUIRE(rkau_event_find(context.get(), "a", 1, &event) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), event, &instance) == RKAU_OK);
+    left = context.render_left(30000);
+    rkau_context_update(context.get(), 0.0F);
+    rkau_instance_get_state(context.get(), instance, &state);
+}
+
+} // namespace
+
+TEST_CASE("a stream of a decoder plug-in plays when its audio starts in the first blocks") {
+    std::vector<float> left;
+    rkau_instance_state state = 99;
+    play_after_header(10000, left, state);
+    CHECK(count_wrong(left, 30000) == 0);
+}
+
+TEST_CASE("a stream of a decoder plug-in whose audio starts after the first blocks plays nothing") {
+    std::vector<float> left;
+    rkau_instance_state state = 99;
+    play_after_header(20000, left, state);
+    CHECK(left.size() == 30000);
+    CHECK(std::ranges::all_of(left, [](float sample) { return sample == 0.0F; }));
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}
+
+TEST_CASE("the frames that a seek of a decoder plug-in drops do not play, in each load mode") {
+    // The first 2 frames of the file do not play, and a decode gives units
+    // of 3 frames, so each seek drops frames.
+    ByteDecoder decoder;
+    decoder.unit = 3;
+    decoder.priming = 2;
+    MixContext context;
+    decoder.add_to(context.get());
+    context.host.files.add("a.tst", byte_file(3003));
+    context.host.streams.add("a.tst", byte_file(3003));
+    REQUIRE(context.load_events("[events.compressed]\nsounds = ['a.tst']\nloop = true\n"
+                                "[events.decoded]\nsounds = ['a.tst']\nloop = true\n"
+                                "load = 'decoded'\n"
+                                "[events.stream]\nsounds = ['a.tst']\nloop = true\n"
+                                "load = 'stream'\n") == RKAU_OK);
+    for (const std::string_view event : {"compressed", "decoded", "stream"}) {
+        const rkau_instance instance = context.play(event);
+        REQUIRE(instance != 0);
+        context.update();
+        const std::vector<float> left = context.render_left(7000);
+        std::size_t wrong = 0;
+        for (std::size_t frame = 0; frame < left.size(); ++frame) {
+            wrong += left[frame] == value_at((frame % 3001) + 2) ? 0U : 1U;
+        }
+        CHECK(wrong == 0);
+        rkau_instance_stop(context.get(), instance, 0.0F);
+        context.update();
+        context.skip(512);
+    }
+}
+
+TEST_CASE("rendering the sounds of a decoder plug-in asks for no memory") {
+    ByteDecoder decoder;
+    decoder.unit = 3;
+    MixContext context;
+    decoder.add_to(context.get());
+    context.host.files.add("a.tst", byte_file(30000));
+    context.host.streams.add("a.tst", byte_file(30000));
+    REQUIRE(context.load_events("[events.compressed]\nsounds = ['a.tst']\nloop = true\n"
+                                "[events.stream]\nsounds = ['a.tst']\nloop = true\n"
+                                "load = 'stream'\n") == RKAU_OK);
+    REQUIRE(context.play("compressed") != 0);
+    REQUIRE(context.play("stream") != 0);
+    context.update();
+    context.skip(4096);
+    std::vector<float> output(std::size_t{512} * 2);
+    const std::size_t host_before = context.host.allocator.total_allocations();
+    const std::size_t new_before = rakit::test::global_new_calls();
+    for (int block = 0; block < 100; ++block) {
+        rkau_context_render(context.get(), output.data(), 512);
+    }
+    CHECK(rakit::test::global_new_calls() == new_before);
+    CHECK(context.host.allocator.total_allocations() == host_before);
+}
+
+TEST_CASE(
+    "a decoded sound has the frames that its decoder plug-in gives, at most its frame count") {
+    ByteDecoder decoder;
+    MixContext context;
+    decoder.add_to(context.get());
+    context.host.files.add("a.tst", byte_file(1000));
+    // A broken header that tells far more frames than the file has.
+    decoder.extra_frames = std::uint64_t{1} << 40U;
+    REQUIRE(context.load_events("[events.a]\nsounds = ['a.tst']\nload = 'decoded'\n") == RKAU_OK);
+    CHECK(context.host.allocator.peak_bytes(RKAU_MEMORY_TAG_SOUND) < std::size_t{1} << 20U);
+    const rkau_instance instance = context.play("a");
+    REQUIRE(instance != 0);
+    context.update();
+    const std::vector<float> left = context.render_left(2000);
+    CHECK(count_wrong(std::vector<float>(left.begin(), left.begin() + 1000), 1000) == 0);
+    context.update();
     rkau_instance_state state = 99;
     rkau_instance_get_state(context.get(), instance, &state);
     CHECK(state == RKAU_INSTANCE_STATE_ENDED);

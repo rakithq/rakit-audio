@@ -1,6 +1,7 @@
 // Tests of virtual voices through the C API: which instances get a real
 // voice, and how an instance that had none comes back
 // (docs/adr/0016-virtual-voices.md).
+#include "byte_decoder.hpp"
 #include "example_plugins.h"
 #include "golden_audio.hpp"
 #include "golden_wav.hpp"
@@ -70,7 +71,8 @@ struct Limits {
 // notifications. The sounds: one.wav, quarter.wav (constant, one second),
 // ramp.wav (its frames tell the play position, one second), silence.wav, and
 // the Vorbis, IMA ADPCM and raw PCM files of the golden folder, with the
-// example raw PCM decoder plug-in.
+// example raw PCM decoder plug-in, and units.tst of a test decoder plug-in
+// whose seeks give frames to drop.
 class Scene {
   public:
     Scene(const Limits& limits, std::string_view events, std::string_view mix = {}) {
@@ -88,6 +90,7 @@ class Scene {
         host_.files.add("ima.wav", rakit::test::golden_bytes("input_adpcm_chord_stereo.wav"));
         host_.files.add("ima_loop.wav", rakit::test::golden_bytes("input_adpcm_loop_stereo.wav"));
         host_.files.add("tone.pcm", rakit::test::golden_bytes("input_tone_16bit_mono.pcm"));
+        host_.files.add("units.tst", rakit::test::byte_file(48000));
         host_.files.add("events.toml", std::string(events));
         host_.streams.add("stream.wav", flat_wav(48000, 0.25));
         host_.streams.add("stream_two.wav", flat_wav(48000, 0.5));
@@ -102,6 +105,12 @@ class Scene {
         result_ = rkau_context_create(&desc, &context_);
         if (result_ == RKAU_OK) {
             result_ = example_raw_pcm_register(context_);
+        }
+        if (result_ == RKAU_OK) {
+            units_.unit = 5;
+            units_.priming = 3;
+            const rkau_decoder_desc units = units_.desc();
+            result_ = rkau_decoder_register(context_, &units);
         }
         if (result_ == RKAU_OK && !mix.empty()) {
             host_.files.add("mix.toml", std::string(mix));
@@ -202,6 +211,7 @@ class Scene {
     }
 
     TestHost host_;
+    rakit::test::ByteDecoder units_;
     std::vector<Notified> notified_;
     rkau_context* context_ = nullptr;
     rkau_result result_ = RKAU_ERROR_INVALID_ARGUMENT;
@@ -413,7 +423,7 @@ std::size_t count_different(const std::vector<float>& actual, const std::vector<
 TEST_CASE("virtual voices: an instance that comes back plays on at the exact position") {
     // The time without a voice is in the first pass, or goes over the end of
     // one or more passes of a loop.
-    constexpr std::array<GapSound, 15> sounds{
+    constexpr std::array<GapSound, 18> sounds{
         GapSound{.file = "ramp.wav", .keys = "", .frames = 5000},
         GapSound{.file = "ramp.wav", .keys = "loop = true\n", .frames = 100000},
         GapSound{.file = "tone.ogg", .keys = "", .frames = 7001},
@@ -441,6 +451,10 @@ TEST_CASE("virtual voices: an instance that comes back plays on at the exact pos
         GapSound{.file = "tone.pcm", .keys = "", .frames = 5001},
         GapSound{.file = "tone.pcm", .keys = "pitch_semitones = 3.3\n", .frames = 2000},
         GapSound{.file = "tone.pcm", .keys = "loop = true\n", .frames = 30001},
+        // Seeks into the middle of a unit of 5 frames.
+        GapSound{.file = "units.tst", .keys = "", .frames = 5001},
+        GapSound{.file = "units.tst", .keys = "pitch_semitones = 3.3\n", .frames = 2000},
+        GapSound{.file = "units.tst", .keys = "loop = true\n", .frames = 50003},
     };
     for (const GapSound& sound : sounds) {
         const std::string events = guarded(sound.file, sound.keys);

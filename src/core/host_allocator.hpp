@@ -79,18 +79,20 @@ class HostAllocator {
         deallocate(static_cast<void*>(memory), count * sizeof(T), alignof(T), tag);
     }
 
-    // A block of `size` bytes with `alignment` (a power of two) for memory
-    // that the library gives to a plug-in, or null when the host has no
-    // memory or gives a block without the alignment.
-    [[nodiscard]] void* allocate_block(std::size_t size, std::size_t alignment,
-                                       rkau_memory_tag tag) const noexcept {
+    // A block of `size` bytes with `alignment`, which must be a power of
+    // two, for memory of plug-ins.
+    [[nodiscard]] std::expected<void*, Error>
+    allocate_block(std::size_t size, std::size_t alignment, rkau_memory_tag tag) const noexcept {
         if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
-            return nullptr;
+            return std::unexpected(Error::invalid_argument);
         }
         void* memory = allocate(size, alignment, tag);
-        if (memory != nullptr && reinterpret_cast<std::uintptr_t>(memory) % alignment != 0) {
+        if (memory == nullptr) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (reinterpret_cast<std::uintptr_t>(memory) % alignment != 0) {
             deallocate(memory, size, alignment, tag);
-            return nullptr;
+            return std::unexpected(Error::invalid_argument);
         }
         return memory;
     }

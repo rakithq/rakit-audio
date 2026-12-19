@@ -125,7 +125,10 @@ void* PluginMemory::allocate(void* user_data, std::size_t size, std::size_t alig
         self->misused_.store(true, std::memory_order_relaxed);
         return nullptr;
     }
-    return self->allocator_.allocate_block(size, alignment, RKAU_MEMORY_TAG_PLUGIN);
+    // The C interface gives null for each failure.
+    const std::expected<void*, Error> memory =
+        self->allocator_.allocate_block(size, alignment, RKAU_MEMORY_TAG_PLUGIN);
+    return memory ? *memory : nullptr;
 }
 
 void PluginMemory::deallocate(void* user_data, void* memory, std::size_t size,
@@ -164,12 +167,21 @@ EffectType::EffectType(const rkau_effect_desc& desc, std::span<char> text,
     }
 }
 
-rkau_result EffectType::create(std::uint32_t sample_rate, std::uint32_t channel_count,
-                               const float* settings, void** out_effect) noexcept {
+std::expected<void*, Error> EffectType::create(std::uint32_t sample_rate,
+                                               std::uint32_t channel_count,
+                                               const float* settings) noexcept {
     const CallScope scope(memory_, *depth_);
     const rkau_plugin_memory memory = memory_.view();
-    *out_effect = nullptr;
-    return create_(user_data_, sample_rate, channel_count, settings, &memory, out_effect);
+    void* effect = nullptr;
+    const rkau_result result =
+        create_(user_data_, sample_rate, channel_count, settings, &memory, &effect);
+    if (result == RKAU_ERROR_OUT_OF_MEMORY) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    if (result != RKAU_OK) {
+        return std::unexpected(Error::invalid_file);
+    }
+    return effect;
 }
 
 void EffectType::destroy(void* effect) noexcept {
@@ -294,6 +306,16 @@ bool PluginRegistry::may_decode(std::string_view path) const noexcept {
     return std::ranges::any_of(
         std::span(decoders_).first(decoder_count_),
         [&](const DecoderType* type) noexcept { return type->has_extension_of(path); });
+}
+
+bool PluginRegistry::may_fit(std::string_view path, std::size_t slot_size) const noexcept {
+    const std::span<DecoderType* const> types = std::span(decoders_).first(decoder_count_);
+    return std::ranges::none_of(
+               types,
+               [&](const DecoderType* type) noexcept { return type->has_extension_of(path); }) ||
+           std::ranges::any_of(types, [&](const DecoderType* type) noexcept {
+               return type->has_extension_of(path) && type->slot_size() <= slot_size;
+           });
 }
 
 DecoderType* PluginRegistry::find_decoder(std::string_view path,

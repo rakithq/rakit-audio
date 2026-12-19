@@ -60,6 +60,12 @@ struct GainPlugin {
     bool allocate_in_process = false;
     rkau_plugin_memory kept_memory{};
     void* process_block = &kept_memory;
+    // When true, process() gives back memory with the memory functions
+    // that create() got.
+    bool deallocate_in_process = false;
+    // What create() got for a block with an alignment that is not a power
+    // of two.
+    void* odd_alignment_block = &kept_memory;
     // When set, create() calls functions of this context and keeps their
     // results.
     rkau_context* reenter = nullptr;
@@ -76,6 +82,7 @@ struct GainPlugin {
         if (plugin->create_result != RKAU_OK) {
             return plugin->create_result;
         }
+        plugin->odd_alignment_block = memory->allocate(memory->user_data, 16, 3);
         void* block = memory->allocate(memory->user_data, sizeof(Effect), alignof(Effect));
         if (block == nullptr) {
             return RKAU_ERROR_OUT_OF_MEMORY;
@@ -95,6 +102,10 @@ struct GainPlugin {
         if (plugin->allocate_in_process) {
             plugin->process_block =
                 plugin->kept_memory.allocate(plugin->kept_memory.user_data, 64, 8);
+        }
+        if (plugin->deallocate_in_process) {
+            // The library must not use the pointer.
+            plugin->kept_memory.deallocate(plugin->kept_memory.user_data, plugin, 64, 8);
         }
         const std::size_t samples = std::size_t{frame_count} * state->channel_count;
         for (std::size_t sample = 0; sample < samples; ++sample) {
@@ -566,7 +577,36 @@ TEST_CASE("an effect plug-in that asks for memory while it processes gets none a
     // The warning comes once for each time.
     plugin.allocate_in_process = false;
     context.update();
-    CHECK(context.host.diagnostics.text().size() < 120);
+    CHECK(context.host.diagnostics.text() ==
+          "warning :0:0 the effect plug-in 'gain' used its memory functions outside its "
+          "create and destroy calls\n");
+}
+
+TEST_CASE("an effect plug-in that gives back memory while it processes gets a warning") {
+    GainPlugin plugin;
+    MixContext context;
+    plugin.add_to(context);
+    REQUIRE(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\n") == RKAU_OK);
+    context.update();
+    plugin.deallocate_in_process = true;
+    const std::size_t live = context.host.allocator.live_allocations();
+    context.skip(512);
+    plugin.deallocate_in_process = false;
+    context.update();
+    CHECK(context.host.allocator.live_allocations() == live);
+    CHECK(context.host.allocator.errors() == 0);
+    CHECK(context.host.diagnostics.text() ==
+          "warning :0:0 the effect plug-in 'gain' used its memory functions outside its "
+          "create and destroy calls\n");
+}
+
+TEST_CASE("the memory functions give no block for an alignment that is not a power of two") {
+    GainPlugin plugin;
+    MixContext context;
+    plugin.add_to(context);
+    REQUIRE(context.load_mix("[bus.sfx]\n[[bus.sfx.effects]]\ntype = 'gain'\n") == RKAU_OK);
+    CHECK(plugin.creates == 1);
+    CHECK(plugin.odd_alignment_block == nullptr);
 }
 
 TEST_CASE("the callbacks of an effect plug-in cannot load, play, update or destroy") {

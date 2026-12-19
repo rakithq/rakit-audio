@@ -76,6 +76,7 @@ class PluginMemory {
     std::atomic<std::uint32_t> open_{0};
     std::atomic<bool> misused_{false};
 };
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 // A number setting of an effect plug-in. The name is a copy of the library.
 struct EffectSetting {
@@ -102,10 +103,10 @@ class EffectType {
     [[nodiscard]] bool can_set_settings() const noexcept { return set_settings_ != nullptr; }
 
     // Game thread: makes an effect with `settings`, one value for each
-    // setting. Gives the result of the plug-in; on success, `out_effect` has
-    // the effect.
-    [[nodiscard]] rkau_result create(std::uint32_t sample_rate, std::uint32_t channel_count,
-                                     const float* settings, void** out_effect) noexcept;
+    // setting. When the plug-in fails, gives out_of_memory for its
+    // RKAU_ERROR_OUT_OF_MEMORY, else invalid_file.
+    [[nodiscard]] std::expected<void*, Error>
+    create(std::uint32_t sample_rate, std::uint32_t channel_count, const float* settings) noexcept;
     // Game thread: destroys an effect from create().
     void destroy(void* effect) noexcept;
     // Audio thread: the calls of the plug-in that change the sound.
@@ -233,6 +234,9 @@ class PluginRegistry {
     // True when a decoder plug-in has the extension of `path`: the start of
     // the file then chooses.
     [[nodiscard]] bool may_decode(std::string_view path) const noexcept;
+    // False when decoder plug-ins have the extension of `path`, and the
+    // decoder slot of each of them is larger than `slot_size`.
+    [[nodiscard]] bool may_fit(std::string_view path, std::size_t slot_size) const noexcept;
 
     // The effect plug-ins, in register order.
     [[nodiscard]] std::span<EffectType* const> effect_types() const noexcept {

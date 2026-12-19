@@ -477,19 +477,18 @@ std::expected<void, Error> MixData::make_effect(const Source& source, const MixF
             return {};
         }
     }
-    void* made = nullptr;
-    const rkau_result result = type->create(static_cast<std::uint32_t>(format.sample_rate),
-                                            format.channel_count, settings.data(), &made);
-    if (result != RKAU_OK) {
+    const std::expected<void*, Error> created = type->create(
+        static_cast<std::uint32_t>(format.sample_rate), format.channel_count, settings.data());
+    if (!created) {
         source.sink->report(Severity::error, definition.position,
                             MessageBuilder()
                                 .append("the effect plug-in '")
                                 .append(type->name())
                                 .append("' could not make the effect")
                                 .view());
-        return std::unexpected(result == RKAU_ERROR_OUT_OF_MEMORY ? Error::out_of_memory
-                                                                  : Error::invalid_file);
+        return std::unexpected(created.error());
     }
+    void* made = *created;
     const std::expected<SharedEffect*, Error> shared =
         allocator_.create<SharedEffect>(RKAU_MEMORY_TAG_MIX, type, made);
     if (!shared) {
