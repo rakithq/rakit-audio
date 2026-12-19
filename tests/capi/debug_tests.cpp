@@ -7,7 +7,13 @@
 #include "scene.hpp"
 #include "test_host.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <string_view>
+#include <vector>
 
 using rakit::test::Limits;
 using rakit::test::MixContext;
@@ -191,4 +197,291 @@ TEST_CASE("debug calls reject a null context, a null output, a bad struct size o
     CHECK(rkau_debug_get_counters(scene.get(), nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
     counters.struct_size = 4;
     CHECK(rkau_debug_get_counters(scene.get(), &counters) == RKAU_ERROR_INVALID_STRUCT_SIZE);
+}
+
+namespace {
+
+// A clock that moves on by the next value of `steps` at each call, in
+// nanoseconds: a render call then takes the step of its second clock call.
+struct StepClock {
+    std::vector<std::uint64_t> steps;
+    std::size_t next = 0;
+    std::uint64_t time = 0;
+    std::size_t calls = 0;
+
+    static std::uint64_t now(void* user_data) {
+        auto* clock = static_cast<StepClock*>(user_data);
+        clock->time += clock->steps[clock->next % clock->steps.size()];
+        ++clock->next;
+        ++clock->calls;
+        return clock->time;
+    }
+
+    [[nodiscard]] rkau_debug_desc desc(rkau_debug_flags flags) {
+        rkau_debug_desc desc{};
+        desc.struct_size = sizeof(desc);
+        desc.flags = flags;
+        desc.clock = rkau_debug_clock{.user_data = this, .now = &StepClock::now};
+        return desc;
+    }
+};
+
+rkau_debug_render_times render_times_of(const rkau_context* context) {
+    rkau_debug_render_times times{};
+    times.struct_size = sizeof(times);
+    CHECK(rkau_debug_get_render_times(context, &times) == RKAU_OK);
+    return times;
+}
+
+} // namespace
+
+TEST_CASE("debug render times: last call, and average and max of a 100 ms window") {
+    MixContext mix;
+    REQUIRE(mix.get() != nullptr);
+    // Each render call starts 1 ms after the last one and takes 100 or
+    // 300 microseconds.
+    StepClock clock{.steps = {1000000, 100000, 1000000, 300000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_RENDER_TIMES);
+    REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    // Off until the next update.
+    mix.skip(512);
+    CHECK(clock.calls == 0);
+    mix.update();
+    // 512 frames at 48 kHz: 10 calls make the first window of 4800 frames
+    // or more.
+    for (int call = 0; call < 9; ++call) {
+        mix.skip(512);
+    }
+    CHECK(render_times_of(mix.get()).window_calls == 0);
+    mix.skip(512);
+    const rkau_debug_render_times times = render_times_of(mix.get());
+    CHECK(times.last_frames == 512);
+    CHECK(std::abs(times.last_microseconds - 300.0F) < 0.01F);
+    CHECK(times.window_calls == 10);
+    CHECK(std::abs(times.average_microseconds - 200.0F) < 0.01F);
+    CHECK(std::abs(times.max_microseconds - 300.0F) < 0.01F);
+    // 512 frames are 10.667 ms of output.
+    CHECK(std::abs(times.average_load - 0.01875F) < 1e-5F);
+    CHECK(std::abs(times.max_load - 0.028125F) < 1e-5F);
+}
+
+TEST_CASE("debug render times stay at their last values after the part is off") {
+    MixContext mix;
+    REQUIRE(mix.get() != nullptr);
+    StepClock clock{.steps = {1000, 50000}};
+    rkau_debug_desc desc = clock.desc(RKAU_DEBUG_RENDER_TIMES);
+    REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    mix.update();
+    mix.skip(4800);
+    CHECK(render_times_of(mix.get()).window_calls == 1);
+    CHECK(render_times_of(mix.get()).last_frames == 4800);
+    desc.flags = 0;
+    REQUIRE(rkau_debug_enable(mix.get(), &desc) == RKAU_OK);
+    mix.update();
+    // The first render call after the update takes the change.
+    mix.skip(512);
+    const std::size_t calls = clock.calls;
+    mix.skip(9600);
+    CHECK(clock.calls == calls);
+    CHECK(render_times_of(mix.get()).last_frames == 4800);
+}
+
+TEST_CASE("debug enable rejects render times with no clock, and unknown flags") {
+    MixContext mix;
+    REQUIRE(mix.get() != nullptr);
+    rkau_debug_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.flags = RKAU_DEBUG_RENDER_TIMES;
+    CHECK(rkau_debug_enable(mix.get(), &desc) == RKAU_ERROR_INVALID_ARGUMENT);
+    desc.flags = RKAU_DEBUG_ALL + 1;
+    CHECK(rkau_debug_enable(mix.get(), &desc) == RKAU_ERROR_INVALID_ARGUMENT);
+    desc.flags = 0;
+    CHECK(rkau_debug_enable(nullptr, &desc) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_debug_enable(mix.get(), nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
+    desc.struct_size = 4;
+    CHECK(rkau_debug_enable(mix.get(), &desc) == RKAU_ERROR_INVALID_STRUCT_SIZE);
+}
+
+namespace {
+
+// The mix and the events of the voice list: music on its own bus, steps on
+// the master bus and a quiet 3D sound.
+constexpr std::string_view voice_mix = "[bus.music]\nvolume_db = -6\n";
+constexpr std::string_view voice_events = R"toml(
+[events.music]
+sounds = ['one.wav']
+bus = 'music'
+loop = true
+priority = 200
+[events.step]
+sounds = ['one.wav']
+volume_db = -12
+loop = true
+[events.boom]
+sounds = ['one.wav']
+volume_db = -30
+loop = true
+spatial = { attenuation = [[0, 0]] }
+)toml";
+
+std::vector<rkau_debug_voice> voices_of(const rkau_context* context, std::uint32_t capacity) {
+    std::vector<rkau_debug_voice> rows(capacity);
+    if (!rows.empty()) {
+        rows[0].struct_size = sizeof(rkau_debug_voice);
+    }
+    std::uint32_t count = 99;
+    CHECK(rkau_debug_get_voices(context, rows.data(), capacity, &count) == RKAU_OK);
+    rows.resize(std::min(count, capacity));
+    return rows;
+}
+
+std::string_view text(const char* data, std::size_t length) {
+    return {data, length};
+}
+
+rkau_bus_id bus_id(rkau_context* context, std::string_view name) {
+    rkau_bus_id bus = 0;
+    CHECK(rkau_bus_find(context, name.data(), name.size(), &bus) == RKAU_OK);
+    return bus;
+}
+
+// The values that a row of the voice list must have.
+struct WantedRow {
+    rkau_instance instance = 0;
+    rkau_instance_state state = 0;
+    std::string_view event;
+    rkau_bus_id bus = 0;
+    std::string_view bus_name;
+    std::uint32_t priority = 0;
+    std::uint32_t spatial = 0;
+    float loudness_db = 0.0F;
+    float z = 0.0F;
+};
+
+void check_row(rkau_context* context, const rkau_debug_voice& row, const WantedRow& wanted) {
+    CHECK(row.instance == wanted.instance);
+    CHECK(row.state == wanted.state);
+    CHECK(text(row.event_name, row.event_name_length) == wanted.event);
+    rkau_event_id event = 0;
+    CHECK(rkau_event_find(context, wanted.event.data(), wanted.event.size(), &event) == RKAU_OK);
+    CHECK(row.event == event);
+    CHECK(row.bus == wanted.bus);
+    CHECK(text(row.bus_name, row.bus_name_length) == wanted.bus_name);
+    CHECK(row.priority == wanted.priority);
+    CHECK(row.spatial == wanted.spatial);
+    CHECK(std::abs(row.loudness_db - wanted.loudness_db) < 0.01F);
+    CHECK(row.position.z == wanted.z);
+    // Real and virtual voices moved on by the 4800 frames of the run.
+    CHECK(std::abs(row.play_seconds - 0.1) < 1e-9);
+}
+
+} // namespace
+
+TEST_CASE("debug voices: one row for each real and virtual instance") {
+    Scene scene(Limits{.voices = 2, .instances = 8}, voice_events, voice_mix);
+    REQUIRE(scene.ok());
+    StepClock clock{.steps = {1000}};
+    const rkau_debug_desc desc = clock.desc(RKAU_DEBUG_PLAY_POSITIONS);
+    REQUIRE(rkau_debug_enable(scene.get(), &desc) == RKAU_OK);
+    const rkau_instance music = scene.play("music");
+    const rkau_instance step = scene.play("step");
+    const rkau_instance other_step = scene.play("step");
+    const rkau_instance boom = scene.play("boom");
+    REQUIRE(scene.last() == RKAU_OK);
+    scene.place(boom, 10.0F);
+    scene.run(4800);
+
+    const std::vector<rkau_debug_voice> rows = voices_of(scene.get(), 8);
+    REQUIRE(rows.size() == 4);
+    const rkau_bus_id music_bus = bus_id(scene.get(), "music");
+    const rkau_bus_id master_bus = bus_id(scene.get(), "master");
+    const std::array<WantedRow, 4> wanted{
+        WantedRow{
+            .instance = music,
+            .state = RKAU_INSTANCE_STATE_PLAYING,
+            .event = "music",
+            .bus = music_bus,
+            .bus_name = "music",
+            .priority = 200,
+            .spatial = 0,
+            .loudness_db = -6.0F,
+            .z = 0.0F,
+        },
+        WantedRow{
+            .instance = step,
+            .state = RKAU_INSTANCE_STATE_PLAYING,
+            .event = "step",
+            .bus = master_bus,
+            .bus_name = "master",
+            .priority = 128,
+            .spatial = 0,
+            .loudness_db = -12.0F,
+            .z = 0.0F,
+        },
+        WantedRow{
+            .instance = other_step,
+            .state = RKAU_INSTANCE_STATE_VIRTUAL,
+            .event = "step",
+            .bus = master_bus,
+            .bus_name = "master",
+            .priority = 128,
+            .spatial = 0,
+            .loudness_db = -12.0F,
+            .z = 0.0F,
+        },
+        WantedRow{
+            .instance = boom,
+            .state = RKAU_INSTANCE_STATE_VIRTUAL,
+            .event = "boom",
+            .bus = master_bus,
+            .bus_name = "master",
+            .priority = 128,
+            .spatial = 1,
+            .loudness_db = -30.0F,
+            .z = -10.0F,
+        },
+    };
+    for (std::size_t index = 0; index < wanted.size(); ++index) {
+        check_row(scene.get(), rows[index], wanted.at(index));
+    }
+}
+
+TEST_CASE("debug voices: count past the capacity, paused bus, and play positions off") {
+    Scene scene(Limits{.voices = 2, .instances = 8}, voice_events, voice_mix);
+    REQUIRE(scene.ok());
+    static_cast<void>(scene.play("music"));
+    static_cast<void>(scene.play("step"));
+    static_cast<void>(scene.play("step"));
+    scene.pause("music", true);
+    scene.run(4800);
+    std::vector<rkau_debug_voice> rows(2);
+    rows[0].struct_size = sizeof(rkau_debug_voice);
+    rows[1].instance = 77;
+    std::uint32_t count = 0;
+    REQUIRE(rkau_debug_get_voices(scene.get(), rows.data(), 1, &count) == RKAU_OK);
+    CHECK(count == 3);
+    CHECK(rows[0].loudness_db == RKAU_DEBUG_SILENCE_DB);
+    CHECK(rows[0].play_seconds == 0.0);
+    CHECK(rows[1].instance == 77);
+    REQUIRE(rkau_debug_get_voices(scene.get(), nullptr, 0, &count) == RKAU_OK);
+    CHECK(count == 3);
+}
+
+TEST_CASE("debug voices: argument errors") {
+    Scene scene(Limits(), voice_events, voice_mix);
+    REQUIRE(scene.ok());
+    static_cast<void>(scene.play("music"));
+    rkau_debug_voice row{};
+    row.struct_size = sizeof(row);
+    std::uint32_t count = 5;
+    CHECK(rkau_debug_get_voices(nullptr, &row, 1, &count) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(count == 0);
+    CHECK(rkau_debug_get_voices(scene.get(), &row, 1, nullptr) == RKAU_ERROR_INVALID_ARGUMENT);
+    count = 5;
+    CHECK(rkau_debug_get_voices(scene.get(), nullptr, 1, &count) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(count == 0);
+    row.struct_size = 4;
+    count = 5;
+    CHECK(rkau_debug_get_voices(scene.get(), &row, 1, &count) == RKAU_ERROR_INVALID_STRUCT_SIZE);
+    CHECK(count == 0);
 }

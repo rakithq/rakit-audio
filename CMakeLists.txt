@@ -94,6 +94,7 @@ rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 # Desktop helpers: the WAV writer for offline renders. The only module that
 # calls the operating system, so it is a library of its own.
 add_library(rakit_audio_desktop
+    src/desktop/clock.cpp
     src/desktop/files.cpp
     src/desktop/native_path.cpp
     src/desktop/watch.cpp

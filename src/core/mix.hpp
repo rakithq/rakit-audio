@@ -98,6 +98,16 @@ class Mix {
     // buses, with the snapshots and the ducking of the last steps, and the
     // levels of the sends. The view stays valid until the next call.
     [[nodiscard]] std::span<const float> find_bus_gains() noexcept;
+    // The buses of the mix of now: 1 for the master bus with no mix.
+    [[nodiscard]] std::uint32_t bus_count() const noexcept {
+        return loaded() ? data_->bus_count() : 1;
+    }
+    // Writes the gains of find_bus_gains() to `gains`, which has bus_count()
+    // items, and changes nothing.
+    void compute_bus_gains(std::span<float> gains) const noexcept;
+    // The id and the name of the bus with the index `bus`.
+    [[nodiscard]] std::uint32_t bus_id(std::uint32_t bus) const noexcept;
+    [[nodiscard]] std::string_view bus_name(std::uint32_t bus) const noexcept;
 
     // Sends the new bus graph and the pause changes to the audio thread, in
     // this order. Gives false when the queue is full: the rest waits for the
@@ -158,9 +168,6 @@ class Mix {
     // Sends the graph of data_. Gives false when the queue is full.
     [[nodiscard]] bool send_graph(CommandQueue& commands) noexcept;
 
-    [[nodiscard]] std::uint32_t bus_count() const noexcept {
-        return loaded() ? data_->bus_count() : 1;
-    }
     // Whether the game paused the bus with the index `bus` itself.
     [[nodiscard]] bool wanted_pause(std::uint32_t bus) const noexcept {
         return loaded() ? bus_names_[data_->bus_numbers()[bus]].paused_or_active : master_paused_;

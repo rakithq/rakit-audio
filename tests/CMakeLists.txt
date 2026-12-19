@@ -142,6 +142,7 @@ target_compile_definitions(rakit_audio_thread_tests PRIVATE
 # The desktop helpers, with real files.
 rakit_add_test(rakit_audio_desktop_tests
     SOURCES
+        desktop/clock_tests.cpp
         desktop/files_tests.cpp
         desktop/watch_tests.cpp
         desktop/wav_writer_tests.cpp

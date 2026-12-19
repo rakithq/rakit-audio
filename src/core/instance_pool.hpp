@@ -299,6 +299,23 @@ class InstancePool {
     // out to become virtual.
     [[nodiscard]] std::uint32_t voice_count() const noexcept;
 
+    // The values of the instance with the index `index` for the debug tools.
+    struct DebugValues {
+        std::uint64_t handle = 0;
+        InstanceState state = InstanceState::ended;
+        // The volume that the voice choice uses (0 on a paused bus), for the
+        // volumes `bus_gains` of the buses with their parents.
+        float loudness = 0.0F;
+    };
+    [[nodiscard]] std::uint32_t size() const noexcept {
+        return static_cast<std::uint32_t>(instances_.size());
+    }
+    [[nodiscard]] const Instance& at(std::uint32_t index) const noexcept {
+        return instances_[index];
+    }
+    [[nodiscard]] DebugValues debug_values(std::uint32_t index,
+                                           std::span<const float> bus_gains) const noexcept;
+
     // True when an instance uses the sound with `data`.
     [[nodiscard]] bool uses_sound(const SoundData& data) const noexcept;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/bus_value.hpp"
+#include "core/debug_data.hpp"
 #include "core/markers.hpp"
 #include "core/panner.hpp"
 #include "core/spsc_queue.hpp"
@@ -78,6 +79,8 @@ enum class CommandType : std::uint8_t {
     // all values of `start`. A voice that still fades out for a make_virtual
     // fades in again.
     make_real,
+    // Use the debug settings `debug` from now on.
+    set_debug,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -104,6 +107,8 @@ struct Command {
     // Set bus value: the value from the snapshots, in the unit of its kind.
     BusValue value_kind = BusValue::volume;
     double value = 0.0;
+    // Set debug: the new settings.
+    DebugSettings debug{};
 };
 
 // The queue of commands from the game thread to the audio thread.

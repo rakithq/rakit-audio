@@ -196,9 +196,22 @@ void Mix::find_paused_buses() noexcept {
 
 std::span<const float> Mix::find_bus_gains() noexcept {
     const std::span<float> gains = std::span(bus_gains_).first(bus_count());
+    compute_bus_gains(gains);
+    return gains;
+}
+
+std::uint32_t Mix::bus_id(std::uint32_t bus) const noexcept {
+    return loaded() ? data_->bus_numbers()[bus] + 1 : 1;
+}
+
+std::string_view Mix::bus_name(std::uint32_t bus) const noexcept {
+    return loaded() ? bus_names_[data_->bus_numbers()[bus]].view() : std::string_view("master");
+}
+
+void Mix::compute_bus_gains(std::span<float> gains) const noexcept {
     if (!loaded()) {
         gains[0] = 1.0F;
-        return gains;
+        return;
     }
     std::ranges::copy(data_->file_gains(), gains.begin());
     data_->snapshots().set_volumes(gains);
@@ -212,7 +225,6 @@ std::span<const float> Mix::find_bus_gains() noexcept {
         }
         gains[bus] *= loudest;
     }
-    return gains;
 }
 
 void Mix::step_ducking(std::span<bool> playing, double seconds) noexcept {

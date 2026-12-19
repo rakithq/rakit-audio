@@ -48,4 +48,19 @@ inline rkau_result to_result(Error error) noexcept {
     std::unreachable();
 }
 
+// The C value of an instance state.
+inline rkau_instance_state to_state(InstanceState state) noexcept {
+    switch (state) {
+    case InstanceState::ended:
+        break;
+    case InstanceState::is_virtual:
+        return RKAU_INSTANCE_STATE_VIRTUAL;
+    case InstanceState::playing:
+        return RKAU_INSTANCE_STATE_PLAYING;
+    case InstanceState::stopping:
+        return RKAU_INSTANCE_STATE_STOPPING;
+    }
+    return RKAU_INSTANCE_STATE_ENDED;
+}
+
 } // namespace rakit::audio::capi

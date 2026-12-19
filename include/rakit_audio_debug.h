@@ -3,7 +3,7 @@
  *
  * Optional calls that help a developer look into a context, for example to
  * find why a sound does not play: the memory of each memory tag, the use of
- * the fixed-size pools and the counters. They are part of the Rakit Audio
+ * the fixed-size pools, the counters and the render times. They are part of the Rakit Audio
  * library, as the calls of rakit_audio.h. This header has a weaker stability promise than
  * rakit_audio.h (docs/adr/0003-semantic-versioning.md). It follows the rules
  * in docs/c-api-rules.md. It must compile as C11 and as C++.
@@ -16,6 +16,206 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* ------------------------------------------------------------------------
+ * Debug data on the audio thread
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The parts of the debug data that cost time on the audio thread, for
+ * rkau_debug_desc.flags. They are off until rkau_debug_enable turns them on.
+ * The memory, the pools and the counters are always on.
+ */
+typedef uint32_t rkau_debug_flags;
+enum {
+    /** @brief The render times: rkau_debug_get_render_times. */
+    RKAU_DEBUG_RENDER_TIMES = 1,
+    /** @brief The play positions of rkau_debug_voice. */
+    RKAU_DEBUG_PLAY_POSITIONS = 2,
+    /** @brief All parts. */
+    RKAU_DEBUG_ALL = 3
+};
+
+/**
+ * @brief A clock for the render times.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_debug_clock {
+    /** @brief A value that the library gives back to `now`. */
+    void* user_data;
+    /**
+     * @brief Gives the time of now in nanoseconds, from any start, never
+     * less than at the last call. The library calls it on the audio thread,
+     * twice in each rkau_context_render, so it must not wait or allocate.
+     */
+    uint64_t (*now)(void* user_data);
+} rkau_debug_clock;
+
+/**
+ * @brief The settings of the debug data on the audio thread.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_debug_desc).
+ */
+typedef struct rkau_debug_desc {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /** @brief The parts to turn on: RKAU_DEBUG_ values, or 0 for none. */
+    rkau_debug_flags flags;
+    /** @brief The clock. Required for RKAU_DEBUG_RENDER_TIMES. */
+    rkau_debug_clock clock;
+} rkau_debug_desc;
+
+/**
+ * @brief The time of output that each window of the debug data has: 100 ms,
+ * rounded up to whole render calls or mixer blocks.
+ */
+#define RKAU_DEBUG_WINDOW_MILLISECONDS 100u
+
+/**
+ * @brief Turns the parts of the debug data on the audio thread on and off.
+ *
+ * The change applies at the next rkau_context_update. From then on, the
+ * audio thread collects the data of the parts in windows of
+ * RKAU_DEBUG_WINDOW_MILLISECONDS of output. At the end of each window, it
+ * gives the values of the window to the game thread, which the get calls
+ * read. A part that is off keeps the values of its last window. Call it on
+ * the game thread.
+ *
+ * @param context The context.
+ * @param desc The settings.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a flag that is not
+ * an RKAU_DEBUG_ value, and for RKAU_DEBUG_RENDER_TIMES with no clock) or
+ * RKAU_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKAU_API rkau_result rkau_debug_enable(rkau_context* context, const rkau_debug_desc* desc);
+
+/* ------------------------------------------------------------------------
+ * Render times
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The times of the calls of rkau_context_render, from the clock of
+ * rkau_debug_desc.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkau_debug_render_times). All values are 0 until the first window
+ * of RKAU_DEBUG_RENDER_TIMES is complete.
+ */
+typedef struct rkau_debug_render_times {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /** @brief The frames of the last call. */
+    uint32_t last_frames;
+    /** @brief The time of the last call, in microseconds. */
+    float last_microseconds;
+    /** @brief The calls in the last complete window. */
+    uint32_t window_calls;
+    /** @brief The average time of a call in the last complete window. */
+    float average_microseconds;
+    /** @brief The longest time of a call in the last complete window. */
+    float max_microseconds;
+    /**
+     * @brief The time of all calls in the last complete window, divided by
+     * the time of the output that they made. 1 means that the render takes
+     * all of the real time.
+     */
+    float average_load;
+    /**
+     * @brief The largest load of one call in the last complete window: its
+     * time divided by the time of its frames.
+     */
+    float max_load;
+} rkau_debug_render_times;
+
+/**
+ * @brief Gives the render times of a context. Call it on the game thread.
+ *
+ * @param context The context.
+ * @param out_times Gets the values. The host sets its struct_size first. On
+ * failure, all fields after struct_size are zero.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
+ * RKAU_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKAU_API rkau_result rkau_debug_get_render_times(const rkau_context* context,
+                                                 rkau_debug_render_times* out_times);
+
+/* ------------------------------------------------------------------------
+ * Voices
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief One live event instance and its voice, for rkau_debug_get_voices.
+ */
+typedef struct rkau_debug_voice {
+    /**
+     * @brief The size of this struct in the header of the host. The host
+     * sets it in the first item of the array.
+     */
+    uint32_t struct_size;
+    /** @brief The state, as rkau_instance_get_state gives it. */
+    rkau_instance_state state;
+    /** @brief The handle of the instance. */
+    rkau_instance instance;
+    /** @brief The event of the instance, and its name. */
+    rkau_event_id event;
+    /** @brief The bus of the voice, and its name. */
+    rkau_bus_id bus;
+    /**
+     * @brief The name of the event, with no terminating zero. It stays valid
+     * until the next event file load, reload or unload, or rkau_context_destroy.
+     */
+    const char* event_name;
+    size_t event_name_length;
+    /**
+     * @brief The name of the bus, with no terminating zero. It stays valid
+     * until the next mix load or reload, or rkau_context_destroy.
+     */
+    const char* bus_name;
+    size_t bus_name_length;
+    /** @brief The priority of the event, 0 to 255. */
+    uint32_t priority;
+    /** @brief 1 for an instance of a 3D event, else 0. */
+    uint32_t spatial;
+    /**
+     * @brief The volume that the voice choice uses, in dB: the volume of the
+     * instance with its random volume, curves and 3D values, the volume of
+     * its bus with all parents, and its fade. -120 or less is silence: an
+     * instance on a paused bus also gets -120.
+     */
+    float loudness_db;
+    /**
+     * @brief The play position in seconds of the sound, at the end of the
+     * last render call. A virtual voice moves on too. Only with
+     * RKAU_DEBUG_PLAY_POSITIONS: else it stays at the last value, 0 at first.
+     */
+    double play_seconds;
+    /** @brief The position of a 3D instance in the world, else 0. */
+    rkau_vector3 position;
+} rkau_debug_voice;
+
+/** @brief The loudness_db of silence in rkau_debug_voice. */
+#define RKAU_DEBUG_SILENCE_DB (-120.0f)
+
+/**
+ * @brief Gives a row for each live instance: one that plays, is virtual or
+ * fades out after a stop. The rows come in the order of the instance slots,
+ * which is not the order of the plays. Call it on the game thread.
+ *
+ * @param context The context.
+ * @param voices The array for the rows, or null when `capacity` is 0. The
+ * host sets the struct_size of the first item: the library uses it as the
+ * size of each item.
+ * @param capacity The number of items of `voices`.
+ * @param out_count Gets the number of live instances, also when it is more
+ * than `capacity`: then only the first `capacity` rows are written. 0 on
+ * failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
+ * RKAU_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKAU_API rkau_result rkau_debug_get_voices(const rkau_context* context, rkau_debug_voice* voices,
+                                           uint32_t capacity, uint32_t* out_count);
 
 /* ------------------------------------------------------------------------
  * Memory

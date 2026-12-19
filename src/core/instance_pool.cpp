@@ -755,6 +755,19 @@ std::uint32_t InstancePool::limit_victim(const PlayRules& rules) const noexcept 
     return victim;
 }
 
+InstancePool::DebugValues
+InstancePool::debug_values(std::uint32_t index, std::span<const float> bus_gains) const noexcept {
+    const Instance& instance = instances_[index];
+    DebugValues values{.handle = handle_of(index)};
+    values.state = state(values.handle).value_or(InstanceState::ended);
+    if (!is_paused(instance)) {
+        const std::uint32_t bus = instance.start.voice.bus;
+        values.loudness = voice_gain(instance.start.voice) *
+                          (bus < bus_gains.size() ? bus_gains[bus] : 1.0F) * fade_volume(instance);
+    }
+    return values;
+}
+
 float InstancePool::loudness(const Instance& instance) const noexcept {
     // An instance on a paused bus makes no sound.
     if (is_paused(instance)) {

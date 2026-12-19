@@ -3,6 +3,7 @@
 #include "codec/wav.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
+#include "core/debug_data.hpp"
 #include "core/effects.hpp"
 #include "core/markers.hpp"
 #include "core/panner.hpp"
@@ -147,6 +148,10 @@ struct VoiceSlot {
     // with no command, so that the pitch of many virtual voices can change
     // at each update without filling the queue.
     std::atomic<std::uint64_t> virtual_step{0};
+    // The play position of the voice for the debug tools, as Voice::position:
+    // 0 at the start, then the position after each block while the play
+    // positions are on.
+    std::atomic<std::uint64_t> debug_position{0};
 };
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
@@ -164,6 +169,7 @@ class Mixer {
           std::uint32_t ramp_frames) noexcept
         : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
           sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
+          timer_(sample_rate, debug_window_frames(sample_rate)),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -189,6 +195,11 @@ class Mixer {
     [[nodiscard]] std::uint64_t dropped_markers() const noexcept {
         return dropped_markers_.load(std::memory_order_relaxed);
     }
+
+    // The render times. The audio thread measures each render call with it,
+    // and the game thread reads them.
+    [[nodiscard]] RenderTimer& timer() noexcept { return timer_; }
+    [[nodiscard]] const RenderTimer& timer() const noexcept { return timer_; }
 
     // The bus graphs that the mixer took from set_bus_graph commands, since
     // the context was made. Any thread can read it. The mixer does not use the
@@ -310,6 +321,9 @@ class Mixer {
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
+    RenderTimer timer_;
+    // The debug tools want the play positions of the voices.
+    bool publishes_positions_ = false;
     std::atomic<std::uint64_t> underruns_{0};
     std::atomic<std::uint64_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.

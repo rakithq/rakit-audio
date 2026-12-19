@@ -2,6 +2,7 @@
 
 #include "codec/vorbis.hpp"
 #include "core/command_queue.hpp"
+#include "core/debug_data.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_store.hpp"
@@ -131,6 +132,53 @@ class Context {
     [[nodiscard]] PoolUse pool_use(Pool pool) const noexcept {
         return std::span(pool_use_)[static_cast<std::size_t>(pool)];
     }
+    // Game thread: uses `settings` for the debug data from the next update
+    // (rkau_debug_enable).
+    void enable_debug(const DebugSettings& settings) noexcept {
+        next_debug_ = settings;
+        debug_changed_ = true;
+    }
+    // The render times of the last render call and the last complete window.
+    [[nodiscard]] RenderTimes render_times() const noexcept { return mixer_.timer().times(); }
+
+    // A live instance and its voice, for the debug tools.
+    struct DebugVoice {
+        std::uint64_t handle = 0;
+        InstanceState state = InstanceState::ended;
+        std::uint32_t event = 0;
+        std::string_view event_name;
+        // The bus id, and its name.
+        std::uint32_t bus = 0;
+        std::string_view bus_name;
+        std::uint8_t priority = 0;
+        bool spatial = false;
+        // The volume that the voice choice uses: 0 on a paused bus.
+        float loudness = 0.0F;
+        // The play position in seconds of the sound, which the audio thread
+        // gave last.
+        double play_seconds = 0.0;
+        Vector3 position;
+    };
+
+    // Calls `visit(voice)` with a DebugVoice for each live instance, in the
+    // order of the instance slots, and gives the number of them.
+    template <class Visit>
+    [[nodiscard]] std::uint32_t visit_debug_voices(const Visit& visit) const noexcept {
+        std::array<float, data::max_buses> gains_memory{};
+        const std::span<float> gains = std::span(gains_memory).first(mix_.bus_count());
+        mix_.compute_bus_gains(gains);
+        std::uint32_t count = 0;
+        for (std::uint32_t index = 0; index < instances_.size(); ++index) {
+            const Instance& instance = instances_.at(index);
+            if (!is_live(instance)) {
+                continue;
+            }
+            visit(debug_voice(index, gains));
+            ++count;
+        }
+        return count;
+    }
+    [[nodiscard]] std::uint32_t sample_rate() const noexcept { return settings_.sample_rate; }
     // True during update(), so also in its notification callback.
     [[nodiscard]] bool is_updating() const noexcept { return updating_; }
 
@@ -314,6 +362,12 @@ class Context {
     Listener next_listener_;
     bool listener_changed_ = false;
     std::array<PoolUse, pool_count> pool_use_{};
+    // The DebugVoice of the live instance with the index `index`.
+    [[nodiscard]] DebugVoice debug_voice(std::uint32_t index,
+                                         std::span<const float> bus_gains) const noexcept;
+    // Debug settings that wait for the next update.
+    DebugSettings next_debug_;
+    bool debug_changed_ = false;
 };
 
 } // namespace rakit::audio

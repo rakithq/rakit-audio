@@ -25,6 +25,7 @@
 #include "rakit_audio.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -788,6 +789,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     game_time_ += delta_seconds;
     sources_.update();
     mix_.release_unused(mixer_.graphs_taken());
+    if (debug_changed_) {
+        Command command;
+        command.type = CommandType::set_debug;
+        command.debug = next_debug_;
+        debug_changed_ = !commands_.push(command);
+    }
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
@@ -926,11 +933,43 @@ std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
     return static_cast<std::uint32_t>(std::min(frames, max_frames));
 }
 
+Context::DebugVoice Context::debug_voice(std::uint32_t index,
+                                         std::span<const float> bus_gains) const noexcept {
+    const Instance& instance = instances_.at(index);
+    const InstancePool::DebugValues values = instances_.debug_values(index, bus_gains);
+    const std::uint32_t event = instance.start.rules.event;
+    const std::uint32_t bus = instance.start.voice.bus;
+    const bool known_bus = bus < mix_.bus_count();
+    DebugVoice voice{
+        .handle = values.handle,
+        .state = values.state,
+        .event = event,
+        .event_name = events_.found_event(event).name.view(),
+        .bus = known_bus ? mix_.bus_id(bus) : 0,
+        .bus_name = known_bus ? mix_.bus_name(bus) : std::string_view(),
+        .priority = instance.start.rules.priority,
+        .spatial = instance.start.voice.spatial,
+        .loudness = values.loudness,
+        .play_seconds = 0.0,
+        .position = instance.start.voice.spatial ? instance.place.position : Vector3(),
+    };
+    if (instance.sound_rate > 0) {
+        constexpr double fraction_scale = 4294967296.0;
+        const std::uint64_t position =
+            pools_.voices[index].debug_position.load(std::memory_order_relaxed);
+        voice.play_seconds = static_cast<double>(position) / fraction_scale /
+                             static_cast<double>(instance.sound_rate);
+    }
+    return voice;
+}
+
 void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
     // The mixer works in blocks of a fixed size, so that its work memory has a
     // fixed size too. Block by block, the sample count of one call can never
     // be too large for size_t, also when size_t has 32 bits.
     const std::size_t channels = settings_.channel_count;
+    const std::uint32_t total_frames = frame_count;
+    mixer_.timer().start();
     while (frame_count > 0) {
         const std::uint32_t frames = std::min(frame_count, block_frames);
         const std::span<float> block(out_frames, frames * channels);
@@ -939,6 +978,7 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
         out_frames += block.size();
         frame_count -= frames;
     }
+    mixer_.timer().finish(total_frames);
 }
 
 void Context::report_stream(void* user_data, std::string_view path,

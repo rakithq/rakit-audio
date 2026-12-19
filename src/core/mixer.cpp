@@ -7,6 +7,7 @@
 #include "core/panner.hpp"
 #include "core/resampler.hpp"
 #include "core/voice_source.hpp"
+#include "rakit_audio_debug.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +40,9 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
     for (VoiceSlot& slot : voices_) {
         if (slot.voice.active) {
             play(slot);
+            if (publishes_positions_) {
+                slot.debug_position.store(slot.voice.position, std::memory_order_relaxed);
+            }
         }
     }
     graph_->end_block(block, frame_count);
@@ -162,6 +166,11 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
 }
 
 void Mixer::apply(const Command& command) noexcept {
+    if (command.type == CommandType::set_debug) {
+        timer_.set(command.debug);
+        publishes_positions_ = (command.debug.flags & RKAU_DEBUG_PLAY_POSITIONS) != 0;
+        return;
+    }
     if (command.type == CommandType::set_bus_graph) {
         if (command.graph->fades()) {
             next_graph_ = command.graph;
@@ -205,6 +214,7 @@ void Mixer::apply(const Command& command) noexcept {
 }
 
 void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
+    slot.debug_position.store(0, std::memory_order_relaxed);
     const VoiceStart& start = command.start;
     const bool fades_in = start.fade_in_frames > 0;
     const SourceStart& source = start.source;
