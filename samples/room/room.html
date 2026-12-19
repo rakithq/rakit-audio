@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Sound test room</title>
+  <link rel="stylesheet" href="room.css">
+</head>
+<body data-model="room">
+  <div class="page">
+    <div class="header">
+      <h1>Sound test room</h1>
+      <p class="hint">Click a control or press its key. Tab and the arrow keys move the focus,
+        Enter and Space press. Esc quits.</p>
+    </div>
+    <div class="main">
+      <div class="column">
+        <div class="panel" id="music-panel">
+          <h2>Music</h2>
+          <p class="note">An Ogg Vorbis loop that plays as a stream.</p>
+          <div class="row">
+            <button class="button" id="music" data-class-on="music_on"
+                    data-on-click="toggle_music()"><span data-if="!music_on">Play music</span><span
+                    data-if="music_on">Stop music</span></button>
+            <span class="key">M</span>
+          </div>
+          <div class="row">
+            <input type="checkbox" id="pause" data-value="paused">
+            <label for="pause">Pause game (muffled music)</label>
+            <span class="key">P</span>
+          </div>
+        </div>
+        <div class="panel" id="steps-panel">
+          <h2>Footsteps</h2>
+          <div class="row">
+            <button class="choice" id="stone" data-class-selected="surface == 'stone'"
+                    data-on-click="set_surface('stone')">Stone</button>
+            <span class="key">1</span>
+            <button class="choice" id="grass" data-class-selected="surface == 'grass'"
+                    data-on-click="set_surface('grass')">Grass</button>
+            <span class="key">2</span>
+          </div>
+          <div class="row">
+            <span class="small">Walk</span>
+            <input type="range" id="walk-speed" min="0" max="1" step="0.1" data-value="walk_speed">
+            <span class="small">Run</span>
+            <span class="key">[</span><span class="key">]</span>
+          </div>
+          <div class="row">
+            <input type="checkbox" id="walk" data-value="walking">
+            <label for="walk">Walk</label>
+            <span class="key">W</span>
+          </div>
+        </div>
+        <div class="panel" id="hall-panel">
+          <h2>Hall reverb</h2>
+          <p class="note">The game sound and the dialog send to a bus with a hall reverb.</p>
+          <div class="row">
+            <input type="checkbox" id="hall" data-value="hall">
+            <label for="hall">Hall: fade in the echoes</label>
+            <span class="key">H</span>
+          </div>
+        </div>
+      </div>
+      <div class="column">
+        <div class="panel" id="source-panel">
+          <h2>3D source</h2>
+          <div class="source">
+            <div class="view">
+              <div class="listener"></div>
+              <div class="dot" style="left: {{dot_x}}px; top: {{dot_y}}px"></div>
+            </div>
+            <div class="source-controls">
+              <div class="row">
+                <input type="checkbox" id="move" data-value="moving">
+                <label for="move">Move</label>
+                <span class="key">O</span>
+              </div>
+              <p class="small">Speed {{fly_speed}} m/s <span class="key">,</span><span
+                 class="key">.</span></p>
+              <input type="range" id="fly-speed" min="4" max="60" step="4" data-value="fly_speed">
+              <p class="small">Path {{path_size}} m <span class="key">9</span><span
+                 class="key">0</span></p>
+              <input type="range" id="path-size" min="6" max="30" step="2" data-value="path_size">
+              <p class="note">{{source_text}}</p>
+            </div>
+          </div>
+        </div>
+        <div class="panel" id="dialog-panel">
+          <h2>Dialog</h2>
+          <p class="note">Ducks the music. Markers in the WAV file show the subtitles.</p>
+          <div class="row">
+            <button class="button" id="line" data-on-click="play_line()">Play the line</button>
+            <span class="key">L</span>
+          </div>
+        </div>
+        <div class="panel" id="reload-panel">
+          <h2>Hot reload</h2>
+          <p class="note">Save events.toml, mix.toml, room.html or room.css next to the program.</p>
+          <p class="status">{{reload_status}}</p>
+          <p class="problem" data-class-bad="problem != 'No problems'">{{problem}}</p>
+        </div>
+      </div>
+      <div class="debug" id="debug">
+        <h2>Debug data</h2>
+        <p class="line"><span class="what">Render</span> {{render_text}}</p>
+        <div class="meters">
+          <div class="meter" data-for="m in meters">
+            <span class="bus">{{m.name}}</span>
+            <div class="bar">
+              <div class="rms" style="width: {{m.rms}}%"></div>
+              <div class="peak" style="left: {{m.peak}}%"></div>
+            </div>
+            <span class="db">{{m.text}}</span>
+          </div>
+        </div>
+        <p class="line"><span class="what">Instances</span> {{live_instances}} live</p>
+        <div class="voices">
+          <div class="voice head">
+            <span class="event">Event</span><span class="bus-name">Bus</span><span
+            class="state">State</span><span class="priority">Prio</span><span
+            class="loudness">Loudness</span><span class="distance">Place</span>
+          </div>
+          <div class="voice" data-for="v in voices">
+            <span class="event">{{v.event}}</span><span class="bus-name">{{v.bus}}</span><span
+            class="state">{{v.state}}</span><span class="priority">{{v.priority}}</span><span
+            class="loudness">{{v.loudness}}</span><span class="distance">{{v.distance}}</span>
+          </div>
+        </div>
+        <p class="line"><span class="what">Pools</span> {{pool_text}}</p>
+        <p class="line"><span class="what">Memory</span> {{memory_text}}</p>
+        <p class="line"><span class="what">Counters</span> {{counter_text}}</p>
+      </div>
+    </div>
+    <div class="subtitles">
+      <p class="subtitle" data-if="subtitle != ''">{{subtitle}}</p>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,180 @@
+/*
+ * The game side of the sound test room, with no SDL: the state of the tour,
+ * the actions of the controls, the logic of each frame, the notifications
+ * of the audio context and the values that the UI shows.
+ *
+ * main.c has the window, the audio device, the files and the frame loop. It
+ * makes the audio context with room_notify as its notification callback,
+ * loads events.toml and mix.toml, and then calls room_start, room_attach_ui
+ * and room_update in each frame.
+ */
+#ifndef RAKIT_AUDIO_SAMPLE_ROOM_H
+#define RAKIT_AUDIO_SAMPLE_ROOM_H
+
+#include "rakit_audio.h"
+#include "rakit_ui.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The rows of the voice list in the debug panel, at most. */
+#define ROOM_VOICE_ROWS 10
+/* The buses that the debug panel shows with a level meter. */
+#define ROOM_METERS 7
+
+/* The size of the top view in the 3D panel, in CSS px, and the distance
+ * from its middle to its edge, in meters. room.css has the same size. */
+#define ROOM_VIEW_PX 168.0
+#define ROOM_VIEW_METERS 48.0
+
+/* What a control or a key does. */
+typedef enum room_action {
+    ROOM_TOGGLE_MUSIC,
+    ROOM_TOGGLE_PAUSE,
+    ROOM_SURFACE_STONE,
+    ROOM_SURFACE_GRASS,
+    ROOM_TOGGLE_WALK,
+    ROOM_WALK_SLOWER,
+    ROOM_WALK_FASTER,
+    ROOM_TOGGLE_MOVE,
+    ROOM_FLY_SLOWER,
+    ROOM_FLY_FASTER,
+    ROOM_PATH_SMALLER,
+    ROOM_PATH_LARGER,
+    ROOM_TOGGLE_HALL,
+    ROOM_PLAY_LINE
+} room_action;
+
+/* A row of the voice list: one live instance. */
+typedef struct room_voice_row {
+    char event[24];
+    char bus[16];
+    char state[12];
+    int32_t priority;
+    char loudness[16];
+    char distance[16];
+} room_voice_row;
+
+/* A level meter of a bus: the widths of the bars in percent of the meter
+ * (-60 dB to 0 dB), and the peak as text. */
+typedef struct room_meter {
+    char name[12];
+    double peak;
+    double rms;
+    char text[16];
+} room_meter;
+
+typedef struct room_state {
+    /* The controls. The UI writes them (checkboxes and ranges), and the
+     * actions change them. room_update applies them to the sound. */
+    bool music_on;
+    bool paused;
+    bool walking;
+    bool moving;
+    bool hall;
+    char surface[8];
+    /* 0 is a walk, 1 a run. */
+    double walk_speed;
+    /* The 3D source: its speed in m/s and the size of its path in meters. */
+    double fly_speed;
+    double path_size;
+
+    /* The values that the UI shows. */
+    char subtitle[160];
+    char reload_status[160];
+    char problem[320];
+    /* The place of the source in the top view, in CSS px. */
+    double dot_x;
+    double dot_y;
+    char source_text[64];
+    char render_text[96];
+    char pool_text[128];
+    char memory_text[96];
+    char counter_text[96];
+    room_voice_row voices[ROOM_VOICE_ROWS];
+    uint32_t voice_rows;
+    int32_t live_instances;
+    room_meter meters[ROOM_METERS];
+
+    /* Failed calls of the C API, and errors or warnings of the files. */
+    int failures;
+    int file_problems;
+    /* The subtitles that showed since the start. */
+    int subtitles_shown;
+    /* A problem came after the last call of room_show_reload. */
+    bool new_problem;
+    /* Writes a line to the log of the program; NULL for no log. */
+    void (*log)(void* user_data, const char* text);
+    void* log_user_data;
+
+    /* The rest is the state of the room. */
+    rkau_context* audio;
+    rkui_context* ui;
+    rkau_event_id music_event;
+    rkau_event_id step_event;
+    rkau_event_id drone_event;
+    rkau_event_id line_event;
+    rkau_param_id surface_param;
+    rkau_param_id speed_param;
+    float stone_value;
+    float grass_value;
+    rkau_bus_id game_bus;
+    rkau_bus_id meter_buses[ROOM_METERS];
+    rkau_snapshot_id pause_snapshot;
+    rkau_snapshot_id hall_snapshot;
+    rkau_instance music;
+    rkau_instance drone;
+    rkau_instance line;
+    /* The control values that the sound has now. */
+    bool music_applied;
+    bool paused_applied;
+    bool moving_applied;
+    bool hall_applied;
+    /* The time to the next step, the angle of the source on its path, and
+     * the time to the next read of the debug data, in seconds. */
+    double step_wait;
+    double angle;
+    double debug_wait;
+    /* The id of the marker region whose subtitle shows, or 0. */
+    uint32_t subtitle_marker;
+} room_state;
+
+/* Sets the controls to their start values and finds the events, parameters,
+ * buses and snapshots of events.toml and mix.toml, which `audio` has loaded.
+ * Zero the room and set its log function first: the room can show the
+ * problems of the first loads. Gives 0 on failure. */
+int room_start(room_state* room, rkau_context* audio);
+
+/* Registers the functions of room.html, makes the "room" model and binds
+ * the values of `room` to it. Gives 0 on failure. */
+int room_attach_ui(room_state* room, rkui_context* ui);
+
+/* Does an action of a control or a key. */
+void room_do(room_state* room, room_action action);
+
+/* Runs the logic of a frame of `delta_time` seconds: applies the controls,
+ * plays the steps, moves the source, calls rkau_context_update and reads the
+ * debug data 10 times in a second. */
+void room_update(room_state* room, float delta_time);
+
+/* The notification callback of the audio context (rkau_context_desc): the
+ * user data is the room. */
+void room_notify(void* user_data, const rkau_notification* notification);
+
+/* Shows a warning or an error of a file in the hot reload panel. */
+void room_show_problem(room_state* room, const rkau_diagnostic* diagnostic);
+
+/* Shows the result of a reload of the file at `path` in the hot reload
+ * panel. */
+void room_show_reload(room_state* room, const char* path, size_t path_length, int loaded);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RAKIT_AUDIO_SAMPLE_ROOM_H */

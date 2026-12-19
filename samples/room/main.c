@@ -1,0 +1,875 @@
+/*
+ * The sound test room: a tour of Rakit Audio in one window, with on-screen
+ * controls from Rakit UI (room.html and room.css) and the debug data of the
+ * audio context on the right. README.md lists each part of the tour with its
+ * control and its key.
+ *
+ * room.c has the game side: the actions of the controls, the logic of each
+ * frame and the values that the window shows. This file has the window, the
+ * audio device, the files, the input and the frame loop.
+ *
+ * The program reads all of its files next to its program file, through two
+ * desktop file watches: one for the audio context (events.toml, mix.toml and
+ * the sounds) and one for the UI (room.html, room.css and the fonts). Save a
+ * file while the room runs, and the change applies at once. A file with an
+ * error keeps the old data, and the hot reload panel shows the error.
+ *
+ *   room           opens the window; close it or press Esc to stop
+ *   room --auto    runs a tour of all parts on a timer with no window, then
+ *                  stops. It fails on an error or a warning in a file, a
+ *                  file that it cannot read, a failed call, or a tour with
+ *                  no subtitle, so that a test can run it with the dummy
+ *                  audio driver of SDL3.
+ *   room --screenshot FILE [STEP]...
+ *                  runs the steps with no window and draws the last frame to
+ *                  FILE (PNG when FILE ends in ".png", else BMP)
+ *
+ * The steps of --screenshot, each one followed by an update:
+ *
+ *   key K          presses the key K of the room (README.md), for example
+ *                  "key m" plays the music
+ *   click X Y      moves the pointer to X, Y (CSS px) and clicks there
+ *   wait SECONDS   runs the room for SECONDS of real time, at 60 updates in
+ *                  a second
+ */
+#include "rakit_audio.h"
+#include "rakit_audio_debug.h"
+#include "rakit_audio_desktop.h"
+#include "rakit_audio_sdl3.h"
+#include "rakit_ui.h"
+#include "rakit_ui_desktop.h"
+#include "rakit_ui_sdl3_gpu.h"
+#include "room.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define WINDOW_WIDTH 1280
+#define WINDOW_HEIGHT 720
+/* The time of a frame of --auto and of the wait step. */
+#define FRAME_NS (SDL_NS_PER_SECOND / 60)
+
+/* ---- Host side: memory, logs and diagnostics ---- */
+
+static void* audio_allocate(void* user_data, size_t size, size_t alignment, rkau_memory_tag tag) {
+    (void)user_data;
+    (void)tag;
+    return SDL_aligned_alloc(alignment, size);
+}
+
+static void audio_deallocate(void* user_data, void* memory, size_t size, size_t alignment,
+                             rkau_memory_tag tag) {
+    (void)user_data;
+    (void)size;
+    (void)alignment;
+    (void)tag;
+    SDL_aligned_free(memory);
+}
+
+static void* ui_allocate(void* user_data, size_t size, size_t alignment, rkui_memory_tag tag) {
+    (void)user_data;
+    (void)tag;
+    return SDL_aligned_alloc(alignment, size);
+}
+
+static void ui_deallocate(void* user_data, void* memory, size_t size, size_t alignment,
+                          rkui_memory_tag tag) {
+    (void)user_data;
+    (void)size;
+    (void)alignment;
+    (void)tag;
+    SDL_aligned_free(memory);
+}
+
+static void log_line(void* user_data, const char* text) {
+    (void)user_data;
+    SDL_Log("%s", text);
+}
+
+/* Logs a warning or an error in an audio file, and shows it in the hot
+ * reload panel. The user data is the room. */
+static void report_audio(void* user_data, const rkau_diagnostic* diagnostic) {
+    SDL_Log("%s: %.*s:%u:%u: %.*s",
+            diagnostic->severity == RKAU_SEVERITY_ERROR ? "error" : "warning",
+            (int)diagnostic->file_length, diagnostic->file, (unsigned)diagnostic->line,
+            (unsigned)diagnostic->column, (int)diagnostic->message_length, diagnostic->message);
+    room_show_problem((room_state*)user_data, diagnostic);
+}
+
+/* The same for a file of the UI. */
+static void report_ui(void* user_data, const rkui_diagnostic* diagnostic) {
+    rkau_diagnostic same;
+    SDL_zero(same);
+    same.struct_size = sizeof(same);
+    same.severity =
+        diagnostic->severity == RKUI_SEVERITY_ERROR ? RKAU_SEVERITY_ERROR : RKAU_SEVERITY_WARNING;
+    same.file = diagnostic->file;
+    same.file_length = diagnostic->file_length;
+    same.line = diagnostic->line;
+    same.column = diagnostic->column;
+    same.message = diagnostic->message;
+    same.message_length = diagnostic->message_length;
+    report_audio(user_data, &same);
+}
+
+/* ---- Host side: audio files and streams ---- */
+
+/* The file interface of the audio watch, with a count of the loads that
+ * failed: a missing sound file is only a warning for the library. */
+typedef struct counted_files {
+    rkau_file_interface files;
+    int failed_loads;
+} counted_files;
+
+static rkau_result counted_load(void* user_data, const char* path, size_t path_length,
+                                const void** out_data, size_t* out_size) {
+    counted_files* counted = user_data;
+    const rkau_result result =
+        counted->files.load(counted->files.user_data, path, path_length, out_data, out_size);
+    if (result != RKAU_OK) {
+        ++counted->failed_loads;
+        SDL_Log("cannot read %.*s", (int)path_length, path);
+    }
+    return result;
+}
+
+static void counted_release(void* user_data, const void* data, size_t size) {
+    const counted_files* counted = user_data;
+    counted->files.release(counted->files.user_data, data, size);
+}
+
+/* The stream interface: the music plays from its file a block at a time.
+ * This simple host reads each block at once, inside the read call, on the
+ * game thread. A game with large files reads them on a thread of its own and
+ * completes each read from there. The user data is the counted files, which
+ * count the files that do not open. */
+static rkau_result stream_open(void* user_data, const char* path, size_t path_length,
+                               void** out_stream, uint64_t* out_size) {
+    counted_files* counted = user_data;
+    char* full_path = NULL;
+    SDL_IOStream* stream = NULL;
+    Sint64 size;
+    if (SDL_asprintf(&full_path, "%s%.*s", SDL_GetBasePath(), (int)path_length, path) >= 0) {
+        stream = SDL_IOFromFile(full_path, "rb");
+    }
+    SDL_free(full_path);
+    size = stream != NULL ? SDL_GetIOSize(stream) : -1;
+    if (size < 0) {
+        SDL_Log("cannot open the stream %.*s: %s", (int)path_length, path, SDL_GetError());
+        SDL_CloseIO(stream);
+        ++counted->failed_loads;
+        return RKAU_ERROR_NOT_FOUND;
+    }
+    *out_stream = stream;
+    *out_size = (uint64_t)size;
+    return RKAU_OK;
+}
+
+static rkau_result stream_read(void* user_data, void* stream, uint64_t offset, void* buffer,
+                               size_t size, rkau_stream_request* request) {
+    size_t read = 0;
+    (void)user_data;
+    if (SDL_SeekIO(stream, (Sint64)offset, SDL_IO_SEEK_SET) == (Sint64)offset) {
+        read = SDL_ReadIO(stream, buffer, size);
+    }
+    rkau_stream_read_complete(request, read == size ? RKAU_OK : RKAU_ERROR_FILE_READ, read);
+    return RKAU_OK;
+}
+
+static void stream_close(void* user_data, void* stream) {
+    (void)user_data;
+    SDL_CloseIO(stream);
+}
+
+/* ---- The audio side ---- */
+
+typedef struct audio_host {
+    rkau_desktop_files* files;
+    rkau_desktop_watch* watch;
+    counted_files counted;
+    rkau_context* context;
+    rkau_sdl3_device* device;
+} audio_host;
+
+/* Loads a file of the context for the first time. Gives 0 on failure. */
+static int load_audio_file(audio_host* audio, const char* path, int mix) {
+    const rkau_result result = mix ? rkau_mix_load(audio->context, path, strlen(path))
+                                   : rkau_event_file_load(audio->context, path, strlen(path));
+    if (result != RKAU_OK) {
+        SDL_Log("cannot load %s next to the program (result %d)", path, (int)result);
+        return 0;
+    }
+    return 1;
+}
+
+/* Makes the audio context in the format of the default device, loads the
+ * files of the room, turns on all debug data and opens the device. */
+static int start_audio(audio_host* audio, room_state* room) {
+    const char* base = SDL_GetBasePath();
+    uint32_t sample_rate = 0;
+    uint32_t channel_count = 0;
+    rkau_context_desc desc;
+    rkau_debug_desc debug;
+    rkau_result result;
+    if (rkau_sdl3_get_default_format(&sample_rate, &channel_count) != RKAU_OK) {
+        SDL_Log("no default audio device: %s", SDL_GetError());
+        return 0;
+    }
+    SDL_Log("output: %u Hz, %u channels, audio driver %s", (unsigned)sample_rate,
+            (unsigned)channel_count, SDL_GetCurrentAudioDriver());
+    if (rkau_desktop_files_create(base, base == NULL ? 0 : strlen(base), &audio->files) !=
+            RKAU_OK ||
+        rkau_desktop_watch_create(audio->files, &audio->watch) != RKAU_OK ||
+        rkau_desktop_watch_get_interface(audio->watch, &audio->counted.files) != RKAU_OK) {
+        SDL_Log("cannot make the desktop file interface");
+        return 0;
+    }
+    SDL_zero(desc);
+    desc.struct_size = sizeof(desc);
+    desc.version = RKAU_VERSION;
+    desc.sample_rate = sample_rate;
+    desc.channel_count = channel_count;
+    desc.allocator.allocate = audio_allocate;
+    desc.allocator.deallocate = audio_deallocate;
+    desc.files.user_data = &audio->counted;
+    desc.files.load = counted_load;
+    desc.files.release = counted_release;
+    desc.diagnostics.user_data = room;
+    desc.diagnostics.report = report_audio;
+    desc.notifications.user_data = room;
+    desc.notifications.notify = room_notify;
+    desc.streams.user_data = &audio->counted;
+    desc.streams.open = stream_open;
+    desc.streams.read = stream_read;
+    desc.streams.close = stream_close;
+    if (rkau_context_create(&desc, &audio->context) != RKAU_OK) {
+        SDL_Log("cannot make the audio context");
+        return 0;
+    }
+    if (!load_audio_file(audio, "events.toml", 0) || !load_audio_file(audio, "mix.toml", 1) ||
+        !room_start(room, audio->context)) {
+        return 0;
+    }
+    SDL_zero(debug);
+    debug.struct_size = sizeof(debug);
+    debug.flags = RKAU_DEBUG_ALL;
+    if (rkau_desktop_clock_get(&debug.clock) != RKAU_OK ||
+        rkau_debug_enable(audio->context, &debug) != RKAU_OK) {
+        SDL_Log("cannot turn on the debug data");
+        return 0;
+    }
+    result = rkau_sdl3_device_open(audio->context, sample_rate, channel_count, &audio->device);
+    if (result != RKAU_OK) {
+        SDL_Log("cannot open the audio device (result %d): %s", (int)result, SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
+static void stop_audio(audio_host* audio) {
+    /* The device stops its renders before the context goes. */
+    rkau_sdl3_device_close(audio->device);
+    rkau_context_destroy(audio->context);
+    rkau_desktop_watch_destroy(audio->watch);
+    rkau_desktop_files_destroy(audio->files);
+    SDL_zero(*audio);
+}
+
+/* Loads the audio files again that changed on the disk. */
+static void reload_audio_files(audio_host* audio, room_state* room) {
+    const char* path = NULL;
+    size_t length = 0;
+    while (rkau_desktop_watch_poll(audio->watch, &path, &length) == RKAU_OK && path != NULL) {
+        const rkau_result result = rkau_file_changed(audio->context, path, length);
+        SDL_Log("%s %.*s", result == RKAU_OK ? "loaded again:" : "kept the old data of",
+                (int)length, path);
+        room_show_reload(room, path, length, result == RKAU_OK);
+    }
+}
+
+/* ---- The UI side ---- */
+
+typedef struct ui_host {
+    rkui_desktop_watch* watch;
+    rkui_context* context;
+    rkui_document document;
+    char* html_path;
+} ui_host;
+
+/* Loads room.html. Gives 0 when it does not load. */
+static int load_page(ui_host* ui) {
+    if (rkui_document_load(ui->context, ui->html_path, strlen(ui->html_path), &ui->document) !=
+        RKUI_OK) {
+        ui->document = 0;
+        SDL_Log("cannot load %s", ui->html_path);
+        return 0;
+    }
+    return 1;
+}
+
+/* Makes the UI context with the textures of `renderer` (null: no glyphs and
+ * no images in the draw list), attaches the room and loads room.html. */
+static int start_ui(ui_host* ui, room_state* room, rkui_sdl3_gpu_renderer* renderer) {
+    rkui_context_desc desc;
+    SDL_zero(desc);
+    desc.struct_size = sizeof(desc);
+    desc.version = RKUI_VERSION;
+    desc.allocator.allocate = ui_allocate;
+    desc.allocator.deallocate = ui_deallocate;
+    desc.diagnostics.user_data = room;
+    desc.diagnostics.report = report_ui;
+    desc.index_size = 2;
+    if (rkui_desktop_watch_create(&ui->watch) != RKUI_OK ||
+        rkui_desktop_watch_get_file_interface(ui->watch, &desc.files) != RKUI_OK ||
+        (renderer != NULL &&
+         rkui_sdl3_gpu_renderer_get_texture_interface(renderer, &desc.textures) != RKUI_OK) ||
+        rkui_context_create(&desc, &ui->context) != RKUI_OK) {
+        SDL_Log("cannot make the Rakit UI context");
+        return 0;
+    }
+    if (!room_attach_ui(room, ui->context)) {
+        SDL_Log("cannot attach the room to the UI");
+        return 0;
+    }
+    if (SDL_asprintf(&ui->html_path, "%sroom.html", SDL_GetBasePath()) < 0) {
+        ui->html_path = NULL;
+        return 0;
+    }
+    return load_page(ui);
+}
+
+/* Destroys the context, then the watch whose file interface it uses. */
+static void stop_ui(ui_host* ui) {
+    rkui_context_destroy(ui->context);
+    rkui_desktop_watch_destroy(ui->watch);
+    SDL_free(ui->html_path);
+    SDL_zero(*ui);
+}
+
+/* Gives the saved UI files to the context. While room.html does not load, a
+ * saved file loads it again. */
+static void reload_ui_files(ui_host* ui, room_state* room) {
+    static const char files[] = "room.html or room.css";
+    uint32_t changed = 0;
+    const rkui_result result = rkui_desktop_watch_poll(ui->watch, ui->context, &changed);
+    if (result != RKUI_OK) {
+        SDL_Log("a saved UI file has an error: the old page stays");
+        room_show_reload(room, files, sizeof(files) - 1, 0);
+        return;
+    }
+    if (changed == 0) {
+        return;
+    }
+    if (ui->document == 0 && !load_page(ui)) {
+        room_show_reload(room, files, sizeof(files) - 1, 0);
+        return;
+    }
+    SDL_Log("loaded again: %u UI file(s)", (unsigned)changed);
+    room_show_reload(room, files, sizeof(files) - 1, 1);
+}
+
+/* ---- The frame ---- */
+
+typedef struct room_app {
+    room_state room;
+    audio_host audio;
+    ui_host ui;
+} room_app;
+
+/* Reads the saved files, runs the room and runs an update of the UI for a
+ * target of width x height pixels. */
+static int update(room_app* app, Uint32 width, Uint32 height, float delta_time) {
+    rkui_viewport viewport;
+    reload_audio_files(&app->audio, &app->room);
+    reload_ui_files(&app->ui, &app->room);
+    room_update(&app->room, delta_time);
+    SDL_zero(viewport);
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = (float)width;
+    viewport.height = (float)height;
+    return rkui_set_viewport(app->ui.context, &viewport) == RKUI_OK &&
+           rkui_update(app->ui.context, delta_time) == RKUI_OK;
+}
+
+/* Records the copy and the draw of the last update into the command buffer,
+ * with a dark clear color. */
+static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
+                      SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* target, Uint32 width,
+                      Uint32 height) {
+    rkui_draw_list draw_list;
+    SDL_GPUColorTargetInfo color_target;
+    SDL_GPURenderPass* pass;
+    SDL_zero(draw_list);
+    draw_list.struct_size = sizeof(draw_list);
+    if (rkui_render(context, &draw_list) != RKUI_OK ||
+        rkui_sdl3_gpu_renderer_upload(renderer, command_buffer, &draw_list) != RKUI_OK) {
+        SDL_Log("cannot make the UI frame");
+        return 0;
+    }
+    SDL_zero(color_target);
+    color_target.texture = target;
+    color_target.clear_color.r = 0.04f;
+    color_target.clear_color.g = 0.07f;
+    color_target.clear_color.b = 0.13f;
+    color_target.clear_color.a = 1.0f;
+    color_target.load_op = SDL_GPU_LOADOP_CLEAR;
+    color_target.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(command_buffer, &color_target, 1, NULL);
+    rkui_sdl3_gpu_renderer_draw(renderer, command_buffer, pass, width, height);
+    SDL_EndGPURenderPass(pass);
+    return 1;
+}
+
+/* ---- Input ---- */
+
+/* The keys of the room. README.md lists them. */
+static const struct {
+    SDL_Keycode key;
+    room_action action;
+} room_keys[] = {
+    {SDLK_M, ROOM_TOGGLE_MUSIC},
+    {SDLK_P, ROOM_TOGGLE_PAUSE},
+    {SDLK_1, ROOM_SURFACE_STONE},
+    {SDLK_2, ROOM_SURFACE_GRASS},
+    {SDLK_W, ROOM_TOGGLE_WALK},
+    {SDLK_LEFTBRACKET, ROOM_WALK_SLOWER},
+    {SDLK_RIGHTBRACKET, ROOM_WALK_FASTER},
+    {SDLK_O, ROOM_TOGGLE_MOVE},
+    {SDLK_COMMA, ROOM_FLY_SLOWER},
+    {SDLK_PERIOD, ROOM_FLY_FASTER},
+    {SDLK_9, ROOM_PATH_SMALLER},
+    {SDLK_0, ROOM_PATH_LARGER},
+    {SDLK_H, ROOM_TOGGLE_HALL},
+    {SDLK_L, ROOM_PLAY_LINE},
+};
+
+/* Does the action of a key of the room. Gives 0 when the key has none. */
+static int press_room_key(room_state* room, SDL_Keycode key) {
+    size_t index;
+    for (index = 0; index < SDL_arraysize(room_keys); ++index) {
+        if (room_keys[index].key == key) {
+            room_do(room, room_keys[index].action);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Gives a key to the room or to the UI. Gives 0 for Esc. */
+static int handle_key(room_app* app, const SDL_KeyboardEvent* key) {
+    rkui_context* context = app->ui.context;
+    if (key->key == SDLK_RETURN || key->key == SDLK_SPACE) {
+        if (!key->repeat) {
+            rkui_accept(context, key->down ? 1 : 0, NULL);
+        }
+        return 1;
+    }
+    if (!key->down) {
+        return 1;
+    }
+    switch (key->key) {
+    case SDLK_ESCAPE:
+        return 0;
+    case SDLK_UP:
+        rkui_navigate(context, RKUI_NAV_UP, NULL);
+        break;
+    case SDLK_DOWN:
+        rkui_navigate(context, RKUI_NAV_DOWN, NULL);
+        break;
+    case SDLK_LEFT:
+        rkui_navigate(context, RKUI_NAV_LEFT, NULL);
+        break;
+    case SDLK_RIGHT:
+        rkui_navigate(context, RKUI_NAV_RIGHT, NULL);
+        break;
+    case SDLK_TAB:
+        rkui_navigate(context, (key->mod & SDL_KMOD_SHIFT) != 0 ? RKUI_NAV_PREVIOUS : RKUI_NAV_NEXT,
+                      NULL);
+        break;
+    default:
+        /* A held key of the room does its action once. */
+        if (!key->repeat) {
+            press_room_key(&app->room, key->key);
+        }
+        break;
+    }
+    return 1;
+}
+
+/* Gives an event of the window to the UI or the room. The UI has CSS px,
+ * which are pixels of the swapchain, and SDL gives the mouse in window
+ * points. Gives 0 when the room must stop. */
+static int handle_event(room_app* app, SDL_Window* window, const SDL_Event* event) {
+    rkui_context* context = app->ui.context;
+    const float density = SDL_GetWindowPixelDensity(window);
+    switch (event->type) {
+    case SDL_EVENT_QUIT:
+        return 0;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        return handle_key(app, &event->key);
+    case SDL_EVENT_MOUSE_MOTION:
+        rkui_pointer_move(context, event->motion.x * density, event->motion.y * density, NULL);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (event->button.button == SDL_BUTTON_LEFT) {
+            rkui_pointer_move(context, event->button.x * density, event->button.y * density, NULL);
+            rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, event->button.down ? 1 : 0,
+                                NULL);
+        }
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        rkui_pointer_leave(context, NULL);
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+
+/* ---- The window ---- */
+
+/* Shows the room in a window until the window closes or Esc. */
+static int run_window(room_app* app, SDL_GPUDevice* device) {
+    SDL_Window* window;
+    rkui_sdl3_gpu_renderer* renderer = NULL;
+    Uint64 last_ticks;
+    int running = 1;
+    int ok = 1;
+    window = SDL_CreateWindow("Rakit Audio: sound test room", WINDOW_WIDTH, WINDOW_HEIGHT,
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (window == NULL || !SDL_ClaimWindowForGPUDevice(device, window) ||
+        rkui_sdl3_gpu_renderer_create(device, SDL_GetGPUSwapchainTextureFormat(device, window),
+                                      &renderer) != RKUI_OK) {
+        SDL_Log("cannot open the window: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return 0;
+    }
+    if (!start_ui(&app->ui, &app->room, renderer)) {
+        ok = 0;
+        running = 0;
+    }
+    last_ticks = SDL_GetTicksNS();
+    while (running && ok) {
+        SDL_Event event;
+        SDL_GPUCommandBuffer* command_buffer;
+        SDL_GPUTexture* swapchain = NULL;
+        Uint32 width = 0;
+        Uint32 height = 0;
+        const Uint64 ticks = SDL_GetTicksNS();
+        const float delta_time = (float)(ticks - last_ticks) / (float)SDL_NS_PER_SECOND;
+        last_ticks = ticks;
+        while (SDL_PollEvent(&event)) {
+            running = handle_event(app, window, &event) && running;
+        }
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        if (!SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &swapchain, &width,
+                                                   &height)) {
+            SDL_Log("cannot get the swapchain texture: %s", SDL_GetError());
+            SDL_CancelGPUCommandBuffer(command_buffer);
+            ok = 0;
+            break;
+        }
+        if (swapchain != NULL) {
+            ok = update(app, width, height, delta_time) &&
+                 draw_frame(app->ui.context, renderer, command_buffer, swapchain, width, height);
+        } else {
+            /* A hidden window: the sound goes on. */
+            room_update(&app->room, delta_time);
+            SDL_Delay(10);
+        }
+        SDL_SubmitGPUCommandBuffer(command_buffer);
+    }
+    /* The context destroys its atlas textures through the renderer. */
+    stop_ui(&app->ui);
+    rkui_sdl3_gpu_renderer_destroy(renderer);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyWindow(window);
+    return ok;
+}
+
+/* ---- --screenshot ---- */
+
+/* Saves `surface` to `file`: PNG when the name ends in ".png", else BMP. */
+static int save_image(SDL_Surface* surface, const char* file) {
+    const size_t length = strlen(file);
+    if (length >= 4 && SDL_strcasecmp(file + length - 4, ".png") == 0) {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        return SDL_SavePNG(surface, file);
+#else
+        SDL_SetError("PNG files need SDL 3.4 or later");
+        return 0;
+#endif
+    }
+    return SDL_SaveBMP(surface, file);
+}
+
+/* The GPU objects of a screenshot: an offscreen texture and a buffer to read
+ * it back. */
+typedef struct offscreen {
+    SDL_GPUDevice* device;
+    SDL_GPUTexture* texture;
+    SDL_GPUTransferBuffer* transfer;
+    rkui_sdl3_gpu_renderer* renderer;
+} offscreen;
+
+/* Draws the last update to the offscreen texture and saves it to `file`. */
+static int save_frame(const offscreen* target, rkui_context* context, const char* file) {
+    const Uint32 pitch = WINDOW_WIDTH * 4;
+    SDL_GPUCommandBuffer* command_buffer = SDL_AcquireGPUCommandBuffer(target->device);
+    SDL_GPUCopyPass* copy_pass;
+    SDL_GPUTextureRegion region;
+    SDL_GPUTextureTransferInfo destination;
+    SDL_GPUFence* fence;
+    int ok = 0;
+    if (!draw_frame(context, target->renderer, command_buffer, target->texture, WINDOW_WIDTH,
+                    WINDOW_HEIGHT)) {
+        SDL_CancelGPUCommandBuffer(command_buffer);
+        return 0;
+    }
+    copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+    SDL_zero(region);
+    region.texture = target->texture;
+    region.w = WINDOW_WIDTH;
+    region.h = WINDOW_HEIGHT;
+    region.d = 1;
+    SDL_zero(destination);
+    destination.transfer_buffer = target->transfer;
+    SDL_DownloadFromGPUTexture(copy_pass, &region, &destination);
+    SDL_EndGPUCopyPass(copy_pass);
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(command_buffer);
+    if (fence != NULL) {
+        void* pixels;
+        SDL_WaitForGPUFences(target->device, true, &fence, 1);
+        SDL_ReleaseGPUFence(target->device, fence);
+        pixels = SDL_MapGPUTransferBuffer(target->device, target->transfer, false);
+        if (pixels != NULL) {
+            /* The bytes are R, G, B, A in memory. */
+            SDL_Surface* surface = SDL_CreateSurfaceFrom(
+                WINDOW_WIDTH, WINDOW_HEIGHT, SDL_PIXELFORMAT_RGBA32, pixels, (int)pitch);
+            ok = surface != NULL && save_image(surface, file);
+            SDL_DestroySurface(surface);
+            SDL_UnmapGPUTransferBuffer(target->device, target->transfer);
+        }
+    }
+    if (!ok) {
+        SDL_Log("cannot save %s: %s", file, SDL_GetError());
+    }
+    return ok;
+}
+
+/* Reads a number of a step. Gives 0 when the text is not a number. */
+static int read_number(const char* text, float* out) {
+    char* end = NULL;
+    const double value = SDL_strtod(text, &end);
+    if (end == text || *end != '\0') {
+        return 0;
+    }
+    *out = (float)value;
+    return 1;
+}
+
+/* Runs the room for `seconds` of real time. */
+static int wait_real_time(room_app* app, float seconds) {
+    const Uint64 end = SDL_GetTicksNS() + (Uint64)((double)seconds * (double)SDL_NS_PER_SECOND);
+    int ok = 1;
+    while (ok && SDL_GetTicksNS() < end) {
+        SDL_DelayNS(FRAME_NS);
+        ok = update(app, WINDOW_WIDTH, WINDOW_HEIGHT, 1.0f / 60.0f);
+    }
+    return ok;
+}
+
+/* Runs the steps of --screenshot. Gives the index of the first step that is
+ * not valid or fails, or `count` when all ran. */
+static int run_steps(room_app* app, char** steps, int count) {
+    int index = 0;
+    while (index < count) {
+        const char* step = steps[index];
+        const int arguments = count - index - 1;
+        float x = 0.0f;
+        float y = 0.0f;
+        int ok = 0;
+        int used = 2;
+        if (strcmp(step, "key") == 0) {
+            ok = arguments >= 1 && SDL_strlen(steps[index + 1]) == 1 &&
+                 press_room_key(&app->room, SDL_GetKeyFromName(steps[index + 1]));
+        } else if (strcmp(step, "click") == 0) {
+            used = 3;
+            ok = arguments >= 2 && read_number(steps[index + 1], &x) &&
+                 read_number(steps[index + 2], &y) &&
+                 rkui_pointer_move(app->ui.context, x, y, NULL) == RKUI_OK &&
+                 rkui_pointer_button(app->ui.context, RKUI_POINTER_BUTTON_PRIMARY, 1, NULL) ==
+                     RKUI_OK &&
+                 update(app, WINDOW_WIDTH, WINDOW_HEIGHT, 0.0f) &&
+                 rkui_pointer_button(app->ui.context, RKUI_POINTER_BUTTON_PRIMARY, 0, NULL) ==
+                     RKUI_OK;
+        } else if (strcmp(step, "wait") == 0) {
+            ok = arguments >= 1 && read_number(steps[index + 1], &x) && x >= 0.0f && x <= 60.0f &&
+                 wait_real_time(app, x);
+        }
+        if (!ok || !update(app, WINDOW_WIDTH, WINDOW_HEIGHT, 0.0f)) {
+            return index;
+        }
+        index += used;
+    }
+    return count;
+}
+
+/* Runs the steps with no window and saves the last frame to `file`. */
+static int save_screenshot(room_app* app, SDL_GPUDevice* device, const char* file, char** steps,
+                           int count) {
+    const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_GPUTextureCreateInfo texture_info;
+    SDL_GPUTransferBufferCreateInfo transfer_info;
+    offscreen target;
+    int ok = 0;
+    int failed;
+    SDL_zero(target);
+    target.device = device;
+    SDL_zero(texture_info);
+    texture_info.type = SDL_GPU_TEXTURETYPE_2D;
+    texture_info.format = format;
+    texture_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    texture_info.width = WINDOW_WIDTH;
+    texture_info.height = WINDOW_HEIGHT;
+    texture_info.layer_count_or_depth = 1;
+    texture_info.num_levels = 1;
+    target.texture = SDL_CreateGPUTexture(device, &texture_info);
+    SDL_zero(transfer_info);
+    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    transfer_info.size = WINDOW_WIDTH * 4 * WINDOW_HEIGHT;
+    target.transfer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+    if (target.texture == NULL || target.transfer == NULL ||
+        rkui_sdl3_gpu_renderer_create(device, format, &target.renderer) != RKUI_OK) {
+        SDL_Log("cannot make the GPU objects: %s", SDL_GetError());
+        goto done;
+    }
+    if (!start_ui(&app->ui, &app->room, target.renderer) ||
+        !update(app, WINDOW_WIDTH, WINDOW_HEIGHT, 0.0f)) {
+        goto done;
+    }
+    failed = run_steps(app, steps, count);
+    if (failed != count) {
+        SDL_Log("the step \"%s\" is not valid or fails", steps[failed]);
+        goto done;
+    }
+    ok = save_frame(&target, app->ui.context, file);
+done:
+    stop_ui(&app->ui);
+    rkui_sdl3_gpu_renderer_destroy(target.renderer);
+    SDL_ReleaseGPUTransferBuffer(device, target.transfer);
+    SDL_ReleaseGPUTexture(device, target.texture);
+    return ok;
+}
+
+/* ---- --auto ---- */
+
+/* A step of the tour of --auto: an action at a time from the start. */
+static const struct {
+    Uint32 at_ms;
+    room_action action;
+} auto_steps[] = {
+    {200, ROOM_TOGGLE_MUSIC},   {600, ROOM_TOGGLE_WALK},     {1800, ROOM_SURFACE_GRASS},
+    {2400, ROOM_WALK_FASTER},   {2500, ROOM_WALK_FASTER},    {2600, ROOM_WALK_FASTER},
+    {3000, ROOM_TOGGLE_MOVE},   {3400, ROOM_FLY_FASTER},     {3600, ROOM_PATH_SMALLER},
+    {4000, ROOM_TOGGLE_HALL},   {4400, ROOM_PLAY_LINE},      {9000, ROOM_TOGGLE_PAUSE},
+    {10000, ROOM_TOGGLE_PAUSE}, {10400, ROOM_SURFACE_STONE}, {10800, ROOM_TOGGLE_HALL},
+    {11000, ROOM_TOGGLE_MOVE},  {11200, ROOM_TOGGLE_WALK},   {11400, ROOM_TOGGLE_MUSIC},
+};
+#define AUTO_END_MS 13000u
+
+/* Runs the tour with the UI but no window: the UI loads, binds and lays out
+ * the page in each frame, with no glyphs and no draw. */
+static int run_auto(room_app* app) {
+    const Uint64 start = SDL_GetTicksNS();
+    size_t next_step = 0;
+    int ok = start_ui(&app->ui, &app->room, NULL);
+    while (ok) {
+        const Uint32 elapsed_ms = (Uint32)((SDL_GetTicksNS() - start) / SDL_NS_PER_MS);
+        while (next_step < SDL_arraysize(auto_steps) && elapsed_ms >= auto_steps[next_step].at_ms) {
+            room_do(&app->room, auto_steps[next_step].action);
+            ++next_step;
+        }
+        if (elapsed_ms >= AUTO_END_MS) {
+            break;
+        }
+        SDL_DelayNS(FRAME_NS);
+        ok = update(app, WINDOW_WIDTH, WINDOW_HEIGHT, 1.0f / 60.0f);
+        /* The draw list of the frame, as a window would draw it. */
+        if (ok) {
+            rkui_draw_list draw_list;
+            SDL_zero(draw_list);
+            draw_list.struct_size = sizeof(draw_list);
+            ok = rkui_render(app->ui.context, &draw_list) == RKUI_OK;
+        }
+    }
+    stop_ui(&app->ui);
+    if (ok && app->room.subtitles_shown == 0) {
+        SDL_Log("--auto failed: the dialog line showed no subtitle");
+        ok = 0;
+    }
+    return ok;
+}
+
+/* ---- main ---- */
+
+int main(int argc, char** argv) {
+    const char* screenshot = NULL;
+    int automatic = 0;
+    SDL_GPUDevice* device = NULL;
+    room_app app;
+    int ok = 0;
+    if (argc == 2 && strcmp(argv[1], "--auto") == 0) {
+        automatic = 1;
+    } else if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0) {
+        screenshot = argv[2];
+    } else if (argc != 1) {
+        SDL_Log("usage: %s [--auto | --screenshot FILE [STEP]...]", argv[0]);
+        return 2;
+    }
+    /* --auto needs no window and no GPU. The GPU device needs the video
+     * subsystem, also with no window. */
+    if (!SDL_Init(automatic ? SDL_INIT_AUDIO : SDL_INIT_AUDIO | SDL_INIT_VIDEO)) {
+        SDL_Log("cannot start SDL: %s", SDL_GetError());
+        return 1;
+    }
+    SDL_zero(app);
+    app.room.log = log_line;
+    if (!automatic) {
+        device =
+            SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, NULL);
+        if (device == NULL) {
+            SDL_Log("cannot make the GPU device: %s", SDL_GetError());
+            SDL_Quit();
+            return 1;
+        }
+    }
+    if (start_audio(&app.audio, &app.room)) {
+        if (automatic) {
+            ok = run_auto(&app);
+        } else if (screenshot != NULL) {
+            ok = save_screenshot(&app, device, screenshot, argv + 3, argc - 3);
+        } else {
+            ok = run_window(&app, device);
+        }
+    }
+    if (app.room.failures != 0) {
+        SDL_Log("%d calls failed", app.room.failures);
+        ok = 0;
+    }
+    if (automatic && (app.room.file_problems != 0 || app.audio.counted.failed_loads != 0)) {
+        SDL_Log("--auto failed: %d errors or warnings in files, %d files not read",
+                app.room.file_problems, app.audio.counted.failed_loads);
+        ok = 0;
+    }
+    stop_audio(&app.audio);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+    return ok ? 0 : 1;
+}
