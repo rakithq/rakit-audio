@@ -1604,6 +1604,8 @@ typedef struct rkau_effect_desc {
  * @brief Adds an effect plug-in to the context. It stays until
  * rkau_context_destroy. Register it before the mix file that uses it loads:
  * it applies to the loads and the reloads after this call.
+ * The callbacks and `user_data` must stay valid until
+ * rkau_context_destroy returns, which can call them.
  *
  * The plug-in callbacks get no context. A callback that calls a game thread
  * function of the context that loads, plays, stops, updates or destroys gets
@@ -1758,6 +1760,8 @@ typedef struct rkau_decoder_desc {
  * @brief Adds a decoder plug-in to the context. It stays until
  * rkau_context_destroy. Register it before the files that use it load: it
  * applies to the loads and the reloads after this call.
+ * The callbacks and `user_data` must stay valid until
+ * rkau_context_destroy returns, which can call them.
  *
  * The plug-in callbacks get no context. A callback that calls a game thread
  * function of the context that loads, plays, stops, updates or destroys gets

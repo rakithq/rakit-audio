@@ -86,6 +86,12 @@ while (rkau_desktop_watch_poll(watch, &path, &length) == RKAU_OK && path != NULL
 A file with an error changes nothing, and the diagnostics callback gets its
 errors. See [docs/adr/0017-hot-reload.md](docs/adr/0017-hot-reload.md).
 
+## Plug-ins
+
+Add own sound processing on a bus, and own sound file formats, with effect
+and decoder plug-ins. See [docs/plugins.md](docs/plugins.md), with an example
+of each.
+
 ## Code style
 
 Read [docs/coding-conventions.md](docs/coding-conventions.md). To check the

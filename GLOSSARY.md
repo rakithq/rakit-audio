@@ -170,6 +170,14 @@ _Avoid_: Live edit, refresh
 An optional desktop helper that tells the game which of its files changed on the disk.
 _Avoid_: File monitor, file listener
 
+**Effect plug-in**:
+Own sound processing of the host that the mix file puts on a bus, with number settings. It changes the frames of the bus in place.
+_Avoid_: Insert, DSP unit, filter plug-in
+
+**Decoder plug-in**:
+Own code of the host that reads a sound file format. The sound files of its extension and magic bytes use it in each load mode.
+_Avoid_: Codec plug-in, importer
+
 ## Relationships
 
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
@@ -178,3 +186,4 @@ _Avoid_: File monitor, file listener
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
 - A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**
 - A **Snapshot** and a **Ducking** rule change **Bus** values over time; active **Snapshots** apply in priority order
+- A **Bus** can have up to 8 **Effect plug-in** effects; a **Variant** whose file a **Decoder plug-in** reads plays as any other

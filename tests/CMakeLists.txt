@@ -38,6 +38,11 @@ if(NOT WIN32)
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
+    # The code of docs/plugins.md is the code of the example plug-ins that
+    # the C API tests compile.
+    add_test(NAME rakit_docs_examples_test
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-doc-examples.sh docs/plugins.md
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endif()
 
 # Test of the changelog script, in a new git repository. It needs a POSIX
