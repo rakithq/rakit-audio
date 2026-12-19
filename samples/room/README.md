@@ -78,6 +78,7 @@ room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
 - `room.c`, `room.h`: the game side, with no SDL: the actions of the
   controls, the logic of each frame, the marker notifications and the values
   that the page shows.
+- `problems_test.c`: a test of the problems that the hot reload panel shows.
 - `room.html`, `room.css`: the page of Rakit UI.
 - `events.toml`, `mix.toml`: the sound events and the mix.
 - `sounds/`: the sounds. They are all CC0; `sounds/CREDITS.txt` names each

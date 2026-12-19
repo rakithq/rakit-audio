@@ -82,4 +82,11 @@ if(RAKIT_AUDIO_BUILD_TESTS)
     set_tests_properties(room_auto_fails_on_a_broken_sound PROPERTIES
         ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;SDL_VIDEO_DRIVER=dummy"
         TIMEOUT 60)
+
+    # The problems of the hot reload panel, with no audio device and no
+    # window: room.c has no SDL code.
+    add_executable(room_problems_test problems_test.c room.c)
+    target_link_libraries(room_problems_test PRIVATE rakit::audio rakit::ui)
+    set_target_properties(room_problems_test PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME room_problems COMMAND room_problems_test)
 endif()
