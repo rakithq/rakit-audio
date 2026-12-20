@@ -10,8 +10,9 @@ mixer and data-driven sound events: a sound designer writes the events and the
 mix in TOML files, and the game plays an event by name. A change to a TOML
 file applies while the game runs (hot reload).
 
-> **Status: in development.** Milestone 1 is in progress. Before 1.0, each
-> minor version can break the API. See
+> **Status: 0.1.0.** Milestone 1 (the sound test room) is done. Before 1.0,
+> each minor version can break the API. See [CHANGELOG.md](CHANGELOG.md) for
+> the changes in each release and
 > [docs/specs/m1-sound-test-room.md](docs/specs/m1-sound-test-room.md) for
 > milestone 1.
 
