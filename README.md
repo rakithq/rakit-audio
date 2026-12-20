@@ -15,6 +15,24 @@ file applies while the game runs (hot reload).
 > [docs/specs/m1-sound-test-room.md](docs/specs/m1-sound-test-room.md) for
 > milestone 1.
 
+## Documentation
+
+- [Getting started](docs/getting-started.md): add the library to a CMake
+  project, and play a first sound on the audio device.
+- [Event files](docs/event-files.md): all keys of the sound events.
+- [Mix files](docs/mix-files.md): buses, filters, reverb, ducking and
+  snapshots.
+- [C API guide](docs/c-api.md): each function of the headers, by topic.
+- [Threads](docs/threads.md): the game thread, the audio thread and the
+  stream interface.
+- [Voice-over in more languages](docs/voice-over-languages.md).
+- [Plug-ins](docs/plugins.md): own effects and sound file formats.
+- [Decisions](docs/adr): the reasons for the design, one file for each
+  decision.
+
+The tests build and run the examples of these pages, and check that the
+pages name each C function and each key of the files.
+
 ## Build
 
 Needs CMake 3.28 or later, Ninja, and a C++23 compiler with `std::expected`
