@@ -8,22 +8,11 @@
 
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <expected>
 #include <string_view>
 
 // NOLINTNEXTLINE(modernize-concat-nested-namespaces): the name from the macro is already one name.
 namespace RAKIT_DESKTOP_NAMESPACE {
-
-// What a record of a path that the list already has does.
-enum class ReadAgain : std::uint8_t {
-    // The record takes the state of the file now: the new read has the
-    // changes, so there is nothing to report.
-    take_new_state,
-    // The record keeps its state: a change since that state is still
-    // reported, because the new read can be for a part of the data only.
-    keep_state,
-};
 
 // Gives the state of the file at `path`, for a list whose paths need more
 // than stamp_file(), for example a root folder in front of them.
@@ -43,8 +32,7 @@ class WatchList {
     static constexpr std::chrono::milliseconds settle_time{100};
 
     // With no `stamp`, the list uses stamp_file().
-    explicit WatchList(ReadAgain read_again, StampFunction stamp = nullptr,
-                       void* stamp_user_data = nullptr) noexcept;
+    explicit WatchList(StampFunction stamp = nullptr, void* stamp_user_data = nullptr) noexcept;
     ~WatchList();
     WatchList(const WatchList&) = delete;
     WatchList& operator=(const WatchList&) = delete;
@@ -53,7 +41,10 @@ class WatchList {
 
     // Records the state of the file at `path` now. Call it before each read
     // of the file: a change during the read then gives one more report,
-    // never a lost one. Fails with FileError::out_of_memory.
+    // never a lost one. A record of a path that the list already has keeps
+    // the recorded state: a change since that state is still reported,
+    // because other users of the file can have the old data. Fails with
+    // FileError::out_of_memory.
     [[nodiscard]] std::expected<void, FileError> record(std::string_view path) noexcept;
 
     // Gives `changed` the path of each recorded file whose new state stayed
@@ -72,7 +63,6 @@ class WatchList {
     [[nodiscard]] bool take_change(WatchedFile& file,
                                    std::chrono::steady_clock::time_point now) const noexcept;
 
-    ReadAgain read_again_;
     StampFunction stamp_;
     void* stamp_user_data_;
     WatchedFile* files_ = nullptr;

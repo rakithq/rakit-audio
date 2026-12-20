@@ -10,7 +10,6 @@
 #include <string_view>
 
 using rakit::audio::desktop::FileStamp;
-using rakit::audio::desktop::ReadAgain;
 using rakit::audio::desktop::WatchList;
 
 namespace {
@@ -26,12 +25,13 @@ FileStamp stamp(void* user_data, std::string_view path) noexcept {
 
 struct rkau_desktop_watch {
     rkau_desktop_watch(rkau_desktop_files* files, const rkau_file_interface& file_reader) noexcept
-        : reader(file_reader), list(ReadAgain::keep_state, &stamp, files) {}
+        : reader(file_reader), list(&stamp, files) {}
 
     rkau_file_interface reader;
-    // A second read of a file keeps the state of the first read: the load
-    // can be for a part of the context only, such as one of two events that
-    // use the file, so a change since the first read must still be reported.
+    // A second read of a file keeps the state of the first read (the watch
+    // list always does this): the load can be for a part of the context
+    // only, such as one of two events that use the file, so a change since
+    // the first read must still be reported.
     WatchList list;
 };
 

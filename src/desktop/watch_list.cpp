@@ -30,8 +30,8 @@ struct WatchList::WatchedFile {
     [[nodiscard]] std::string_view name() const noexcept { return {path, path_size}; }
 };
 
-WatchList::WatchList(ReadAgain read_again, StampFunction stamp, void* stamp_user_data) noexcept
-    : read_again_(read_again), stamp_(stamp), stamp_user_data_(stamp_user_data) {}
+WatchList::WatchList(StampFunction stamp, void* stamp_user_data) noexcept
+    : stamp_(stamp), stamp_user_data_(stamp_user_data) {}
 
 WatchList::~WatchList() {
     for (std::size_t index = 0; index < count_; ++index) {
@@ -49,15 +49,9 @@ FileStamp WatchList::stamp_of(std::string_view path) const noexcept {
 
 std::expected<void, FileError> WatchList::record(std::string_view path) noexcept {
     for (std::size_t index = 0; index < count_; ++index) {
-        WatchedFile& file = files_[index];
-        if (file.name() != path) {
-            continue;
+        if (files_[index].name() == path) {
+            return {};
         }
-        if (read_again_ == ReadAgain::take_new_state) {
-            file.base = stamp_of(path);
-            file.has_pending = false;
-        }
-        return {};
     }
     if (count_ == capacity_) {
         constexpr std::size_t first_capacity = 8;
