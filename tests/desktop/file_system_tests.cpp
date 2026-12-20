@@ -224,7 +224,9 @@ TEST_CASE("desktop stamp changes with a change of the time of less than one seco
 
 #ifndef _WIN32
 // A time of change after the year 2262 has more nanoseconds than a signed
-// 64-bit number holds. The stamp must still tell two such times apart.
+// 64-bit number holds. The stamp must still tell two such times apart. Some
+// file systems (for example APFS) cannot keep such a time: there the test
+// stops after the first change.
 TEST_CASE("desktop stamp changes with a time of change after the year 2262") {
     const TemporaryFolder folder("stamp_late_time");
     const std::string path = folder.write(u8"menu.css", "12345");
@@ -237,6 +239,12 @@ TEST_CASE("desktop stamp changes with a time of change after the year 2262") {
         return utimensat(AT_FDCWD, path.c_str(), times.data(), 0) == 0;
     };
     REQUIRE(set_time(year_2300));
+    struct stat status{};
+    REQUIRE(stat(path.c_str(), &status) == 0);
+    if (status.st_mtime != year_2300) {
+        std::printf("note: the file system cannot keep a time after the year 2262\n");
+        return;
+    }
     const FileStamp before = RAKIT_DESKTOP_NAMESPACE::stamp_file(path);
     REQUIRE(set_time(year_2300 + 1));
 
