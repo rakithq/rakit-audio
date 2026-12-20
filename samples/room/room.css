@@ -36,9 +36,9 @@ button { font-family: inherit; color: inherit; border: 0; }
 .button, .choice { font-size: 15px; font-weight: bold; padding: 6px 16px; border-radius: 6px;
                    background-color: var(--button); transition: background-color 0.15s, color 0.15s; }
 .button:hover, .choice:hover { background-color: var(--button-hover); }
-.button:focus, .choice:focus { background-color: var(--ink); color: var(--dark); }
+.on, .selected, .on:hover, .selected:hover { background-color: var(--orange); color: var(--dark); }
+.button:focus, .choice:focus { box-shadow: 0 0 0 2px var(--dark), 0 0 0 4px var(--ink); }
 .button:active, .choice:active { background-color: var(--orange-light); color: var(--dark); }
-.on, .selected { background-color: var(--orange); color: var(--dark); }
 input[type=range] { width: 180px; }
 #fly-speed, #path-size { width: 170px; margin-bottom: 4px; }
 label { font-size: 15px; }
