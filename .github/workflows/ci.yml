@@ -46,11 +46,13 @@ jobs:
             cc: clang-19
             cxx: clang++-19
             preset: ci-tsan
+          # This job also builds without the Ogg Vorbis decoder.
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
             preset: ci-release
+            extra-preset: ci-release-no-vorbis
           - name: macOS Apple Clang (sanitizers)
             os: macos-15
             cc: clang
@@ -123,6 +125,10 @@ jobs:
 
       - name: Configure, build and test
         run: cmake --workflow --preset ${{ matrix.preset }}
+
+      - name: Configure, build and test (${{ matrix.extra-preset }})
+        if: matrix.extra-preset
+        run: cmake --workflow --preset ${{ matrix.extra-preset }}
 
       - name: Install clang-tidy
         if: matrix.clang-tidy
@@ -411,6 +417,14 @@ jobs:
       - name: No base to compare with
         if: steps.base.outputs.ref == ''
         run: echo "No base commit found; the ABI check has nothing to compare."
+
+      - name: Compare ABI of the build options
+        env:
+          # The compiler cache needs the same paths in each run.
+          RAKIT_ABI_WORK_DIR: ${{ runner.temp }}/abi-options
+        # Build options must not change the ABI (docs/c-api-rules.md,
+        # section 10).
+        run: sh scripts/abi-check.sh --options
 
   benchmarks:
     name: C API benchmarks (against the base)

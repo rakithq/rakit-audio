@@ -53,6 +53,24 @@ To run some test cases only, give a part of the name:
 build/debug/tests/rakit_audio_capi_tests version
 ```
 
+### Build options
+
+Build options change the compiled library, but never the public headers or
+the ABI ([docs/c-api-rules.md](docs/c-api-rules.md), section 10).
+`rkau_get_build_options()` gives the options of a compiled library.
+
+| Option | CMake option | Values |
+| --- | --- | --- |
+| `RKAU_VORBIS` | `RAKIT_AUDIO_VORBIS` | `1` (`ON`, default): the Ogg Vorbis decoder. `0` (`OFF`): no decoder; an Ogg Vorbis file is then a file of no known format, which a decoder plug-in can still decode. |
+
+With CMake, set the CMake option, for example `-DRAKIT_AUDIO_VORBIS=OFF`.
+With another build system, compile the source files of the library with a
+user config file:
+[config/rakit_audio_config_example.h](config/rakit_audio_config_example.h)
+tells how, and
+[tests/foreign_build/CMakeLists.txt](tests/foreign_build/CMakeLists.txt)
+shows such a build.
+
 ## Hear sound: the SDL3 backend adapter
 
 The library opens no audio device. The SDL3 backend adapter
@@ -147,11 +165,13 @@ The C API benchmarks and the CI compare with the base commit are in
 
 ```sh
 sh scripts/abi-check.sh develop
+sh scripts/abi-check.sh --options
 ```
 
 It needs Linux, Python 3, and `abidiff` and `abidw` (package
-`abigail-tools`). See
-[docs/c-api-rules.md](docs/c-api-rules.md), section 9.
+`abigail-tools`). The second command checks that the build options do not
+change the ABI. See [docs/c-api-rules.md](docs/c-api-rules.md), sections 9
+and 10.
 
 ## Releases
 

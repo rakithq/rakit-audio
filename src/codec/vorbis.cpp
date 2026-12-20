@@ -1,3 +1,5 @@
+#include "rkau_build_options.h"
+
 #include "codec/vorbis.hpp"
 
 #include "codec/vorbis_stb.h"
@@ -178,6 +180,10 @@ std::expected<DecodedSound, VorbisFailure> decode_vorbis(std::string_view bytes,
 
 bool is_ogg(std::string_view bytes) noexcept {
     return bytes.starts_with("OggS");
+}
+
+bool is_vorbis_file(std::string_view bytes) noexcept {
+    return RKAU_VORBIS != 0 && is_ogg(bytes);
 }
 
 } // namespace rakit::audio::codec

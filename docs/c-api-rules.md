@@ -81,8 +81,9 @@ Rakit UI) and `RKXX_` is its macro prefix.
 3. A function never aborts or throws because of a host mistake. It returns
    `RKXX_ERROR_INVALID_ARGUMENT`.
 4. A destroy function accepts a null pointer and does nothing.
-5. `rkxx_get_version()` returns `uint32_t` directly. It is the only function
-   that does not return a result code, because it cannot fail.
+5. `rkxx_get_version()` and `rkxx_get_build_options()` return `uint32_t`
+   directly. They are the only functions that do not return a result code,
+   because they cannot fail.
 
 ## 6. Callbacks
 
@@ -143,3 +144,90 @@ What each part of the version promises is in
    version as rule 8 needs: a new major version or, before 1.0, a new minor
    version. CI then reports the break but does not fail. If the version did
    not change, CI fails.
+
+## 10. Build options
+
+A build option is a choice that changes the compiled library but not its C
+API, for example a decoder that a build can leave out. Settings that a host
+gives at run time (the allocator, pool sizes, a sample rate) are fields of a
+create description, not build options.
+[ADR 0020](adr/0020-build-options-and-user-config-header.md) tells why the
+options work this way.
+
+1. An option is a macro `RKXX_<NAME>` with a value: 0 or 1, or a named value
+   `RKXX_<NAME>_<VALUE>`. `src/rkxx_build_options.h` defines each option,
+   so the code reads its value with `#if`, never with `#ifdef`. GCC and
+   Clang builds use `-Wundef`, so an option with no value (a misspelled
+   name, or a file that does not include the header of the options) is an
+   error, not a silent 0.
+2. `src/rkxx_build_options.h` holds all options. Its name has the prefix of
+   the library, so that a `build_options.h` of the user on the include path
+   cannot take its place. Each source file that reads an option includes it
+   first. The header includes the user config file, then
+   takes the CMake values, then sets the defaults, then checks each value: an
+   unknown value stops the build with `#error`.
+3. A build with another build system sets `RKXX_USER_CONFIG` to the name of
+   its own file (`-DRKXX_USER_CONFIG='"my_config.h"'`).
+   `config/rakit_<name>_config_example.h` lists all options with their
+   values and defaults.
+4. Each option has a CMake option `RAKIT_<NAME>_<OPTION>`. CMake gives its
+   value on the command line as `RKXX_CMAKE_<OPTION>`, not in a generated
+   file. With the CMake files of the library, the CMake option is the only
+   way to set an option: if the user config file sets it too, the build stops
+   with `#error`.
+5. An option never changes the C API or the ABI. The public headers never
+   read an option, an `RKXX_CMAKE_<OPTION>` or `RKXX_USER_CONFIG`. A build
+   without a feature keeps all functions and structs: a function of the
+   missing feature gives an error or a "not available" result.
+   `scripts/check-build-options.sh` checks the headers, and the CI step
+   "Compare ABI of the build options" (`scripts/abi-check.sh --options`)
+   compares the default build with the `abi-options` preset, which sets each
+   option to a value that is not its default.
+6. `rkxx_get_build_options()` gives an `RKXX_BUILD_OPTION_<NAME>` bit for
+   each option value that changes what the library can do, so that a host or
+   a language binding can check a prebuilt library.
+7. Options are part of the version promise (rule 8): a new option or a new
+   value is a feature. A removed or renamed option or value, or a new
+   default, is a breaking change.
+8. `tests/foreign_build` builds the library as another build system does: a
+   plain list of the source files and `tests/foreign_build/user_config.h`,
+   which sets each option to a value that is not its default. Its test checks
+   the result of `rkxx_get_build_options()`.
+
+To add an option:
+
+1. Add it to `src/rkxx_build_options.h`, in this form:
+
+   ```c
+   /* RKXX_FEATURE: 1 builds the feature, 0 leaves it out. Default: 1. */
+   #ifdef RKXX_CMAKE_FEATURE
+   #ifdef RKXX_FEATURE
+   #error "RKXX_FEATURE: set the CMake option RAKIT_XX_FEATURE, not RKXX_USER_CONFIG"
+   #endif
+   #define RKXX_FEATURE RKXX_CMAKE_FEATURE
+   #endif
+   #ifndef RKXX_FEATURE
+   #define RKXX_FEATURE 1
+   #endif
+   #if RKXX_FEATURE != 0 && RKXX_FEATURE != 1
+   #error "RKXX_FEATURE must be 0 or 1"
+   #endif
+   ```
+
+   The first `#error` names the CMake option in this form:
+   `scripts/check-build-options.sh` reads it.
+2. Add the CMake option, and give its value to each target that compiles a
+   file that reads the option:
+   `target_compile_definitions(<target> PRIVATE RKXX_CMAKE_FEATURE=...)`.
+3. If the option changes what the library can do, add an
+   `RKXX_BUILD_OPTION_FEATURE` bit to the main header and set it in
+   `rkxx_get_build_options()`.
+4. Add the option to `config/rakit_<name>_config_example.h`, with its values
+   and its default.
+5. Set the value that is not the default in
+   `tests/foreign_build/user_config.h`, in the `abi-options` preset, and in
+   the expected bits of the foreign build test. Add a CI job or test that
+   builds and tests the library with that value. Add tests that a value from
+   CMake and from the user config file, and an unknown value, stop the build
+   (the foreign build test can compile only the header for them).
+6. Tell the option in `README.md`.

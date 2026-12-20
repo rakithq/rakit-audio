@@ -333,7 +333,9 @@ frames per second:
 - A WAV file with 16-bit or 24-bit PCM, 32-bit float, or 4-bit IMA ADPCM
   samples.
 - An Ogg Vorbis file. Its comment header must fit in one Ogg page (about
-  64 KB, so no large cover image).
+  64 KB, so no large cover image). A build without the Ogg Vorbis decoder
+  (the CMake option `RAKIT_AUDIO_VORBIS=OFF`) cannot decode it: its load
+  gives the same warning as a file of no known format.
 - A file of a decoder plug-in ([plug-ins](plugins.md)).
 
 The library changes the sample rate of each sound to the rate of the

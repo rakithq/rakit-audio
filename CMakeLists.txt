@@ -26,6 +26,16 @@ option(RAKIT_AUDIO_BUILD_ROOM
     "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.1.1, HarfBuzz, FreeType, Wuffs and slangc)"
     OFF)
 option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Clang only)" OFF)
+# The build options of the library (src/rkau_build_options.h). CMake gives each
+# one to the compiler as RKAU_CMAKE_<NAME>.
+option(RAKIT_AUDIO_VORBIS "Build the Ogg Vorbis decoder (stb_vorbis)" ON)
+set(RAKIT_AUDIO_BUILD_OPTIONS RKAU_CMAKE_VORBIS=$<BOOL:${RAKIT_AUDIO_VORBIS}>)
+# The sound test room plays Ogg Vorbis files, and the fuzzer starts from Ogg
+# Vorbis files too.
+if(NOT RAKIT_AUDIO_VORBIS AND (RAKIT_AUDIO_BUILD_ROOM OR RAKIT_AUDIO_BUILD_FUZZER))
+    message(FATAL_ERROR "RAKIT_AUDIO_BUILD_ROOM and RAKIT_AUDIO_BUILD_FUZZER need the Ogg Vorbis "
+        "decoder: set RAKIT_AUDIO_VORBIS to ON")
+endif()
 if(RAKIT_AUDIO_BUILD_FUZZER)
     # Coverage marks in all code, so that libFuzzer sees which paths a file
     # takes. The program itself links the libFuzzer main (tests/CMakeLists.txt).
@@ -66,6 +76,9 @@ add_library(rakit_audio_core OBJECT
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE
     $<$<BOOL:${BUILD_SHARED_LIBS}>:RKAU_SHARED RKAU_BUILD>)
+# Tests at module seams compile files of the core, so they get the same
+# options.
+target_compile_definitions(rakit_audio_core PUBLIC ${RAKIT_AUDIO_BUILD_OPTIONS})
 # The build of the third-party Vorbis decoder (third_party/stb_vorbis). Its
 # code does not follow the warning rules of the project, so it gets no
 # warnings. The sanitizers still check it, except for the left shift of a
@@ -80,6 +93,7 @@ set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
 
 # The public library: the stable C API over the core.
 add_library(rakit_audio
+    src/capi/build_options.cpp
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/event.cpp
@@ -92,6 +106,7 @@ add_library(rakit_audio
     $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)
 target_include_directories(rakit_audio PRIVATE src)
+target_compile_definitions(rakit_audio PRIVATE ${RAKIT_AUDIO_BUILD_OPTIONS})
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 
 # Desktop helpers: the WAV writer for offline renders. The only module that
