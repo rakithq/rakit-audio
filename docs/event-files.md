@@ -1,0 +1,375 @@
+# Event files
+
+An event file tells the library which sound events a game can play, and how
+each one sounds. A sound designer writes it, and the game plays an event by
+its name (`rkau_event_find`, `rkau_event_play`). The game loads each event
+file with `rkau_event_file_load`; a context can load more than one.
+
+An event file is a TOML 1.1 file with no dates
+([adr/0007-event-and-mix-data-in-toml.md](adr/0007-event-and-mix-data-in-toml.md)).
+Each event is a table in the table `events`: `[events.NAME]`. An event name
+can be in only one event file of a context. All keys of an event are
+optional. The examples on this page are parts of
+[tests/docs/data/events.toml](../tests/docs/data/events.toml), which the
+tests load with no warning.
+
+## A simple event
+
+<!-- example: tests/docs/data/events.toml#beep -->
+```toml
+[events.beep]
+sounds = ["sounds/beep.wav"]
+bus = "ui"
+```
+
+The paths in `sounds` are relative to the folder of the event file, and use
+`/` between folders. The file interface of the game gets each path, with the
+folder of the event file in front of it.
+
+## Variants and random values
+
+<!-- example: tests/docs/data/events.toml#footstep -->
+```toml
+[events.footstep]
+sounds = ["sounds/step_stone_1.wav", "sounds/step_stone_2.wav"]
+pick = "random_no_repeat"
+volume_db = [-4, 0]
+pitch_semitones = [-1, 1]
+bus = "sfx"
+max_instances = 4
+at_limit = "stop_quietest"
+fade_out = 0.05
+
+[events.footstep.params.surface]
+values = ["stone", "grass"]
+
+[events.footstep.params.speed]
+range = [0, 10]
+default = 2
+smoothing = 0.5
+
+[events.footstep.sound_sets]
+param = "surface"
+grass = ["sounds/step_grass_1.wav", "sounds/step_grass_2.wav"]
+
+[[events.footstep.curves]]
+param = "speed"
+target = "volume_db"
+points = [[0, -12], [10, 0]]
+```
+
+Each play picks one of the `sounds` of the event, the variants, and gets a
+random volume and pitch from the ranges. The game parameters `surface` and
+`speed` change the sound: the sound set of `surface` gives other variants
+on grass, and the curve makes faster steps louder.
+
+## Loops, priority and 3D sound
+
+<!-- example: tests/docs/data/events.toml#engine -->
+```toml
+[events.engine]
+sounds = ["sounds/engine.wav"]
+loop = true
+fade_in = 0.2
+fade_out = 0.5
+priority = 200
+bus = "sfx"
+
+[events.engine.params.rpm]
+range = [800, 6000]
+
+[[events.engine.curves]]
+param = "rpm"
+target = "pitch_semitones"
+points = [[800, 0], [6000, 12]]
+
+[[events.engine.curves]]
+param = "rpm"
+target = "low_pass_hz"
+points = [[800, 2000], [6000, 12000]]
+
+[events.engine.spatial]
+min_distance = 2
+max_distance = 60
+attenuation = "inverse"
+doppler = 1
+```
+
+The car engine loops until the game stops it, and fades in and out. Its
+`rpm` parameter makes the pitch higher and the sound brighter. The `spatial`
+table makes it a 3D event: it pans to its place from the listener, gets
+quieter with distance, and its pitch changes when it moves (Doppler pitch).
+
+<!-- example: tests/docs/data/events.toml#alarm -->
+```toml
+[events.alarm]
+sounds = ["sounds/beep.wav"]
+loop = true
+bus = "sfx"
+
+[events.alarm.spatial]
+attenuation = [[0, 0], [5, -6], [40, -40]]
+cone_inner_degrees = 90
+cone_outer_degrees = 220
+cone_outer_volume_db = -18
+doppler = 0
+```
+
+The alarm gets quieter along a list of points, and is quieter behind it
+than in front of it (a sound cone).
+
+## Load modes
+
+<!-- example: tests/docs/data/events.toml#music -->
+```toml
+[events.music]
+sounds = ["sounds/music.wav"]
+load = "stream"
+loop = true
+fade_in = 1
+fade_out = 2
+bus = "music"
+```
+
+<!-- example: tests/docs/data/events.toml#line -->
+```toml
+[events.line]
+sounds = ["sounds/line.wav"]
+load = "decoded"
+bus = "dialog"
+max_instances = 1
+at_limit = "stop_oldest"
+```
+
+The music comes from its file in blocks while it plays, so it uses little
+memory. The line of dialog decodes at the load, and a second play of it
+stops the first one.
+
+## The keys of an event
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `sounds` | A list of paths: the variants of the event. | No sound. |
+| `pick` | `random`, `random_no_repeat` or `sequence`. | `random` |
+| `volume_db` | A number, or a list `[min, max]` for a random value of each play. From -96 to 24. | 0 |
+| `pitch_semitones` | A number, or a list `[min, max]`. From -24 to 24. | 0 |
+| `fade_in` | Seconds, 0 or more. | 0 |
+| `fade_out` | Seconds, 0 or more. | 0 |
+| `loop` | `true` or `false`. | `false` |
+| `priority` | A whole number from 0 to 255. | 128 |
+| `max_instances` | A whole number, 0 for no limit. | 0 |
+| `at_limit` | `skip`, `stop_oldest` or `stop_quietest`. | `skip` |
+| `load` | `compressed`, `decoded` or `stream`. | `compressed` |
+| `bus` | The name of a bus of the mix file. | `master` |
+| `params` | A table of game parameters, at most 8. | None. |
+| `curves` | A list of tables, at most 16. | None. |
+| `sound_sets` | A table. | None. |
+| `spatial` | A table. With it, the event is a 3D event. | 2D. |
+
+### `sounds` and `pick`
+
+`sounds` is a list of the variants of the event. Each new play picks one of
+them with the way of `pick`:
+
+- `random`: any variant, also the last one again.
+- `random_no_repeat`: any variant except the last one.
+- `sequence`: the variants in the order of the list, then again from the
+  first.
+
+The random values come from one random number generator of the context, with
+the seed `rkau_context_desc.random_seed`: the same seed and the same calls
+give the same sound
+([adr/0009-random-values-from-one-seeded-pcg32.md](adr/0009-random-values-from-one-seeded-pcg32.md)).
+An event with no variant that can play loads and plays no sound.
+
+### `volume_db` and `pitch_semitones`
+
+A number sets the value. A list `[min, max]` gives each new play a random
+value in the range. The curves of the event add to these values, and each
+sum stays inside the limits of its key.
+
+### `fade_in`, `fade_out` and `loop`
+
+`fade_in` is the time from silence to the full volume at the start of each
+play. `fade_out` is the time to silence when the game stops the instance
+with `RKAU_FADE_EVENT` (`rkau_instance_stop`), and when the instance limit
+stops it. Fades are a straight line in volume.
+
+With `loop = true`, the picked variant plays again with no gap, until a
+stop. A loop does not pick a new variant.
+
+### `priority`, `max_instances` and `at_limit`
+
+When more instances play than the context has voices
+(`rkau_context_desc.max_voices`), the ones with the highest `priority` get
+the voices, then the loudest. The others are virtual: they make no sound,
+but their play position moves on, and they get a voice again when one is
+free ([adr/0016-virtual-voices.md](adr/0016-virtual-voices.md)).
+
+`max_instances` limits the instances of one event that play at the same
+time. Instances that fade out after a stop do not count. `at_limit` tells
+what a play at the limit does:
+
+- `skip`: the play does not start, and `rkau_event_play` gives
+  `RKAU_ERROR_INSTANCE_LIMIT`.
+- `stop_oldest`: the oldest instance fades out with `fade_out`, and the new
+  one plays.
+- `stop_quietest`: the quietest instance fades out, and the new one plays.
+  The volume counts the random volume, the curves, the distance and the
+  cone.
+
+### `load`
+
+How the sound files of the event come into memory:
+
+- `compressed`: the file stays in memory, and decodes while it plays. An Ogg
+  Vorbis file then uses one decoder of `rkau_context_desc.max_decoders`
+  while it has a voice. A PCM or float WAV file decodes at the load, and an
+  IMA ADPCM WAV file decodes while it plays with no decoder.
+- `decoded`: the file decodes at the load. This uses the most memory and the
+  least time while it plays.
+- `stream`: the file comes in blocks through the stream interface of the
+  game (`rkau_context_desc.streams`) while it plays. Use it for music and
+  long sounds. A stream always has a voice, and starts when its first blocks
+  are read. With no stream interface, the file loads with `compressed`, with
+  a warning.
+
+One file with two load modes loads twice.
+
+### `bus`
+
+The bus of the mix file that the sound goes to. An event whose bus is not
+in the mix plays on the master bus, with a warning. Before a mix loads, all
+events play on the master bus.
+
+### `params`
+
+The game parameters of the event, each a table `[events.NAME.params.PARAM]`.
+The game finds a parameter by its name with `rkau_param_find`, and sets it
+for the next plays (`rkau_event_set_param`) or for one instance
+(`rkau_instance_set_param`). One parameter name has one kind in all events.
+
+A number parameter has these keys:
+
+- `range`: `[min, max]`, min less than max. Required.
+- `default`: the start value, in the range. The default is min.
+- `smoothing`: the seconds that a change across the full range takes. With
+  0 (the default), a change applies at the next update.
+
+A named parameter has these keys:
+
+- `values`: a list of 1 to 32 different names. Required. The game gets the
+  number of a name with `rkau_param_find_value`.
+- `default`: one of the names. The default is the first.
+
+### `curves`
+
+Each curve is a table `[[events.NAME.curves]]` that changes one value of the
+sound with a number parameter:
+
+- `param`: the name of a number parameter of the event.
+- `target`: `volume_db` (from -96 to 24), `pitch_semitones` (from -24 to
+  24), `low_pass_hz` or `high_pass_hz` (from 10 to 20000).
+- `points`: 1 to 64 pairs `[x, y]`, with x in the range of the parameter and
+  going up.
+
+Between two points, the value moves in a straight line in dB, in semitones,
+or in octaves for a frequency. Before the first point and after the last
+one, it stays at the value of that point. The `volume_db` curves add
+together, and so do the `pitch_semitones` curves. An event with a
+`low_pass_hz` or `high_pass_hz` curve gets a 12 dB per octave filter on each
+voice. The filter uses the lowest low-pass cutoff and the highest high-pass
+cutoff of the curves. A change of a value moves over 5 ms,
+so that it does not click.
+
+### `sound_sets`
+
+Other variants for each value of a named parameter. The table has the key
+`param`, the name of the parameter, and a list of paths, in the form of
+`sounds`, for each value that has its own variants. A play uses the set of
+the value at the time of the play, or `sounds` for a value with no set.
+Each set picks its variants on its own. The other keys of the event apply
+to all sets. A change of the parameter does not change a sound that plays.
+
+### `spatial`
+
+A `spatial` table makes the event a 3D event
+([adr/0013-3d-panning-attenuation-doppler-and-cones.md](adr/0013-3d-panning-attenuation-doppler-and-cones.md)).
+It pans to the direction of its place (`rkau_instance_set_position`) from
+the listener (`rkau_listener_set`). A 3D event plays the mono mix of a
+stereo file. Its keys, all optional:
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `min_distance` | More than 0, less than `max_distance`. | 1 |
+| `max_distance` | More than `min_distance`. | 100 |
+| `attenuation` | `inverse`, `linear` or a list of points `[distance, dB]`. | `inverse` |
+| `doppler` | The amount of Doppler pitch, from 0 (off) to 10. | 1 |
+| `cone_inner_degrees` | A full angle from 0 to 360, at most the outer one. | 360 |
+| `cone_outer_degrees` | A full angle from 0 to 360. | 360 |
+| `cone_outer_volume_db` | The volume outside the outer angle, from -96 to 0. | 0 |
+
+- `inverse`: the volume is min_distance / distance, at most 1, and stays at
+  the value of `max_distance` after it.
+- `linear`: from the full volume at `min_distance` to silence at
+  `max_distance`.
+- A list of 1 to 64 points `[distance, dB]`, with distances 0 or more and
+  going up, and dB from -96 to 0. Between two points, the volume moves in a
+  straight line in dB. With a list, `min_distance` and `max_distance` are an
+  error.
+
+The Doppler pitch uses `rkau_context_desc.speed_of_sound` and stays from -12
+to 12 semitones. The cone uses the `forward` direction of the instance:
+inside the inner angle the volume is full, outside the outer angle it is
+`cone_outer_volume_db`, and between them it moves in a straight line in dB.
+The distance and the cone count for `stop_quietest` and for the choice of
+the voices.
+
+## Sound files
+
+A sound file is one of these, with 1 or 2 channels and 1000 to 384000
+frames per second:
+
+- A WAV file with 16-bit or 24-bit PCM, 32-bit float, or 4-bit IMA ADPCM
+  samples.
+- An Ogg Vorbis file. Its comment header must fit in one Ogg page (about
+  64 KB, so no large cover image).
+- A file of a decoder plug-in ([plug-ins](plugins.md)).
+
+The library changes the sample rate of each sound to the rate of the
+context while it plays.
+
+### Markers
+
+The cue points of a WAV file (its `cue ` chunk) are markers. The library
+gives the game a notification when an instance reaches one
+(`RKAU_NOTIFICATION_MARKER`), with the name from the `labl` chunk of the
+LIST `adtl` chunk. A cue point with a length in an `ltxt` chunk is a
+region, which also gives `RKAU_NOTIFICATION_MARKER_END` at its end. A game
+can show subtitles with them
+([adr/0011-wav-markers-and-marker-notifications.md](adr/0011-wav-markers-and-marker-notifications.md)).
+The markers need a notification callback (`rkau_context_desc.notifications`).
+
+## Errors and warnings
+
+The diagnostics callback of the context
+(`rkau_context_desc.diagnostics`) gets each error and warning with the
+file, the line and the column.
+
+- Errors: a TOML syntax error, and a known key with a wrong type or value.
+  The load fails, gives `RKAU_ERROR_INVALID_FILE`, and changes nothing.
+- Warnings: an unknown key, a missing or broken sound file, and a bad marker
+  of a WAV file. The load goes on: an event loads without a variant that
+  cannot play.
+
+For a stream, the load only checks that the stream interface can open the
+file: a broken stream file plays no sound.
+
+## Changes while the game runs
+
+After `rkau_file_changed` for a changed event file, the instances that play
+get the new `volume_db`, `pitch_semitones`, `params`, `curves`, `bus`,
+`priority`, `fade_out` and `spatial` values at once. The other keys apply
+from the next play. A sound file that changed applies at the next play of
+its events. See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
+[C API guide](c-api.md#hot-reload).

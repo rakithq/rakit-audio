@@ -1,0 +1,12 @@
+# The voice-over event of the example in docs/voice-over-languages.md. The
+# path has no language: the file interface of the example adds it.
+
+# doc-part: dialog
+[events.hello]
+sounds = ["voice/hello.wav"]
+load = "decoded"
+
+[events.bye]
+sounds = ["voice/bye.wav"]
+load = "decoded"
+# doc-part-end

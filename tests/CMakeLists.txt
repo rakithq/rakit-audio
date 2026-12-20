@@ -38,11 +38,19 @@ if(NOT WIN32)
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
-    # The code of docs/plugins.md is the code of the example plug-ins that
-    # the C API tests compile.
+    # The code of the docs pages is the code of the example programs, the
+    # example plug-ins and the example files that the tests compile, run and
+    # load, and the pages name each C function and each key of the files.
+    file(GLOB _doc_pages RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS
+        ${PROJECT_SOURCE_DIR}/docs/*.md)
     add_test(NAME rakit_docs_examples_test
-        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-doc-examples.sh docs/plugins.md
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-doc-examples.sh ${_doc_pages}
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_docs_coverage_test
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-doc-coverage.sh
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_doc_scripts_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_doc_scripts.sh ${PROJECT_SOURCE_DIR})
 endif()
 
 # Test of the changelog script, in a new git repository. It needs a POSIX
@@ -158,6 +166,30 @@ target_include_directories(rakit_audio_c_host PRIVATE support)
 set_target_properties(rakit_audio_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 
+# The example programs of the user docs, with the files of docs/data
+# (docs/data/make_sounds.py makes the sounds). Each one must exit with 0:
+# a failed call or a warning about a file fails it.
+foreach(_example guide voice_languages)
+    add_executable(rakit_audio_docs_${_example} docs/${_example}.c)
+    target_link_libraries(rakit_audio_docs_${_example} PRIVATE rakit::audio rakit::audio_desktop)
+    set_target_properties(rakit_audio_docs_${_example} PROPERTIES LINKER_LANGUAGE CXX)
+    # The examples use the standard C file functions, which MSVC marks as
+    # deprecated.
+    target_compile_definitions(rakit_audio_docs_${_example} PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+endforeach()
+add_test(NAME rakit_audio_docs_guide
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:rakit_audio_docs_guide>
+        "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/docs/data;guide.wav"
+        "-DEXPECTED=subtitle: hello;subtitle: there;the car is stopping"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/docs/check_output.cmake
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME rakit_audio_docs_voice_languages
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:rakit_audio_docs_voice_languages>
+        "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/docs/data"
+        "-DEXPECTED=load voice/en/hello.wav;load voice/en/bye.wav;load voice/de/hello.wav;load voice/de/bye.wav;no file voice/fr/hello.wav;load voice/fr/bye.wav;hello keeps the old language"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/docs/check_output.cmake)
+
 # The SDL3 backend adapter, with the dummy audio driver of SDL3, so that no
 # audio device is needed. A C program, as the adapter is a host of the C API.
 if(TARGET rakit_audio_sdl3)
@@ -170,6 +202,17 @@ if(TARGET rakit_audio_sdl3)
     rakit_audio_copy_sdl3_library(rakit_audio_sdl3_tests)
     add_test(NAME rakit_audio_sdl3_tests COMMAND rakit_audio_sdl3_tests)
     set_tests_properties(rakit_audio_sdl3_tests PROPERTIES TIMEOUT 120)
+
+    # The program of docs/getting-started.md, with the dummy audio driver.
+    add_executable(rakit_audio_docs_first_sound docs/first_sound.c)
+    target_link_libraries(rakit_audio_docs_first_sound PRIVATE
+        rakit::audio rakit::audio_desktop rakit::audio_sdl3 SDL3::SDL3)
+    set_target_properties(rakit_audio_docs_first_sound PROPERTIES LINKER_LANGUAGE CXX)
+    rakit_audio_copy_sdl3_library(rakit_audio_docs_first_sound)
+    add_test(NAME rakit_audio_docs_first_sound
+        COMMAND rakit_audio_docs_first_sound ${CMAKE_CURRENT_SOURCE_DIR}/docs/data)
+    set_tests_properties(rakit_audio_docs_first_sound PROPERTIES
+        ENVIRONMENT "SDL_AUDIO_DRIVER=dummy" TIMEOUT 60)
 endif()
 
 # Module seams: the TOML parser, the event reader, the decoders and the
