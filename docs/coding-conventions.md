@@ -133,10 +133,11 @@ the library (for example `ui`).
 1. `.clang-tidy` turns on these check groups: `bugprone`, `cppcoreguidelines`,
    `misc`, `modernize`, `performance`, `portability` and `readability`. Each
    warning is an error. `tests/.clang-tidy` turns off more checks for test
-   code.
+   code. `src/desktop/.clang-tidy` turns off `cppcoreguidelines-no-malloc`
+   for the desktop module, which gives memory from the C heap.
 2. A check is turned off only when it fights low-level code or a rule in this
-   file. Each turned-off check has a comment with the reason in `.clang-tidy`
-   or `tests/.clang-tidy`.
+   file. Each turned-off check has a comment with the reason in the
+   `.clang-tidy` file that turns it off.
 3. A `NOLINT` comment names the check and gives a reason. Do not write a
    `NOLINT` with no check name.
 

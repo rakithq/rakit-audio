@@ -20,7 +20,7 @@ class TemporaryFolder {
     // whole test program.
     explicit TemporaryFolder(std::string_view name)
         : path_(std::filesystem::temp_directory_path() /
-                ("rakit_audio_" + std::string(name) + "_" +
+                ("rakit_" + std::string(name) + "_" +
                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
         std::error_code ignored;
         std::filesystem::create_directories(path_, ignored);

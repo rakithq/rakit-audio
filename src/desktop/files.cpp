@@ -1,48 +1,22 @@
+#include "desktop/files.hpp"
+
 #include "desktop/file_system.hpp"
 #include "desktop/native_path.hpp"
 #include "rakit_audio.h"
 #include "rakit_audio_desktop.h"
 
 #include <cstddef>
-#include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
+#include <expected>
 #include <new>
 #include <string_view>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <sys/stat.h>
-#endif
-
 namespace {
 
+using rakit::audio::desktop::FileData;
+using rakit::audio::desktop::FileError;
 using rakit::audio::desktop::FileStamp;
-using rakit::audio::desktop::NativePath;
-using rakit::audio::desktop::open_for_read;
-
-// Closes a file at the end of a scope.
-class FileCloser {
-  public:
-    explicit FileCloser(std::FILE* file) noexcept : file_(file) {}
-    ~FileCloser() {
-        if (file_ != nullptr) {
-            std::fclose(file_);
-        }
-    }
-    FileCloser(const FileCloser&) = delete;
-    FileCloser& operator=(const FileCloser&) = delete;
-    FileCloser(FileCloser&&) = delete;
-    FileCloser& operator=(FileCloser&&) = delete;
-
-  private:
-    std::FILE* file_;
-};
 
 // Memory from the C heap that is freed at the end of a scope, unless the
 // owner takes it.
@@ -77,36 +51,6 @@ class HeapBlock {
     unsigned char* bytes_ = nullptr;
 };
 
-// Reads all bytes of an open file into memory from the C heap.
-rkau_result read_all(std::FILE* file, const void** out_data, std::size_t* out_size) noexcept {
-    // Read in blocks that double in size, so that the size of the file is
-    // not needed first: not all files can tell their size.
-    constexpr std::size_t first_capacity = 4096;
-    std::size_t capacity = first_capacity;
-    std::size_t size = 0;
-    HeapBlock bytes;
-    if (!bytes.resize(capacity)) {
-        return RKAU_ERROR_OUT_OF_MEMORY;
-    }
-    while (true) {
-        size += std::fread(bytes.get() + size, 1, capacity - size, file);
-        if (size < capacity) {
-            break;
-        }
-        if (!bytes.resize(capacity * 2)) {
-            return RKAU_ERROR_OUT_OF_MEMORY;
-        }
-        capacity *= 2;
-    }
-    // A folder opens on some systems, but its read fails.
-    if (std::ferror(file) != 0) {
-        return RKAU_ERROR_FILE_READ;
-    }
-    *out_data = bytes.take();
-    *out_size = size;
-    return RKAU_OK;
-}
-
 // A backslash separates folders only on Windows: elsewhere, it is a part of
 // a name.
 bool is_separator(char character) noexcept {
@@ -129,43 +73,6 @@ bool is_absolute(std::string_view path) noexcept {
     return from_root || (path.size() >= 2 && is_letter(path[0]) && path[1] == ':');
 #else
     return from_root;
-#endif
-}
-
-// The state of the file `name` now.
-FileStamp stamp_of(const NativePath& name) noexcept {
-    if (name.get() == nullptr) {
-        return {};
-    }
-#ifdef _WIN32
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (GetFileAttributesExW(name.get(), GetFileExInfoStandard, &data) == 0) {
-        return {};
-    }
-    const std::uint64_t time = (std::uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32U) |
-                               data.ftLastWriteTime.dwLowDateTime;
-    return FileStamp{
-        .exists = true,
-        .time = static_cast<std::int64_t>(time),
-        .size = (std::uint64_t{data.nFileSizeHigh} << 32U) | data.nFileSizeLow,
-    };
-#else
-    struct stat status{};
-    if (stat(name.get(), &status) != 0) {
-        return {};
-    }
-    constexpr std::int64_t nanoseconds_per_second = 1000000000;
-#ifdef __APPLE__
-    const timespec& changed = status.st_mtimespec;
-#else
-    const timespec& changed = status.st_mtim;
-#endif
-    return FileStamp{
-        .exists = true,
-        .time = (static_cast<std::int64_t>(changed.tv_sec) * nanoseconds_per_second) +
-                static_cast<std::int64_t>(changed.tv_nsec),
-        .size = static_cast<std::uint64_t>(status.st_size),
-    };
 #endif
 }
 
@@ -196,7 +103,7 @@ class DesktopFiles {
         if (!add_root(full, memory)) {
             return {};
         }
-        return stamp_of(NativePath(full));
+        return rakit::audio::desktop::stamp_file(full);
     }
 
   private:
@@ -218,16 +125,20 @@ class DesktopFiles {
 
     static rkau_result read_file(std::string_view path, const void** out_data,
                                  std::size_t* out_size) noexcept {
-        const NativePath name(path);
-        if (name.result() == RKAU_ERROR_OUT_OF_MEMORY) {
-            return RKAU_ERROR_OUT_OF_MEMORY;
-        }
-        std::FILE* file = open_for_read(name);
-        if (file == nullptr) {
+        const std::expected<FileData, FileError> file = rakit::audio::desktop::read_file(path);
+        if (!file) {
+            switch (file.error()) {
+            case FileError::out_of_memory:
+                return RKAU_ERROR_OUT_OF_MEMORY;
+            case FileError::invalid_path:
+            case FileError::read_failed:
+                return RKAU_ERROR_FILE_READ;
+            }
             return RKAU_ERROR_FILE_READ;
         }
-        const FileCloser closer(file);
-        return read_all(file, out_data, out_size);
+        *out_data = file->data;
+        *out_size = file->size;
+        return RKAU_OK;
     }
 
     char* root_;
@@ -262,16 +173,14 @@ rkau_result load(void* user_data, const char* path, std::size_t path_length, con
 }
 
 void release(void* /*user_data*/, const void* data, std::size_t /*size*/) noexcept {
-    // The memory came from the C heap in read_all(): it is not const.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): the interface gives the data as const.
-    std::free(const_cast<void*>(data));
+    rakit::audio::desktop::free_file(data);
 }
 
 } // namespace
 
 namespace rakit::audio::desktop {
 
-FileStamp stamp_file(const rkau_desktop_files* files, std::string_view path) noexcept {
+FileStamp stamp_desktop_file(const rkau_desktop_files* files, std::string_view path) noexcept {
     return from_handle(files)->stamp(path);
 }
 
