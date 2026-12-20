@@ -40,6 +40,14 @@ if(NOT WIN32)
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_build_options_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_build_options.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_desktop_includes_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_desktop_includes.sh
+            ${PROJECT_SOURCE_DIR})
+    # No core file of this library includes a desktop header
+    # (docs/adr/0021-desktop-helpers-as-family-files.md).
+    add_test(NAME rakit_check_desktop_includes
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-desktop-includes.sh
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     # The build options of this library are in all the places that they must
     # be in, and no public header reads them (docs/c-api-rules.md, section 10).
     add_test(NAME rakit_check_build_options
@@ -184,12 +192,16 @@ endif()
 rakit_add_test(rakit_audio_desktop_tests
     SOURCES
         desktop/clock_tests.cpp
+        desktop/file_system_tests.cpp
         desktop/files_tests.cpp
+        desktop/watch_list_tests.cpp
         desktop/watch_tests.cpp
         desktop/wav_writer_tests.cpp
     LIBRARIES rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav)
 target_compile_definitions(rakit_audio_desktop_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+# The tests of the desktop family files use the code in src/desktop/.
+target_include_directories(rakit_audio_desktop_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
 # A C program that uses the C API. It checks that the headers are valid C11
 # and that a C host can link the libraries.

@@ -17,6 +17,7 @@
 
 namespace {
 
+using rakit::audio::desktop::FileError;
 using rakit::audio::desktop::NativePath;
 using rakit::audio::desktop::open_for_write;
 
@@ -92,8 +93,9 @@ class WavWriter {
     // flushed: a path that cannot take the bytes gives its error here, not
     // later.
     [[nodiscard]] rkau_result open(std::uint32_t sample_rate) noexcept {
-        if (path_.result() != RKAU_OK) {
-            return path_.result();
+        if (path_.get() == nullptr) {
+            return path_.error() == FileError::out_of_memory ? RKAU_ERROR_OUT_OF_MEMORY
+                                                             : RKAU_ERROR_INVALID_ARGUMENT;
         }
         file_ = open_for_write(path_);
         if (file_ == nullptr) {
