@@ -48,6 +48,10 @@ else()
     add_compile_options(
         -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion
         -Wcast-align -Wnull-dereference -Wdouble-promotion -Wformat=2
+        # A build option that is used with no value, for example in a file
+        # that does not include the build options header, is an error and
+        # not a silent 0 (docs/c-api-rules.md, section 10).
+        -Wundef
         $<$<COMPILE_LANGUAGE:CXX>:-Wold-style-cast>
         $<$<COMPILE_LANGUAGE:CXX>:-Wnon-virtual-dtor>
         $<$<COMPILE_LANGUAGE:CXX>:-Woverloaded-virtual>)
