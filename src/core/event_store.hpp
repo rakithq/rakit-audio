@@ -1,0 +1,531 @@
+#pragma once
+
+#include "codec/vorbis.hpp"
+#include "codec/vorbis_file.hpp"
+#include "codec/wav.hpp"
+#include "codec/wav_markers.hpp"
+#include "core/array.hpp"
+#include "core/diagnostics.hpp"
+#include "core/error.hpp"
+#include "core/event_settings.hpp"
+#include "core/host_allocator.hpp"
+#include "core/markers.hpp"
+#include "core/name_index.hpp"
+#include "core/panner.hpp"
+#include "core/param_names.hpp"
+#include "core/parameters.hpp"
+#include "core/plugins.hpp"
+#include "core/stream_calls.hpp"
+#include "core/voice_source.hpp"
+#include "data/event_reader.hpp"
+#include "rakit_audio.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string_view>
+
+namespace rakit::audio {
+
+// Text in memory from the host allocator.
+struct OwnedText {
+    char* data = nullptr;
+    std::size_t size = 0;
+
+    [[nodiscard]] std::string_view view() const noexcept { return {data, size}; }
+};
+
+// The ways a sound file can fail to load.
+enum class SoundProblem : std::uint8_t {
+    none,
+    // The host file interface did not give the file.
+    unreadable,
+    // The decoder did not accept the file; `Sound::reason` says why.
+    undecodable,
+};
+
+// A sound file in one load mode. Its address never changes, so that the
+// mixer can keep a pointer to its data while the game thread loads more
+// files. A file that failed stays too, so that each event of one load that
+// names it gets the warning but the host gives it once. A later load asks
+// the host again. A sound file that changed is a new sound.
+struct Sound {
+    // The samples of the decoded mode, and of a PCM or float WAV file in the
+    // compressed mode.
+    codec::DecodedSound decoded;
+    // The bytes of a Vorbis file or an IMA ADPCM WAV file in the compressed
+    // mode, from the host file interface. The host gets them back when the
+    // sound is destroyed.
+    std::string_view file;
+    // The Vorbis file in `file`.
+    codec::VorbisFile vorbis;
+    // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
+    ImaSound ima;
+    // The file of a decoder plug-in in the compressed mode, in `file`.
+    PluginSound plugin;
+    // The markers of a WAV file in the decoded or the compressed mode, and
+    // their points.
+    codec::WavMarkers markers;
+    MarkerPoints marker_points;
+    // The load mode (one character, see mode_key()) and then the path that
+    // the host got: the key of the sound, so that one file in two modes is
+    // two sounds.
+    OwnedText key;
+    // What a play of the sound uses. It points into this sound.
+    SoundData data;
+    SoundProblem problem = SoundProblem::none;
+    // Static text from the decoder, for an undecodable file.
+    std::string_view reason;
+    // The load that last asked the host for the file.
+    std::uint32_t load_number = 0;
+    // Work value of EventStore::drop_sounds().
+    bool named = false;
+
+    // The path without the mode.
+    [[nodiscard]] std::string_view path() const noexcept {
+        return key.size == 0 ? std::string_view() : key.view().substr(1);
+    }
+};
+
+// The host interfaces and settings that the loads of sounds use.
+struct SoundSettings {
+    rkau_file_interface files{};
+    StreamCalls* streams = nullptr;
+    // The work memory of a Vorbis decoder (rkau_context_desc).
+    std::size_t decoder_memory_size = 0;
+    // The decoder plug-ins, and the bytes of a decoder slot for one of their
+    // voices.
+    const PluginRegistry* plugins = nullptr;
+    std::size_t plugin_slot_size = 0;
+};
+
+// The variants of one sound set, and the state of its pick on the game
+// thread.
+struct SoundSet {
+    // The value of last_variant before the first pick.
+    static constexpr std::uint32_t no_variant = 0xFFFFFFFFU;
+
+    // The variants whose sound file loaded: `variant_count` items of the
+    // variant list of the store from `first_variant`. 0 when the set plays
+    // no sound.
+    std::uint32_t first_variant = 0;
+    std::uint32_t variant_count = 0;
+    // The last variant that played, and the next one of a sequence.
+    std::uint32_t last_variant = no_variant;
+    std::uint32_t next_variant = 0;
+};
+
+// One game parameter of an event.
+struct EventParam {
+    // The index of the name of the parameter in ParamNames: the parameter
+    // id minus 1.
+    std::uint32_t name_index = 0;
+    ParamKind kind = ParamKind::number;
+    double min = 0.0;
+    double max = 0.0;
+    double smoothing_seconds = 0.0;
+    // The value of the event file, and the value that each play copies: the
+    // default, or the value of rkau_event_set_param. For a named parameter,
+    // the index of the value in its values.
+    double default_value = 0.0;
+    double start_value = 0.0;
+    // The start value is from rkau_event_set_param.
+    bool set = false;
+    // The value numbers (ParamNames) of a named parameter, in file order:
+    // `value_count` items of the value list of the store from
+    // `first_value`.
+    std::uint32_t first_value = 0;
+    std::uint32_t value_count = 0;
+};
+
+struct Event {
+    // The value of set_param for an event with no sound sets.
+    static constexpr std::uint32_t no_param = 0xFFFFFFFFU;
+
+    OwnedText name;
+    // The event file does not have the event any more. The event keeps its
+    // place, so that its id is for the same name when it is back, and its
+    // parameters, curves and 3D settings for the instances that still play.
+    bool removed = false;
+    // The load that gave the event (EventStore::load_count_).
+    std::uint32_t load_number = 0;
+    EventSettings settings;
+    // The variants of `sounds`.
+    SoundSet sounds;
+    // The bus name from the event file, empty for the master bus, and
+    // where the name is in that file.
+    OwnedText bus_name;
+    SourcePosition bus_position{};
+    // The index of the event file in the files of the store.
+    std::uint32_t file = 0;
+    // The index of the bus in the bus graph, which the context sets from the
+    // bus name.
+    std::uint32_t bus = 0;
+    // The parameters: `param_count` items of the parameter list of the
+    // store from `first_param`, in file order.
+    std::uint32_t first_param = 0;
+    std::uint32_t param_count = 0;
+    // The curves: `curve_count` items of the curve list of the store from
+    // `first_curve`.
+    std::uint32_t first_curve = 0;
+    std::uint32_t curve_count = 0;
+    // The index of the named parameter that picks the sound set, or
+    // no_param. Its sound sets are one item for each of its values in the
+    // set list of the store from `first_set`; a set with no variant plays
+    // `sounds`.
+    std::uint32_t set_param = no_param;
+    std::uint32_t first_set = 0;
+    // The 3D settings. Its attenuation points are items of the point list
+    // of the store. An event that is no 3D event any more keeps the last
+    // ones for the 3D instances that still play.
+    data::SpatialDefinition spatial;
+};
+
+// A sound that an event file names and that cannot play. Its event file
+// loads again when the sound file changes.
+struct MissingSound {
+    Sound* sound = nullptr;
+    std::uint32_t file = 0;
+};
+
+// The lists that the events of a store share: each event has items of them
+// one after the other.
+struct EventLists {
+    explicit EventLists(const HostAllocator& allocator) noexcept;
+
+    // Makes room for all items of `first` and of `second`.
+    [[nodiscard]] std::expected<void, Error> reserve_for(const EventLists& first,
+                                                         const EventLists& second) noexcept;
+    void swap(EventLists& other) noexcept;
+
+    // The variants of all events.
+    Array<Sound*> variants;
+    Array<EventParam> params;
+    // The value numbers of the named parameters.
+    Array<std::uint32_t> value_numbers;
+    Array<EventCurve> curves;
+    Array<CurvePoint> points;
+    Array<SoundSet> sets;
+    Array<MissingSound> missing;
+};
+
+// The loaded event files: their events and the sounds that the events use.
+// Only the game thread uses it.
+class EventStore {
+  public:
+    EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept;
+    ~EventStore();
+    EventStore(const EventStore&) = delete;
+    EventStore& operator=(const EventStore&) = delete;
+    EventStore(EventStore&&) = delete;
+    EventStore& operator=(EventStore&&) = delete;
+
+    // The result of find_file() for another path.
+    static constexpr std::uint32_t no_file = 0xFFFFFFFFU;
+
+    // Loads the event file at `path` and the sound files of its events
+    // through the host interfaces. It gives each warning and error about the
+    // file to `sink`. On failure, nothing changes. Gives
+    // Error::invalid_argument when the path is loaded already or there is
+    // no file interface, Error::file_read when the host cannot give the
+    // file, Error::invalid_file when the file has an error, and
+    // Error::out_of_memory.
+    [[nodiscard]] std::expected<void, Error> load(std::string_view path,
+                                                  const DiagnosticSink& sink) noexcept;
+
+    // The index of the loaded event file at `path`, or no_file.
+    [[nodiscard]] std::uint32_t find_file(std::string_view path) const noexcept;
+    [[nodiscard]] std::uint32_t file_count() const noexcept {
+        return static_cast<std::uint32_t>(files_.size());
+    }
+    // The path of the event file with the index `file`.
+    [[nodiscard]] std::string_view file_path(std::uint32_t file) const noexcept {
+        return files_[file].view();
+    }
+
+    // Loads the event file with the index `file` again, in place of its
+    // events. The events keep their ids by their names. The errors are those
+    // of load(), and on failure, nothing changes.
+    [[nodiscard]] std::expected<void, Error> reload(std::uint32_t file,
+                                                    const DiagnosticSink& sink) noexcept;
+
+    // Reads the loaded sounds of the sound file at `path` again: the next
+    // plays use the new samples, and the old sound stays for the instances
+    // that use it, until release_unused_sounds(). A path that no loaded
+    // sound has does nothing. When the host cannot give the file or it is
+    // broken, gives a warning to `sink`, keeps the old sound and gives
+    // Error::file_read or Error::invalid_file.
+    [[nodiscard]] std::expected<void, Error> reload_sound(std::string_view path,
+                                                          const DiagnosticSink& sink) noexcept;
+    // True when the event file with the index `file` names the sound file at
+    // `path`, which could not load.
+    [[nodiscard]] bool misses_sound(std::uint32_t file, std::string_view path) const noexcept;
+
+    // Whether an event that is not removed has the parameter `param` (an
+    // index in param_names()), and the value with the number `value` of it.
+    [[nodiscard]] bool has_param(std::uint32_t param) const noexcept;
+    [[nodiscard]] bool has_param_value(std::uint32_t param, std::uint32_t value) const noexcept;
+
+    // Releases the sounds that no event has any more and for which
+    // `in_use(data)` is false.
+    template <class InUse> void release_unused_sounds(const InUse& in_use) noexcept {
+        std::size_t kept = 0;
+        for (Sound* sound : unused_sounds_.span()) {
+            if (in_use(sound->data)) {
+                unused_sounds_[kept] = sound;
+                ++kept;
+            } else {
+                destroy_sound(sound);
+            }
+        }
+        unused_sounds_.truncate(kept);
+    }
+
+    // The id of the event with `name`: its index plus 1, so that 0 is never
+    // an id. Gives Error::not_found for a name that no event file has (any
+    // more).
+    [[nodiscard]] std::expected<std::uint32_t, Error> find(std::string_view name) const noexcept;
+
+    // The event with `event_id`, also when it is removed, or
+    // Error::invalid_argument for an id that find() never gave.
+    [[nodiscard]] std::expected<Event*, Error> event(std::uint32_t event_id) noexcept;
+
+    // The event with `event_id`, an id that find() gave.
+    [[nodiscard]] Event& found_event(std::uint32_t event_id) noexcept {
+        return events_[event_id - 1];
+    }
+    [[nodiscard]] const Event& found_event(std::uint32_t event_id) const noexcept {
+        return events_[event_id - 1];
+    }
+
+    // All events, in load order.
+    [[nodiscard]] std::span<Event> events() noexcept { return events_.span(); }
+
+    // The path of the event file of `event`.
+    [[nodiscard]] std::string_view file_path(const Event& event) const noexcept {
+        return file_path(event.file);
+    }
+
+    // The sounds of the variants of `set`, in file order.
+    [[nodiscard]] std::span<const Sound* const> variants(const SoundSet& set) const noexcept {
+        return lists_.variants.span().subspan(set.first_variant, set.variant_count);
+    }
+
+    // The sound set that a play of `event` uses: the set of the start value
+    // of its sound set parameter, or `sounds`.
+    [[nodiscard]] SoundSet& play_set(Event& event) noexcept;
+
+    [[nodiscard]] std::span<EventParam> params(const Event& event) noexcept {
+        return lists_.params.span().subspan(event.first_param, event.param_count);
+    }
+    [[nodiscard]] std::span<const EventParam> params(const Event& event) const noexcept {
+        return lists_.params.span().subspan(event.first_param, event.param_count);
+    }
+    // The value numbers of the named parameter `param`.
+    [[nodiscard]] std::span<const std::uint32_t> values(const EventParam& param) const noexcept {
+        return lists_.value_numbers.span().subspan(param.first_value, param.value_count);
+    }
+    [[nodiscard]] std::span<const EventCurve> curves(const Event& event) const noexcept {
+        return lists_.curves.span().subspan(event.first_curve, event.curve_count);
+    }
+    [[nodiscard]] std::span<const CurvePoint> points(const EventCurve& curve) const noexcept {
+        return lists_.points.span().subspan(curve.first_point, curve.point_count);
+    }
+
+    // The 3D settings of `event`, with its attenuation points.
+    [[nodiscard]] SpatialSettings spatial(const Event& event) const noexcept {
+        const data::SpatialDefinition& spatial = event.spatial;
+        return SpatialSettings{
+            .attenuation =
+                Attenuation{
+                    .kind = spatial.attenuation,
+                    .min_distance = spatial.min_distance,
+                    .max_distance = spatial.max_distance,
+                    .points =
+                        lists_.points.span().subspan(spatial.first_point, spatial.point_count),
+                },
+            .doppler = spatial.doppler,
+            .cone = spatial.cone,
+        };
+    }
+
+    // The names of the parameters of all loaded events.
+    [[nodiscard]] const ParamNames& param_names() const noexcept { return param_names_; }
+
+  private:
+    // The events of an event file that loads, with lists of their own, so
+    // that the store changes only when all of it loaded.
+    struct Fresh {
+        explicit Fresh(const HostAllocator& allocator) noexcept
+            : events(allocator, RKAU_MEMORY_TAG_TEMPORARY), lists(allocator) {}
+
+        Array<Event> events;
+        EventLists lists;
+    };
+    // What a store had before a load, for undo_load().
+    struct LoadMark {
+        std::size_t sounds = 0;
+        std::size_t setups = 0;
+        ParamNames::Mark names;
+    };
+
+    [[nodiscard]] std::expected<OwnedText, Error> copy_text(std::string_view text) const noexcept;
+    void release_text(OwnedText& text) const noexcept;
+    void release_texts(Event& event) const noexcept;
+
+    // Puts the events of `definitions` in the store, in place of the ones
+    // of the file with the index `file`.
+    [[nodiscard]] std::expected<void, Error>
+    replace_events(std::uint32_t file, const data::EventFileDefinition& definitions,
+                   const DiagnosticSink& sink) noexcept;
+    // Makes room for the events of `definitions` in the lists of the store
+    // and in `fresh`, so that only loads of sounds and copies of names can
+    // fail later.
+    [[nodiscard]] std::expected<void, Error>
+    reserve_for(const data::EventFileDefinition& definitions, Fresh& fresh) noexcept;
+    // Makes the events of `definitions` in `fresh`.
+    [[nodiscard]] std::expected<void, Error>
+    make_events(std::uint32_t file, const data::EventFileDefinition& definitions, Fresh& fresh,
+                const DiagnosticSink& sink) noexcept;
+    // Moves the events of `fresh` to the store and makes `next`, the lists of
+    // all events after the reload of the file with the index `file`.
+    void put_events(std::uint32_t file, const Fresh& fresh, EventLists& next) noexcept;
+    // A new event of `definition` with its own copies of its names.
+    [[nodiscard]] std::expected<Event, Error>
+    make_event(std::uint32_t file, const data::EventDefinition& definition) const noexcept;
+    // Adds the parameters, curves, points and sound sets of `definition` to
+    // `event` and loads its sounds.
+    [[nodiscard]] std::expected<void, Error>
+    load_event(const data::EventDefinition& definition,
+               const data::EventFileDefinition& definitions, Event& event, EventLists& lists,
+               const DiagnosticSink& sink) noexcept;
+    // Adds the parameters and curves of `definition` to `event`, with the
+    // names of its parameters. Gives Error::invalid_file, with an error to
+    // `sink`, for a parameter name that has the other kind in another event.
+    [[nodiscard]] std::expected<void, Error>
+    add_params(const data::EventDefinition& definition,
+               const data::EventFileDefinition& definitions, Event& event, EventLists& lists,
+               const DiagnosticSink& sink) noexcept;
+    // True when an event of another file than `file`, or one of `lists`,
+    // has the parameter with the index `name` in ParamNames.
+    [[nodiscard]] bool is_param_used(std::uint32_t name, std::uint32_t file,
+                                     const EventLists& lists) const noexcept;
+    // Loads the variants of `paths` into `set`.
+    [[nodiscard]] std::expected<void, Error>
+    load_set(std::uint32_t file, data::LoadMode mode,
+             std::span<const data::VariantDefinition> paths, SoundSet& set, EventLists& lists,
+             const DiagnosticSink& sink) noexcept;
+    // Removes the sounds and names that a failed load added, and undoes its
+    // reads of older sounds.
+    void undo_load(const LoadMark& mark) noexcept;
+
+    // Adds a copy of `event`, whose items are in `from`, to `target`: the same
+    // event with items there.
+    [[nodiscard]] static Event copy_event(const Event& event, const EventLists& from,
+                                          EventLists& target) noexcept;
+    // What `event` still is after its file lost it: its name, and what its
+    // instances use.
+    [[nodiscard]] static Event without_sounds(const Event& event) noexcept;
+    // Gives `event`, whose items are in `lists`, what `old`, the same event
+    // before the reload, had from the game and from its plays: the values of
+    // its parameters, the pick of each sound set that did not change, and the
+    // 3D settings when it is no 3D event any more.
+    void keep_state(const Event& old, Event& event, EventLists& lists) const noexcept;
+    void keep_params(const Event& old, const Event& event, EventLists& lists) const noexcept;
+    void keep_picks(const Event& old, Event& event, EventLists& lists) const noexcept;
+    void keep_pick(const SoundSet& old, SoundSet& set, const EventLists& lists) const noexcept;
+    // Reads the sound at `index` in sounds_ again (reload_sound()).
+    [[nodiscard]] std::expected<void, Error> replace_sound(std::size_t index,
+                                                           const DiagnosticSink& sink) noexcept;
+    // Moves the sounds that no event and no missing sound names to
+    // unused_sounds_, which has room for them.
+    void drop_sounds() noexcept;
+
+    // The sound of `variant` of the event file at `event_file`. Gives a
+    // warning for a sound with a problem, which cannot play.
+    [[nodiscard]] std::expected<Sound*, Error>
+    find_or_load_sound(std::string_view event_file, data::LoadMode mode,
+                       const data::VariantDefinition& variant, const DiagnosticSink& sink) noexcept;
+    // Reads the sound with `key` (mode and path) into `sound`. A file that
+    // the host cannot give or the decoder does not take sets the problem of
+    // the sound; only Error::out_of_memory fails.
+    [[nodiscard]] std::expected<void, Error> read_sound(std::string_view key,
+                                                        Sound& sound) noexcept;
+    [[nodiscard]] std::expected<void, Error>
+    read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    // The setup for the Vorbis file `bytes`: one that fits, or a new one.
+    [[nodiscard]] std::expected<const codec::VorbisSetup*, codec::VorbisFailure>
+    find_or_make_setup(std::string_view bytes) noexcept;
+    // Keeps the IMA ADPCM WAV file `bytes` for the compressed mode in
+    // `sound`. False when the file is not an IMA ADPCM file that can play:
+    // the decoded mode then reads it.
+    [[nodiscard]] static bool read_ima(std::string_view bytes, Sound& sound) noexcept;
+    // Reads a file of a decoder plug-in: decodes it in the decoded mode, and
+    // keeps its bytes in the compressed mode.
+    [[nodiscard]] std::expected<void, Error> read_plugin(DecoderType& type, std::string_view bytes,
+                                                         data::LoadMode mode,
+                                                         Sound& sound) const noexcept;
+    // Decodes the whole file of a decoder plug-in into `sound`.
+    [[nodiscard]] std::expected<void, Error> decode_plugin(const DecoderType& type,
+                                                           const rkau_decoder_info& info,
+                                                           std::string_view data,
+                                                           Sound& sound) const noexcept;
+    // Gives a warning for each kind of problem that the markers of `sound`
+    // had, at `position`.
+    static void report_marker_problems(const Sound& sound, SourcePosition position,
+                                       const DiagnosticSink& sink) noexcept;
+    // Gives the warning about the problem of `sound`, and `result`: what the
+    // library does now.
+    static void report_problem(const Sound& sound, SourcePosition position, std::string_view result,
+                               const DiagnosticSink& sink) noexcept;
+    // Reads the markers of the WAV file `bytes` of `frame_count` frames
+    // into `sound`. Only Error::out_of_memory fails.
+    [[nodiscard]] std::expected<void, Error>
+    read_markers(std::string_view bytes, std::uint64_t frame_count, Sound& sound) const noexcept;
+    // Gives the memory and the host file of a sound back, and leaves a
+    // failed sound with its key.
+    void clear_sound(Sound& sound) const noexcept;
+    void destroy_sound(Sound* sound) noexcept;
+    // A new sound with the samples of `sound`, at its final address.
+    [[nodiscard]] std::expected<Sound*, Error> make_sound(std::string_view key,
+                                                          Sound&& sound) noexcept;
+    [[nodiscard]] std::expected<Sound*, Error> add_sound(std::string_view key,
+                                                         Sound&& sound) noexcept;
+
+    // The name of an event and the path of a sound, for the indexes.
+    struct EventName {
+        const Array<Event>* events;
+        std::string_view operator()(std::uint32_t position) const noexcept {
+            return (*events)[position].name.view();
+        }
+    };
+    struct SoundPath {
+        const Array<Sound*>* sounds;
+        std::string_view operator()(std::uint32_t position) const noexcept {
+            return (*sounds)[position]->key.view();
+        }
+    };
+
+    HostAllocator allocator_;
+    SoundSettings settings_;
+    // The setup tables of the Vorbis files, one for each kind of encoder
+    // settings. They stay until the destroy: few games have more than a few
+    // kinds.
+    Array<codec::VorbisSetup*> setups_;
+    Array<Sound*> sounds_;
+    // The sounds that a reload replaced or that no event names any more: an
+    // instance can still use them.
+    Array<Sound*> unused_sounds_;
+    // An event never leaves the list, so that its id stays (Event::removed).
+    Array<Event> events_;
+    Array<OwnedText> files_;
+    EventLists lists_;
+    ParamNames param_names_;
+    NameIndex<EventName> event_names_;
+    NameIndex<SoundPath> sound_paths_;
+    // Counts the loads, for Sound::load_number.
+    std::uint32_t load_count_ = 0;
+};
+
+} // namespace rakit::audio

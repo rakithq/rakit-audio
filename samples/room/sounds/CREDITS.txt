@@ -1,0 +1,33 @@
+Sounds of the sound test room
+
+All sounds here are in the public domain under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+make_sounds.py (one folder up) makes these files from the packs below.
+
+music.ogg
+    "Synthwave House Loop" by Fupi, CC0 1.0
+    https://opengameart.org/content/synthwave-house-loop
+    File synthwavehouse_0.ogg, not changed.
+
+stone_1.ogg .. stone_6.ogg, grass_1.ogg .. grass_6.ogg
+    "Fantozzi's Footsteps (Grass/Sand & Stone)" by Fantozzi, CC0 1.0
+    https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+    Files Fantozzi-StoneL1/R1/L2/R2/L3/R3.ogg and
+    Fantozzi-SandL1/R1/L2/R2/L3/R3.ogg of Fantozzi-footsteps.7z, not changed.
+
+drone.ogg
+    "Sci-fi Sounds" by Kenney (www.kenney.nl), CC0 1.0
+    https://kenney.nl/assets/sci-fi-sounds
+    File Audio/spaceEngineSmall_002.ogg: its last 0.25 s fades into its
+    start so that it loops, and it is encoded again as mono Ogg Vorbis.
+
+dialog.wav
+    "Voiceover Pack" by Kenney (www.kenney.nl), CC0 1.0. The voices are
+    Giselle (female) and Jeffrey M. Smith (male), as the Credits.txt of the
+    pack tells.
+    https://kenney.nl/assets/voiceover-pack
+    Files Female/war_look_out, Male/war_cover_me, Female/war_target_engaged,
+    Male/war_watch_my_back, Female/objective_achieved and
+    Male/mission_completed (.ogg): joined with silence between them, as
+    22,050 Hz mono IMA ADPCM, with a region marker for each line.

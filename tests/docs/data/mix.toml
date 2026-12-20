@@ -1,0 +1,70 @@
+# The mix of the examples of the user docs. docs/mix-files.md shows the
+# parts of this file, and tests/docs/guide.c loads it.
+
+# doc-part: buses
+[bus.master]
+volume_db = -1
+
+[bus.master.limiter]
+ceiling_db = -1
+release_ms = 100
+
+# The sounds of the game world. A pause menu pauses this bus.
+[bus.game]
+
+[bus.sfx]
+parent = "game"
+volume_db = -3
+
+[bus.dialog]
+parent = "game"
+
+[bus.music]
+volume_db = -9
+
+[bus.ui]
+high_pass_hz = 150
+# doc-part-end
+
+# doc-part: reverb
+[bus.sfx.sends]
+hall = -10
+
+[bus.hall]
+parent = "game"
+
+[bus.hall.reverb]
+decay_seconds = 2.5
+room_size = 0.8
+damping = 0.4
+pre_delay_ms = 20
+# doc-part-end
+
+# doc-part: ducking
+[[ducking]]
+when = "dialog"
+target = "music"
+amount_db = 9
+attack_ms = 80
+release_ms = 600
+# doc-part-end
+
+# doc-part: snapshots
+[snapshot.pause]
+fade_ms = 300
+priority = 200
+
+[snapshot.pause.bus.music]
+volume_db = -21
+low_pass_hz = 800
+
+[snapshot.underwater]
+fade_ms = 1000
+
+[snapshot.underwater.bus.game]
+low_pass_hz = 500
+
+[snapshot.underwater.bus.hall.reverb]
+decay_seconds = 4
+damping = 0.8
+# doc-part-end

@@ -1,0 +1,100 @@
+# The sound events of the examples of the user docs. docs/event-files.md
+# shows the parts of this file, and tests/docs/guide.c loads it. Run
+# make_sounds.py to make the sounds.
+
+# doc-part: beep
+[events.beep]
+sounds = ["sounds/beep.wav"]
+bus = "ui"
+# doc-part-end
+
+# doc-part: footstep
+[events.footstep]
+sounds = ["sounds/step_stone_1.wav", "sounds/step_stone_2.wav"]
+pick = "random_no_repeat"
+volume_db = [-4, 0]
+pitch_semitones = [-1, 1]
+bus = "sfx"
+max_instances = 4
+at_limit = "stop_quietest"
+fade_out = 0.05
+
+[events.footstep.params.surface]
+values = ["stone", "grass"]
+
+[events.footstep.params.speed]
+range = [0, 10]
+default = 2
+smoothing = 0.5
+
+[events.footstep.sound_sets]
+param = "surface"
+grass = ["sounds/step_grass_1.wav", "sounds/step_grass_2.wav"]
+
+[[events.footstep.curves]]
+param = "speed"
+target = "volume_db"
+points = [[0, -12], [10, 0]]
+# doc-part-end
+
+# doc-part: engine
+[events.engine]
+sounds = ["sounds/engine.wav"]
+loop = true
+fade_in = 0.2
+fade_out = 0.5
+priority = 200
+bus = "sfx"
+
+[events.engine.params.rpm]
+range = [800, 6000]
+
+[[events.engine.curves]]
+param = "rpm"
+target = "pitch_semitones"
+points = [[800, 0], [6000, 12]]
+
+[[events.engine.curves]]
+param = "rpm"
+target = "low_pass_hz"
+points = [[800, 2000], [6000, 12000]]
+
+[events.engine.spatial]
+min_distance = 2
+max_distance = 60
+attenuation = "inverse"
+doppler = 1
+# doc-part-end
+
+# doc-part: alarm
+[events.alarm]
+sounds = ["sounds/beep.wav"]
+loop = true
+bus = "sfx"
+
+[events.alarm.spatial]
+attenuation = [[0, 0], [5, -6], [40, -40]]
+cone_inner_degrees = 90
+cone_outer_degrees = 220
+cone_outer_volume_db = -18
+doppler = 0
+# doc-part-end
+
+# doc-part: music
+[events.music]
+sounds = ["sounds/music.wav"]
+load = "stream"
+loop = true
+fade_in = 1
+fade_out = 2
+bus = "music"
+# doc-part-end
+
+# doc-part: line
+[events.line]
+sounds = ["sounds/line.wav"]
+load = "decoded"
+bus = "dialog"
+max_instances = 1
+at_limit = "stop_oldest"
+# doc-part-end

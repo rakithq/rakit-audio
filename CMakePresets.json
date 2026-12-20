@@ -49,6 +49,15 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
     {
+      "name": "tsan",
+      "displayName": "Debug with the thread sanitizer",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "RAKIT_SANITIZE": "thread"
+      }
+    },
+    {
       "name": "abi",
       "displayName": "Shared library with debug data, for the ABI check",
       "inherits": "base",
@@ -60,32 +69,82 @@
     },
     { "name": "ci-sanitize", "inherits": ["ci", "sanitize"] },
     { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
-    { "name": "ci-release", "inherits": ["ci", "release"] }
+    { "name": "ci-tsan", "inherits": ["ci", "tsan"] },
+    { "name": "ci-release", "inherits": ["ci", "release"] },
+    {
+      "name": "samples",
+      "displayName": "Debug with the SDL3 backend adapter and the samples (needs SDL3; downloads Rakit UI)",
+      "inherits": "debug",
+      "cacheVariables": {
+        "RAKIT_AUDIO_BUILD_SDL3": "ON",
+        "RAKIT_AUDIO_BUILD_SAMPLES": "ON",
+        "RAKIT_AUDIO_BUILD_ROOM": "ON"
+      }
+    },
+    {
+      "name": "ci-samples",
+      "inherits": ["ci", "release"],
+      "cacheVariables": {
+        "RAKIT_AUDIO_BUILD_SDL3": "ON",
+        "RAKIT_AUDIO_BUILD_SAMPLES": "ON",
+        "RAKIT_AUDIO_BUILD_ROOM": "ON"
+      }
+    }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
     { "name": "sanitize", "configurePreset": "sanitize" },
     { "name": "sanitize-msvc", "configurePreset": "sanitize-msvc" },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "targets": ["rakit_audio_thread_tests"]
+    },
     { "name": "abi", "configurePreset": "abi" },
     { "name": "ci-sanitize", "configurePreset": "ci-sanitize" },
     { "name": "ci-sanitize-msvc", "configurePreset": "ci-sanitize-msvc" },
-    { "name": "ci-release", "configurePreset": "ci-release" }
+    {
+      "name": "ci-tsan",
+      "configurePreset": "ci-tsan",
+      "targets": ["rakit_audio_thread_tests"]
+    },
+    { "name": "ci-release", "configurePreset": "ci-release" },
+    { "name": "samples", "configurePreset": "samples" },
+    { "name": "ci-samples", "configurePreset": "ci-samples" }
   ],
   "testPresets": [
     {
       "name": "base",
       "hidden": true,
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error" }
+      "execution": { "noTestsAction": "error", "jobs": 4 }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },
     { "name": "sanitize", "inherits": "base", "configurePreset": "sanitize" },
     { "name": "sanitize-msvc", "inherits": "base", "configurePreset": "sanitize-msvc" },
+    {
+      "name": "tsan",
+      "inherits": "base",
+      "configurePreset": "tsan",
+      "filter": { "include": { "name": "^rakit_audio_thread_tests$" } }
+    },
     { "name": "ci-sanitize", "inherits": "base", "configurePreset": "ci-sanitize" },
     { "name": "ci-sanitize-msvc", "inherits": "base", "configurePreset": "ci-sanitize-msvc" },
-    { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" }
+    {
+      "name": "ci-tsan",
+      "inherits": "tsan",
+      "configurePreset": "ci-tsan"
+    },
+    { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" },
+    { "name": "samples", "inherits": "base", "configurePreset": "samples" },
+    {
+      "name": "ci-samples",
+      "inherits": "base",
+      "configurePreset": "ci-samples",
+      "filter": { "include": { "name": "^(rakit_audio_sdl3_tests|tiny_auto.*|room_.*)$" } }
+    }
   ],
   "workflowPresets": [
     {
@@ -105,11 +164,27 @@
       ]
     },
     {
+      "name": "ci-tsan",
+      "steps": [
+        { "type": "configure", "name": "ci-tsan" },
+        { "type": "build", "name": "ci-tsan" },
+        { "type": "test", "name": "ci-tsan" }
+      ]
+    },
+    {
       "name": "ci-release",
       "steps": [
         { "type": "configure", "name": "ci-release" },
         { "type": "build", "name": "ci-release" },
         { "type": "test", "name": "ci-release" }
+      ]
+    },
+    {
+      "name": "ci-samples",
+      "steps": [
+        { "type": "configure", "name": "ci-samples" },
+        { "type": "build", "name": "ci-samples" },
+        { "type": "test", "name": "ci-samples" }
       ]
     }
   ]

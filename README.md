@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/rakit-audio-wordmark-dark.svg">
+  <img alt="Rakit Audio" src="docs/images/logo/rakit-audio-wordmark-light.svg" height="72">
+</picture>
+
 # Rakit Audio
 
 Rakit Audio is a game audio library in C++23 with a stable C API. It gives a
@@ -5,8 +10,29 @@ mixer and data-driven sound events: a sound designer writes the events and the
 mix in TOML files, and the game plays an event by name. A change to a TOML
 file applies while the game runs (hot reload).
 
-> **Status: in development.** Milestone 1 is in progress. Before 1.0, each
-> minor version can break the API.
+> **Status: 0.1.0.** Milestone 1 (the sound test room) is done. Before 1.0,
+> each minor version can break the API. See [CHANGELOG.md](CHANGELOG.md) for
+> the changes in each release and
+> [docs/specs/m1-sound-test-room.md](docs/specs/m1-sound-test-room.md) for
+> milestone 1.
+
+## Documentation
+
+- [Getting started](docs/getting-started.md): add the library to a CMake
+  project, and play a first sound on the audio device.
+- [Event files](docs/event-files.md): all keys of the sound events.
+- [Mix files](docs/mix-files.md): buses, filters, reverb, ducking and
+  snapshots.
+- [C API guide](docs/c-api.md): each function of the headers, by topic.
+- [Threads](docs/threads.md): the game thread, the audio thread and the
+  stream interface.
+- [Voice-over in more languages](docs/voice-over-languages.md).
+- [Plug-ins](docs/plugins.md): own effects and sound file formats.
+- [Decisions](docs/adr): the reasons for the design, one file for each
+  decision.
+
+The tests build and run the examples of these pages, and check that the
+pages name each C function and each key of the files.
 
 ## Build
 
@@ -26,6 +52,76 @@ To run some test cases only, give a part of the name:
 ```sh
 build/debug/tests/rakit_audio_capi_tests version
 ```
+
+## Hear sound: the SDL3 backend adapter
+
+The library opens no audio device. The SDL3 backend adapter
+`rakit_audio_sdl3` ([include/rakit_audio_sdl3.h](include/rakit_audio_sdl3.h))
+plays a context on the default device of SDL3, and follows a change of the
+default device (for example headphones). It needs SDL3 3.2 or later; the core
+library does not depend on SDL3.
+
+```c
+SDL_Init(SDL_INIT_AUDIO);
+uint32_t rate = 0, channels = 0;
+rkau_sdl3_get_default_format(&rate, &channels);
+/* make the context with this sample rate and channel count */
+rkau_sdl3_device_open(context, rate, channels, &device);
+/* each frame: rkau_context_update(context, dt) */
+rkau_sdl3_device_close(device); /* before rkau_context_destroy */
+```
+
+The tiny sample plays sound events on keys 1, 2 and 3 (Esc quits):
+
+```sh
+cmake --preset samples          # RAKIT_AUDIO_BUILD_SDL3 and RAKIT_AUDIO_BUILD_SAMPLES
+cmake --build --preset samples
+build/samples/samples/tiny
+```
+
+It loads its files again when you save them: press 1, change `tiny.toml` next
+to the program, and hear the hum change.
+
+The sound test room ([samples/room](samples/room/README.md)) is a tour of all
+parts of the library in one window, with on-screen controls from
+[Rakit UI](https://github.com/rakithq/rakit-ui) and the debug data of the
+context: streamed music with a pause snapshot, footsteps with surface and
+speed parameters, a 3D source with Doppler, a hall reverb, dialog that ducks
+the music and shows subtitles from markers, and hot reload. The `samples`
+preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`, which downloads Rakit UI):
+
+```sh
+build/samples/samples/room/room
+```
+
+Set `SDL3_DIR` or `SDL3_ROOT` when CMake cannot find SDL3. On Windows, the
+build copies `SDL3.dll` next to the sample.
+
+## Hot reload
+
+Tell the context which file changed, and the sounds that play go on with the
+new values. The watch of the desktop helpers
+([include/rakit_audio_desktop.h](include/rakit_audio_desktop.h)) is an
+optional way to find the changed files:
+
+```c
+/* in place of the interface of rkau_desktop_files, in rkau_context_desc.files */
+rkau_desktop_watch_create(files, &watch);
+rkau_desktop_watch_get_interface(watch, &desc.files);
+/* each frame, before rkau_context_update */
+while (rkau_desktop_watch_poll(watch, &path, &length) == RKAU_OK && path != NULL) {
+    rkau_file_changed(context, path, length);
+}
+```
+
+A file with an error changes nothing, and the diagnostics callback gets its
+errors. See [docs/adr/0017-hot-reload.md](docs/adr/0017-hot-reload.md).
+
+## Plug-ins
+
+Add own sound processing on a bus, and own sound file formats, with effect
+and decoder plug-ins. See [docs/plugins.md](docs/plugins.md), with an example
+of each.
 
 ## Code style
 

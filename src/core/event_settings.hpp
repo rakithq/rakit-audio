@@ -1,0 +1,62 @@
+// The settings of a sound event that an event file gives: how the event
+// picks its variants, its random ranges, its fades, its priority and its
+// instance limit.
+#pragma once
+
+#include <cstdint>
+
+namespace rakit::audio {
+
+// How an event picks the variant of each new instance.
+enum class PickMode : std::uint8_t {
+    // Any variant, each with the same chance.
+    random,
+    // Any variant other than the last one, each with the same chance.
+    random_no_repeat,
+    // The variants in file order, then again from the first.
+    sequence,
+};
+
+// What a play does when the event has max_instances playing instances.
+enum class LimitBehavior : std::uint8_t {
+    // The new instance does not start.
+    skip,
+    // The oldest playing instance stops with the fade out of the event.
+    stop_oldest,
+    // The quietest playing instance stops with the fade out of the event.
+    stop_quietest,
+};
+
+// A value from `min` to `max`. When they are equal, the value is fixed.
+struct ValueRange {
+    double min = 0.0;
+    double max = 0.0;
+};
+
+constexpr double min_volume_db = -96.0;
+constexpr double max_volume_db = 24.0;
+constexpr double min_pitch_semitones = -24.0;
+constexpr double max_pitch_semitones = 24.0;
+constexpr std::uint32_t default_priority = 128;
+constexpr std::uint32_t max_priority = 255;
+// The largest max_instances of an event: the largest pool.
+constexpr std::uint32_t max_event_instances = 65536;
+
+struct EventSettings {
+    PickMode pick = PickMode::random;
+    // A random value from the range for each new instance.
+    ValueRange volume_db;
+    ValueRange pitch_semitones;
+    double fade_in_seconds = 0.0;
+    double fade_out_seconds = 0.0;
+    // The picked variant plays again from its start, with no gap, until the
+    // instance stops.
+    bool loop = false;
+    // From 0 to 255. Higher wins when all voices play.
+    std::uint8_t priority = default_priority;
+    // The most playing instances of the event, or 0 for no limit.
+    std::uint32_t max_instances = 0;
+    LimitBehavior at_limit = LimitBehavior::skip;
+};
+
+} // namespace rakit::audio

@@ -1,0 +1,205 @@
+# Rakit Audio
+
+Rakit Audio plays and mixes game sound. Sound designers describe sound events and the mix in data files; game code plays events and sets parameters.
+
+## Language
+
+### Events
+
+**Sound event**:
+A named sound action that the game starts, for example "footstep". An event file says which sounds play and how.
+_Avoid_: Cue, sound, effect
+
+**Event file**:
+A TOML file with one or more sound events, each in a table `[events.NAME]`. The paths of its sounds are relative to its folder.
+_Avoid_: Sound bank, event bank
+
+**Event instance**:
+One playing copy of a sound event.
+_Avoid_: Sound instance, playback
+
+**Handle**:
+A small value that names one event instance and becomes harmless when the instance ends.
+_Avoid_: Pointer, reference, id
+
+**Variant**:
+One of several sound files that a sound event can pick from. The pick is random, random with no repeat, or in sequence.
+_Avoid_: Sample, clip
+
+**Priority**:
+A number from 0 to 255 of a sound event. When there are more instances than voices, the ones with the highest priority get a voice, and the others get a virtual voice.
+_Avoid_: Importance, weight
+
+**Instance limit**:
+The most playing instances of one sound event (`max_instances`), and what a play does at it: skip the new one, or stop the oldest or the quietest.
+_Avoid_: Max voices, polyphony, cap
+
+**Instance state**:
+What the game thread knows of an event instance: playing, virtual, stopping or ended.
+_Avoid_: Status, voice state
+
+**Sound set**:
+A group of variants that one value of a game parameter selects.
+_Avoid_: Switch, bank
+
+**Game parameter**:
+A named value that the game sets on an event instance, either a number in a range or one of a list of names.
+_Avoid_: RTPC, variable, property
+
+**Curve**:
+Points that map a game parameter value to a volume, pitch or filter value.
+_Avoid_: Envelope, graph
+
+**Marker**:
+A cue point inside a sound file that gives a notification when playback reaches it. A marker with a length is a region: it gives one notification at its start and one at its end.
+_Avoid_: Cue point, label
+
+**Notification**:
+A message from the library to the game, delivered on the game thread inside the update: "ended", "marker reached" or "marker end".
+_Avoid_: Callback, event
+
+### Mix
+
+**Voice**:
+One sound file that the mixer plays now. An event instance can have more than one voice.
+_Avoid_: Channel, source
+
+**Virtual voice**:
+A voice that moves its play position on but makes no sound, because it is too quiet or has a low priority. On a paused bus, its position waits for the resume.
+_Avoid_: Muted voice, culled voice
+
+**Bus**:
+A mix channel that adds voices or other buses together and can have effects.
+_Avoid_: Group, channel, mixer track
+
+**Mix file**:
+A TOML file with the bus tree of a game: one table `[bus.NAME]` for each bus, with its parent, volume, filters, reverb and sends, the limiter of the master bus, the ducking rules, and the snapshots.
+_Avoid_: Mixer file, bus file
+
+**Master bus**:
+The root of the bus tree. Each other bus goes to it through its parents, and its output is the output of the context.
+_Avoid_: Main bus, output bus
+
+**Limiter**:
+An effect on the master bus that keeps each sample of the output at or under a ceiling, with the same gain for all channels.
+_Avoid_: Compressor, clipper
+
+**Bus pause**:
+A pause of a bus and all buses below it: their voices fade out, keep their play position, and play on from it after the resume.
+_Avoid_: Mute, bus stop
+
+**Send**:
+A part of a bus signal that also goes to another bus, for example to a bus with a reverb. It takes the signal after the filters and the volume of its bus.
+_Avoid_: Aux
+
+**Reverb**:
+An effect of a bus that plays the echoes of a room for the sound of the bus, and not the sound itself. Other buses reach it with sends.
+_Avoid_: Echo, hall effect
+
+**Ducking**:
+A rule that makes one bus quieter while a sound plays on another bus or on a bus below it. It goes quieter over the attack time and back over the release time.
+_Avoid_: Sidechain
+
+**Snapshot**:
+A named mix state, with a fade time and a priority, that sets bus volumes and effect values.
+_Avoid_: Mix state, preset
+
+**Listener**:
+The point and direction from which the player hears the 3D world.
+_Avoid_: Ear, camera
+
+**3D event**:
+A sound event with a `spatial` table: it pans to the direction of its place from the listener, and its distance, cone and velocity change its volume and pitch. Other events are 2D.
+_Avoid_: Positional sound, spatial sound
+
+**Panner**:
+The part of the library that gives the share of each output channel for the direction of a 3D event.
+_Avoid_: Spatializer
+
+**Attenuation**:
+How the volume of a 3D event goes down with its distance from the listener.
+_Avoid_: Rolloff, falloff
+
+**Cone**:
+The angles around the forward direction of a 3D event inside which it plays at full volume, and outside which it plays at a lower volume.
+_Avoid_: Directivity
+
+**Doppler pitch**:
+The pitch change of a 3D event from the speeds of the sound and of the listener along the line between them.
+_Avoid_: Doppler effect, Doppler shift
+
+**Load mode**:
+How a sound file is kept: compressed (decode while it plays), decoded (decode at load) or stream (read from disk while it plays).
+_Avoid_: Load type, storage mode
+
+**Stream**:
+A sound file that the host reads in blocks while it plays, through asynchronous reads into a ring of blocks that the library owns.
+_Avoid_: Streaming sound, music file
+
+**Underrun**:
+A moment when a stream block is not read in time: the stream plays silence until the block is there, and the library counts it.
+_Avoid_: Starvation, dropout
+
+### Integration
+
+**Host**:
+The game or engine that uses Rakit Audio and gives memory, files and the audio device.
+_Avoid_: Client, application, user
+
+**Game thread**:
+The thread of the host that calls all functions of a context except the render call and the stream read completion, one call at a time.
+_Avoid_: Main thread, update thread
+
+**Audio thread**:
+The thread of the host that calls the render call of a context, for example the callback thread of the audio device.
+_Avoid_: Mixer thread, render thread
+
+**Frame**:
+One sample for each output channel, at one point in time. A render call fills a number of frames.
+_Avoid_: Sample (for all channels together)
+
+**Backend adapter**:
+A small separate library that connects the mixer output to one audio device API, for example SDL3.
+_Avoid_: Driver, device backend
+
+**Hot reload**:
+A load of a changed event, mix or sound file while the game runs. The sounds that play go on with the new values, and a file with an error changes nothing.
+_Avoid_: Live edit, refresh
+
+**Watch**:
+An optional desktop helper that tells the game which of its files changed on the disk.
+_Avoid_: File monitor, file listener
+
+**Effect plug-in**:
+Own sound processing of the host that the mix file puts on a bus, with number settings. It changes the frames of the bus in place.
+_Avoid_: Insert, DSP unit, filter plug-in
+
+**Decoder plug-in**:
+Own code of the host that reads a sound file format. The sound files of its extension and magic bytes use it in each load mode.
+_Avoid_: Codec plug-in, importer
+
+**Debug data**:
+The values of the debug tools: the voice list, the bus levels, the render times, the memory of each memory tag, the use of each pool and the counters of underruns and dropped markers.
+_Avoid_: Stats, profiler data, telemetry
+
+**Debug window**:
+The 100 ms of output in which the audio thread collects the render times and the bus levels. The game thread reads the last complete window.
+_Avoid_: Frame (of the debug data), sample period
+
+**Bus level**:
+The peak and the RMS of each output channel at the output of a bus in the last debug window, as linear amplitudes.
+_Avoid_: Meter value, VU
+
+**Render load**:
+The time of the render calls divided by the time of the output that they made. A load of 1 uses all of the real time.
+_Avoid_: CPU percent, DSP usage
+
+## Relationships
+
+- A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
+- An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
+- A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
+- A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
+- A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**
+- A **Snapshot** and a **Ducking** rule change **Bus** values over time; active **Snapshots** apply in priority order
+- A **Bus** can have up to 8 **Effect plug-in** effects; a **Variant** whose file a **Decoder plug-in** reads plays as any other

@@ -1,0 +1,52 @@
+name: Weekly fuzz
+
+# The libFuzzer program of the decoders for 10 minutes. ci.yml runs it for 30
+# seconds on each pull request (docs/adr/0008-stb-vorbis-for-ogg-vorbis.md).
+
+on:
+  schedule:
+    - cron: "41 3 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz for 10 minutes (decoders, libFuzzer)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: clang-19
+      CXX: clang++-19
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang and the libFuzzer runtime
+        run: |
+          # The package server of Microsoft sometimes refuses a runner, and no
+          # package comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y clang-19 libclang-rt-19-dev
+
+      - name: Build the fuzzer
+        run: |
+          cmake -S . -B build/fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DRAKIT_SANITIZE=address;undefined" -DRAKIT_AUDIO_BUILD_FUZZER=ON
+          cmake --build build/fuzz --target rakit_audio_fuzzer
+
+      # A crash prints its input as base64, so that a test can take it.
+      - name: Fuzz for 10 minutes
+        run: |
+          mkdir -p build/fuzz/corpus build/fuzz/found
+          cp tests/golden/input_* build/fuzz/corpus/
+          build/fuzz/tests/rakit_audio_fuzzer -max_total_time=600 -max_len=65536 \
+            -timeout=10 -rss_limit_mb=4096 -artifact_prefix=build/fuzz/found/ \
+            build/fuzz/corpus || {
+            for file in build/fuzz/found/*; do echo "$file"; base64 -w 0 "$file"; echo; done
+            exit 1
+          }

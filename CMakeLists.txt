@@ -19,15 +19,140 @@ include(RakitBuild)
 
 option(RAKIT_AUDIO_BUILD_TESTS "Build the tests of Rakit Audio" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for development only)" OFF)
+option(RAKIT_AUDIO_BUILD_SDL3 "Build the SDL3 backend adapter (needs SDL3 3.2 or later)" OFF)
+option(RAKIT_AUDIO_BUILD_SAMPLES
+    "Build the sample programs (needs SDL3 3.2 or later; builds the SDL3 backend adapter too)" OFF)
+option(RAKIT_AUDIO_BUILD_ROOM
+    "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.1.1, HarfBuzz, FreeType, Wuffs and slangc)"
+    OFF)
+option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Clang only)" OFF)
+if(RAKIT_AUDIO_BUILD_FUZZER)
+    # Coverage marks in all code, so that libFuzzer sees which paths a file
+    # takes. The program itself links the libFuzzer main (tests/CMakeLists.txt).
+    add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
 
+# The core: all behavior, in C++, with the data module and the decoders.
+# Internal; tests at module seams use it.
+add_library(rakit_audio_core OBJECT
+    src/codec/ima_adpcm.cpp
+    src/codec/vorbis.cpp
+    src/codec/vorbis_file.cpp
+    src/codec/vorbis_stb.c
+    src/codec/wav.cpp
+    src/codec/wav_markers.cpp
+    src/core/bus_graph.cpp
+    src/core/context.cpp
+    src/core/decimal.cpp
+    src/core/memory_meter.cpp
+    src/core/ducking.cpp
+    src/core/effects.cpp
+    src/core/event_store.cpp
+    src/core/panner.cpp
+    src/core/param_names.cpp
+    src/core/plugins.cpp
+    src/core/instance_pool.cpp
+    src/core/mix.cpp
+    src/core/mix_data.cpp
+    src/core/mix_names.cpp
+    src/core/mixer.cpp
+    src/core/reverb.cpp
+    src/core/snapshots.cpp
+    src/core/source_pool.cpp
+    src/core/voice_source.cpp
+    src/data/event_reader.cpp
+    src/data/mix_reader.cpp
+    src/data/toml.cpp)
+target_include_directories(rakit_audio_core PUBLIC include src)
+target_compile_definitions(rakit_audio_core PRIVATE
+    $<$<BOOL:${BUILD_SHARED_LIBS}>:RKAU_SHARED RKAU_BUILD>)
+# The build of the third-party Vorbis decoder (third_party/stb_vorbis). Its
+# code does not follow the warning rules of the project, so it gets no
+# warnings. The sanitizers still check it, except for the left shift of a
+# byte into the sign bit of an int (in its page search), which upstream
+# code does on purpose and all target compilers make the expected value.
+set(_vorbis_stb_options "$<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>")
+if("undefined" IN_LIST RAKIT_SANITIZE)
+    list(APPEND _vorbis_stb_options -fno-sanitize=shift-base)
+endif()
+set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
+    COMPILE_OPTIONS "${_vorbis_stb_options}")
+
+# The public library: the stable C API over the core.
 add_library(rakit_audio
-    src/version.cpp)
+    src/capi/context.cpp
+    src/capi/debug.cpp
+    src/capi/event.cpp
+    src/capi/param.cpp
+    src/capi/plugin.cpp
+    src/capi/spatial.cpp
+    src/capi/mix.cpp
+    src/capi/reload.cpp
+    src/capi/version.cpp
+    $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)
+target_include_directories(rakit_audio PRIVATE src)
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
+
+# Desktop helpers: the WAV writer for offline renders. The only module that
+# calls the operating system, so it is a library of its own.
+add_library(rakit_audio_desktop
+    src/desktop/clock.cpp
+    src/desktop/files.cpp
+    src/desktop/native_path.cpp
+    src/desktop/watch.cpp
+    src/desktop/wav_writer.cpp)
+add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
+target_include_directories(rakit_audio_desktop PRIVATE src)
+rakit_configure_library(rakit_audio_desktop PREFIX RKAU_DESKTOP VERSION ${PROJECT_VERSION})
+target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
+
+# SDL3 backend adapter: plays the output of a context on the default audio
+# device of SDL3. A library of its own, so that the core does not depend on
+# SDL3.
+if(RAKIT_AUDIO_BUILD_SDL3 OR RAKIT_AUDIO_BUILD_SAMPLES OR RAKIT_AUDIO_BUILD_ROOM)
+    # A parent project can give its own SDL3 target, for example from
+    # FetchContent.
+    if(NOT TARGET SDL3::SDL3)
+        find_package(SDL3 3.2 CONFIG COMPONENTS SDL3)
+    endif()
+    if(NOT TARGET SDL3::SDL3)
+        message(FATAL_ERROR "RAKIT_AUDIO_BUILD_SDL3, RAKIT_AUDIO_BUILD_SAMPLES or "
+            "RAKIT_AUDIO_BUILD_ROOM is ON, but SDL3 3.2 or later was not found. Set SDL3_DIR or "
+            "SDL3_ROOT, or turn the options off.")
+    endif()
+    add_library(rakit_audio_sdl3
+        src/sdl3/device.c
+        src/sdl3/format.c)
+    add_library(rakit::audio_sdl3 ALIAS rakit_audio_sdl3)
+    target_include_directories(rakit_audio_sdl3 PRIVATE src)
+    rakit_configure_library(rakit_audio_sdl3 PREFIX RKAU_SDL3 VERSION ${PROJECT_VERSION})
+    target_link_libraries(rakit_audio_sdl3 PUBLIC rakit_audio PRIVATE SDL3::SDL3)
+
+    # On Windows, a program finds a shared SDL3 next to itself: copy it there,
+    # or into another folder of a copy of the program.
+    #   rakit_audio_copy_sdl3_library(<target> [DESTINATION <folder>])
+    function(rakit_audio_copy_sdl3_library target)
+        cmake_parse_arguments(PARSE_ARGV 1 arg "" "DESTINATION" "")
+        if(NOT arg_DESTINATION)
+            set(arg_DESTINATION "$<TARGET_FILE_DIR:${target}>")
+        endif()
+        if(WIN32 AND TARGET SDL3::SDL3-shared)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "$<TARGET_FILE:SDL3::SDL3-shared>" "${arg_DESTINATION}"
+                VERBATIM)
+        endif()
+    endfunction()
+endif()
 
 if(RAKIT_AUDIO_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(RAKIT_AUDIO_BUILD_SAMPLES OR RAKIT_AUDIO_BUILD_ROOM)
+    add_subdirectory(samples)
 endif()
 
 if(RAKIT_AUDIO_BUILD_BENCHMARKS)

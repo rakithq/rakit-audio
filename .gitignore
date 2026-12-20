@@ -10,3 +10,5 @@ compile_commands.json
 /.venv/
 *.actual.txt
 __pycache__/
+*.actual.wav
+*.diff.wav

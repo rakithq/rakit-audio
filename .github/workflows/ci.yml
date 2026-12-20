@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # A feature branch gets its checks from its pull request (a draft is enough),
+  # so that each commit runs once.
   push:
-    branches: ["**"]
+    branches: [develop, main]
   pull_request:
   workflow_dispatch:
 
@@ -36,6 +38,14 @@ jobs:
             cxx: clang++-19
             preset: ci-sanitize
             clang-tidy: true
+          # The thread sanitizer job builds and runs only the stress test of
+          # the two thread roles: the sanitizer runtime has its own operator
+          # new, which the counter of the other tests replaces too.
+          - name: Linux Clang (thread sanitizer)
+            os: ubuntu-24.04
+            cc: clang-19
+            cxx: clang++-19
+            preset: ci-tsan
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
@@ -46,6 +56,11 @@ jobs:
             cc: clang
             cxx: clang++
             preset: ci-sanitize
+          - name: macOS Apple Clang (thread sanitizer)
+            os: macos-15
+            cc: clang
+            cxx: clang++
+            preset: ci-tsan
           - name: Windows MSVC (address sanitizer)
             os: windows-2025
             cc: cl
@@ -66,6 +81,9 @@ jobs:
           command -v ninja >/dev/null || missing="$missing ninja-build"
           command -v "$CC" >/dev/null || missing="$missing $CC"
           if [ -n "$missing" ]; then
+            # The package server of Microsoft sometimes refuses a runner, and
+            # no package comes from it.
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
             sudo apt-get update && sudo apt-get install -y $missing
           fi
 
@@ -85,6 +103,19 @@ jobs:
             if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           }
 
+      # The thread sanitizer of older Clang versions cannot map its memory
+      # with the high-entropy address space layout of new Linux kernels.
+      - name: Use fewer random address bits (thread sanitizer, Linux)
+        if: matrix.preset == 'ci-tsan' && runner.os == 'Linux'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      # ccache cannot keep the files of MSVC debug builds that use /Zi.
+      - name: Use the compiler cache
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: ${{ matrix.preset }}-${{ matrix.os }}-${{ matrix.cc }}
+
       - name: Show tools
         run: |
           cmake --version
@@ -103,6 +134,158 @@ jobs:
       - name: clang-tidy
         if: matrix.clang-tidy
         run: sh scripts/run-clang-tidy.sh build/${{ matrix.preset }}
+
+  # The libFuzzer program of the decoders, for a short time, with the address
+  # and undefined behavior sanitizers
+  # (docs/adr/0008-stb-vorbis-for-ogg-vorbis.md). It starts from the
+  # fixtures. A crash prints its input as base64, so that a test can take it.
+  # fuzz.yml runs the same program for longer each week.
+  fuzz:
+    name: Fuzz (decoders, libFuzzer)
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang-19
+      CXX: clang++-19
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang and the libFuzzer runtime
+        run: |
+          # The package server of Microsoft sometimes refuses a runner, and no
+          # package comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y clang-19 libclang-rt-19-dev
+
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: fuzz-ubuntu-24.04-clang-19
+
+      - name: Build the fuzzer
+        run: |
+          cmake -S . -B build/fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DRAKIT_SANITIZE=address;undefined" -DRAKIT_AUDIO_BUILD_FUZZER=ON
+          cmake --build build/fuzz --target rakit_audio_fuzzer
+
+      - name: Fuzz for 30 seconds
+        run: |
+          mkdir -p build/fuzz/corpus build/fuzz/found
+          cp tests/golden/input_* build/fuzz/corpus/
+          build/fuzz/tests/rakit_audio_fuzzer -max_total_time=30 -max_len=65536 \
+            -timeout=10 -rss_limit_mb=4096 -artifact_prefix=build/fuzz/found/ \
+            build/fuzz/corpus || {
+            for file in build/fuzz/found/*; do echo "$file"; base64 -w 0 "$file"; echo; done
+            exit 1
+          }
+
+  # The SDL3 backend adapter and the samples. The runners have no audio
+  # device, so the tests use the dummy audio and video drivers of SDL3: the
+  # adapter test sees its callback render, and the tiny sample runs its --auto
+  # script. A real device is checked by hand.
+  sdl3:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux SDL3 adapter and samples
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+          - name: macOS SDL3 adapter and samples
+            os: macos-15
+            cc: clang
+            cxx: clang++
+          - name: Windows SDL3 adapter and samples
+            os: windows-2025
+            cc: cl
+            cxx: cl
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      SDL_TAG: release-3.4.20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Set up MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+
+      # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
+      # a path with "..", so it is not next to the checkout.
+      - name: Set the SDL3 folder
+        shell: bash
+        run: echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
+
+      # The runners have no SDL3 package, so build the pinned release once and
+      # keep it in the cache.
+      - name: Cache SDL3
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-${{ matrix.os }}-${{ matrix.cc }}
+
+      # The SDL3 CMake files on macOS need the build folder in the source
+      # folder. Linux needs no window system: the tests use the dummy drivers.
+      - name: Build SDL3
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          options=""
+          if [ "$RUNNER_OS" = "Linux" ]; then options="-DSDL_UNIX_CONSOLE_BUILD=ON"; fi
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/SDL/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3_ROOT" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF $options
+          cmake --build "$RUNNER_TEMP/SDL/build"
+          cmake --install "$RUNNER_TEMP/SDL/build"
+
+      - name: Use the compiler cache
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: samples-${{ matrix.os }}-${{ matrix.cc }}
+
+      - name: Configure, build and test
+        run: cmake --workflow --preset ci-samples
+
+      # The macOS runner has a Metal GPU: the sound test room draws one frame
+      # of its tour with no window and saves it as a PNG file, with the dummy
+      # audio driver. A failure of the device, a shader or the file stops the
+      # job.
+      - name: Take a screenshot of the sound test room (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        working-directory: build/ci-samples/samples/room
+        env:
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/screenshots"
+          ./room --screenshot "$GITHUB_WORKSPACE/screenshots/room.png" \
+            key m key w key o key h wait 2.5 key l wait 1.5
+
+      - name: Upload the screenshot (macOS)
+        if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-room-screenshot
+          path: screenshots/
+          retention-days: 30
+          if-no-files-found: error
 
   format:
     name: Format (clang-format)
@@ -178,7 +361,11 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build abigail-tools
+        run: |
+          # The package server of Microsoft sometimes refuses a runner, and no
+          # package comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y abigail-tools
 
       - name: Find the base to compare with
         id: base
@@ -201,10 +388,17 @@ jobs:
           echo "ref=$base" >> "$GITHUB_OUTPUT"
           echo "Base: ${base:-none}"
 
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: abi-ubuntu-24.04-gcc-14
+
       - name: Compare ABI with base
         if: steps.base.outputs.ref != ''
         env:
           BASE: ${{ steps.base.outputs.ref }}
+          # The compiler cache needs the same paths in each run.
+          RAKIT_ABI_WORK_DIR: ${{ runner.temp }}/abi-check
         run: |
           # A planned break is marked the Conventional Commits way:
           # "type!: ..." or a "BREAKING CHANGE:" (or "BREAKING-CHANGE:") footer.
@@ -225,15 +419,12 @@ jobs:
       CC: gcc-14
       CXX: g++-14
       # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
-      # "--no-allocation NAME" for each. The example benchmark has none.
-      NO_ALLOCATION: ""
+      # "--no-allocation NAME" for each.
+      NO_ALLOCATION: "--no-allocation render_64_voices --no-allocation render_64_voices_pitched --no-allocation render_64_voices_buses --no-allocation render_64_voices_3d --no-allocation render_64_voices_reverb --no-allocation render_128_voices_1024_virtual --no-allocation update_1152_instances"
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Install Ninja
-        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
 
       - name: Find the base to compare with
         id: base
@@ -259,6 +450,11 @@ jobs:
           fi
           echo "ref=$base" >> "$GITHUB_OUTPUT"
           echo "Base: ${base:-none}"
+
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: benchmarks-ubuntu-24.04-gcc-14
 
       # Both builds run on the same runner, in turns: shared runners are
       # noisy, so only a comparison on one machine is fair. The absolute

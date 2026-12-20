@@ -1,0 +1,344 @@
+#pragma once
+
+#include "codec/wav.hpp"
+#include "core/bus_graph.hpp"
+#include "core/command_queue.hpp"
+#include "core/debug_data.hpp"
+#include "core/effects.hpp"
+#include "core/markers.hpp"
+#include "core/panner.hpp"
+#include "core/voice_source.hpp"
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace rakit::audio {
+
+// How a voice plays (docs/adr/0016-virtual-voices.md).
+enum class Presence : std::uint8_t {
+    // It makes a sound.
+    real,
+    // It is about to become virtual, on a bus that fades out for a pause:
+    // the fade of the bus is enough.
+    leaving,
+    // It fades out, then it is virtual.
+    fading,
+    // It moves its position on and makes no sound.
+    is_virtual,
+};
+
+// The state of one voice. Only the audio thread reads or writes it.
+struct Voice {
+    // The decoded samples of the voice, or null for a voice that decodes
+    // while it plays: `source` then gives its frames.
+    const codec::DecodedSound* sound = nullptr;
+    // The play position in frames of the sound, as a 32.32 fixed-point
+    // number, and the step for each output frame.
+    std::uint64_t position = 0;
+    std::uint64_t step = 0;
+    float gain = 1.0F;
+    // A straight ramp of the gain to a new value: the value at the start and
+    // at the end, and the frames left of the ramp length of the mixer.
+    float gain_start = 1.0F;
+    float gain_end = 1.0F;
+    std::uint32_t gain_left = 0;
+    // The volume of a change between real and virtual and of a move, in
+    // frames of the ramp of the mixer: all of them for the full volume.
+    std::uint32_t presence_level = 0;
+    // The number of the last make_virtual command.
+    std::uint32_t leave_number = 0;
+    // The volume of the fades, from 0 to 1, and a straight ramp of it: the
+    // value at the start and at the end, the length and the frames left.
+    float fade = 1.0F;
+    float ramp_start = 1.0F;
+    float ramp_end = 1.0F;
+    std::uint32_t ramp_frames = 0;
+    std::uint32_t ramp_left = 0;
+    // The voice stops at the end of its ramp.
+    bool stopping = false;
+    // The voice started while its bus was paused: it waits at its first
+    // frame for the resume, also while the bus ramps out.
+    bool waits = false;
+    bool loop = false;
+    bool active = false;
+    Presence presence = Presence::real;
+    // A stream block was late in the last block of the mix.
+    bool late = false;
+    // The voice fades out for the values of VoiceSlot::move, then takes them
+    // and fades in.
+    bool moves = false;
+    std::uint32_t start_number = 0;
+    // The index of the bus of the voice in the bus graph.
+    std::uint32_t bus = 0;
+    // Next, so that the fields that the mix uses for each frame are near the
+    // start of the slot.
+    VoiceSource source;
+    // The marker points of the sound, the index of the next one and its
+    // frame (no_marker when there is none).
+    std::span<const MarkerPoint> markers;
+    std::uint32_t next_marker = 0;
+    std::uint64_t next_marker_frame = no_marker;
+    // The frames of one pass of the sound: the end, where a loop goes back.
+    // unknown_length for a Vorbis stream.
+    std::uint64_t sound_frames = 0;
+    // The passes of a loop that ended since the markers were last sent.
+    std::uint32_t marker_passes = 0;
+    // A pass of the loop ended before this one.
+    bool later_pass = false;
+    // The voice is virtual and did not move since it played: its source and
+    // its filter can go on from where they are.
+    bool in_place = false;
+    // The voice mixed a block: before that, it reached no marker, also not
+    // the ones at frame 0.
+    bool played = false;
+    // The frame at the play position of a voice that decodes while it plays,
+    // in its pass.
+    std::uint64_t frame = 0;
+    // The instance and the event of the marker notifications.
+    std::uint64_t instance = 0;
+    std::uint32_t event = 0;
+    // The filters of the curves of the event, last: most voices have none.
+    VoiceFilter filter;
+    // A 3D voice mixes its sound to mono and plays it on each output channel
+    // with the share `pans` of the channel. The shares move in a straight
+    // ramp: the values at the start and at the end, and the frames left of
+    // the ramp length of the mixer.
+    bool spatial = false;
+    ChannelGains pans{};
+    ChannelGains pans_start{};
+    ChannelGains pans_end{};
+    std::uint32_t pans_left = 0;
+
+    // The frames that a voice that decodes while it plays must still move
+    // on: a late stream block, or a large step, held them back.
+    std::uint32_t behind = 0;
+
+    static constexpr std::uint64_t no_marker = ~std::uint64_t{0};
+    static constexpr std::uint64_t unknown_length = ~std::uint64_t{0};
+};
+
+// The values that a voice takes when it makes no sound: a change of them
+// would click.
+struct VoiceMove {
+    float gain = 1.0F;
+    ChannelGains pans{};
+    float low_pass_hz = 0.0F;
+    float high_pass_hz = 0.0F;
+    std::uint32_t bus = 0;
+};
+
+// The voice of one instance, and the values that both threads use. The
+// numbers are in place of flags, so that a late value of an earlier start or
+// change cannot count for a later one.
+struct VoiceSlot {
+    Voice voice;
+    // The next values of the voice while Voice::moves is true.
+    VoiceMove move;
+    // The audio thread sets it to the start number of the voice when the
+    // voice stops.
+    std::atomic<std::uint32_t> finished{0};
+    // The audio thread sets it to the number of a make_virtual command when
+    // the voice became virtual. After it, the voice no longer uses its
+    // reader memory, so the game thread can give it to another voice.
+    std::atomic<std::uint32_t> left{0};
+    // The step of the voice while it is virtual. The game thread writes it
+    // with no command, so that the pitch of many virtual voices can change
+    // at each update without filling the queue.
+    std::atomic<std::uint64_t> virtual_step{0};
+    // The play position of the voice for the debug tools, as Voice::position:
+    // 0 from the play of its instance (the game thread sets it), then the
+    // position after each block while the play positions are on.
+    std::atomic<std::uint64_t> debug_position{0};
+};
+
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+// The mixer: plays voices into the buses and the output on the audio
+// thread.
+class Mixer {
+  public:
+    // `ramp_frames` is the length of the bus ramps and of the voice value
+    // ramps, 1 or more. `markers` is null when the voices give no marker
+    // notifications.
+    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
+          std::uint32_t channel_count, std::uint32_t sample_rate,
+          std::uint32_t ramp_frames) noexcept
+        : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
+          sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
+          timer_(sample_rate, debug_window_frames(sample_rate)),
+          default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
+          graph_(&default_graph_) {}
+    ~Mixer() = default;
+    // The default graph points to a member.
+    Mixer(const Mixer&) = delete;
+    Mixer& operator=(const Mixer&) = delete;
+    Mixer(Mixer&&) = delete;
+    Mixer& operator=(Mixer&&) = delete;
+
+    // Applies the commands that came, then mixes all voices through the
+    // buses into `block`, which has `frame_count` frames of silence, at most
+    // block_frames.
+    void render_block(float* block, std::uint32_t frame_count) noexcept;
+
+    // The times that a stream had no data in time, since the context was
+    // made. Any thread can read it.
+    [[nodiscard]] std::uint64_t stream_underruns() const noexcept {
+        return underruns_.load(std::memory_order_relaxed);
+    }
+
+    // The markers that the full marker queue dropped, since the context was
+    // made. Any thread can read it.
+    [[nodiscard]] std::uint64_t dropped_markers() const noexcept {
+        return dropped_markers_.load(std::memory_order_relaxed);
+    }
+
+    // The render times. The audio thread measures each render call with it,
+    // and the game thread reads them.
+    [[nodiscard]] RenderTimer& timer() noexcept { return timer_; }
+    [[nodiscard]] const RenderTimer& timer() const noexcept { return timer_; }
+
+    // The bus graphs that the mixer took from set_bus_graph commands, since
+    // the context was made. Any thread can read it. The mixer does not use the
+    // graph before the last one that it took any more.
+    [[nodiscard]] std::uint32_t graphs_taken() const noexcept {
+        return graphs_taken_.load(std::memory_order_acquire);
+    }
+
+  private:
+    void apply(const Command& command) noexcept;
+    // Uses the buses of `graph` from now on, with the state of the buses of
+    // now, and moves the voices to them.
+    void take_graph(BusGraph& graph) noexcept;
+    // Fades the output out while a graph waits for it, and else in.
+    void fade_output(float* block, std::uint32_t frame_count) noexcept;
+    // The commands of one voice.
+    void start(VoiceSlot& slot, const Command& command) noexcept;
+    void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
+    void set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept;
+    void make_real(VoiceSlot& slot, const VoiceStart& values) noexcept;
+    // Gives a voice that makes no sound now the values of its move, so that
+    // it fades in with them.
+    void finish_move(VoiceSlot& slot) const noexcept;
+    // Plays the block of an active voice, or moves a virtual one on.
+    void play(VoiceSlot& slot) noexcept;
+    // Moves a virtual voice `frames` frames on, as if it played them.
+    void move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept;
+    // Makes a voice that faded out virtual. One that fades out for a stop
+    // too ends.
+    void leave(VoiceSlot& slot) noexcept;
+    // Sends each marker point of `voice` up to `frame` to the marker queue.
+    void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
+    // Sends the marker points that `voice` reached: the rest of each pass
+    // that ended, then the points up to the play position.
+    void send_markers(Voice& voice) noexcept;
+    void mix(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Mixes a voice with a filter: into the work buffer, then through the
+    // filter into the bus.
+    void mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Mixes a 3D voice: into the work buffer, through its filter, then to
+    // mono and into each channel of the bus with its share.
+    void mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // Adds the mono mix of the two channels of `samples` (one block) to each
+    // of the `Channels` channels of `target` with the shares of `voice`. The
+    // ramp of the shares moves on in all frames of the block, also in the
+    // silence of a late stream.
+    template <std::uint32_t Channels>
+    void pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
+                    bool mono) noexcept;
+    // Sets the shares of the channels of `voice` to the point of their ramp
+    // where pans_left frames are left.
+    void ramp_pans(Voice& voice) const noexcept;
+    // Mixes a voice into `target`, whose frames have `stride` samples.
+    void mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
+    // Ramp is true when ramp_gain() gives the gain of each frame.
+    template <std::uint32_t Channels, bool Ramp>
+    void mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
+    // Mixes a voice that decodes while it plays, from its voice source.
+    template <std::uint32_t Channels, bool Ramp>
+    void mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
+    // A part of a block that a voice mixes from the source buffer: the
+    // frames of the block from `first` to `end`, where the first one plays
+    // at `position`, counted from the frame after the first one in the
+    // buffer.
+    struct SourcePart {
+        std::uint32_t first = 0;
+        std::uint32_t end = 0;
+        std::uint64_t position = 0;
+    };
+    // Mixes `part`. Gives the count of the frames that it mixed: fewer than
+    // the part has when the voice reached the end of its stop.
+    template <std::uint32_t Channels, bool Ramp>
+    std::uint32_t mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
+                                  const SourcePart& part) noexcept;
+    // The play position of `voice` in its pass, in frames with a fraction
+    // of position_fraction_bits.
+    [[nodiscard]] static std::uint64_t debug_position(const Voice& voice) noexcept;
+    // Moves the position of a voice of decoded samples back to the start of
+    // the sound, by whole passes, when a loop reached the end.
+    static void wrap_position(Voice& voice) noexcept;
+    // Moves the play position in the sound `frames` frames on, over the end
+    // of each pass of a loop.
+    static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
+    // Whether the presence of `voice` or the pause volume of `target` ramps in
+    // the block.
+    [[nodiscard]] bool fades(const Voice& voice, const VoiceTarget& target) const noexcept {
+        return target.pause_step != 0.0F || voice.presence == Presence::fading || voice.moves ||
+               voice.presence_level < ramp_frames_;
+    }
+    // The presence of `voice` times the pause volume of `target` at `frame` of
+    // a block in which one of them ramps. It moves the presence on.
+    float ramp_fades(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
+    // The gain of `voice` at `frame` of a block in which it ramps, with the
+    // fades of ramp_fades() for a voice with no filter. It moves the ramps of
+    // the voice on.
+    float ramp_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
+    // Filters the block of `voice` in the work buffer, and then applies the
+    // fades of ramp_fades(): a filter still gives sound after its input is
+    // silent, so a fade before it would end with a click.
+    void filter_block(Voice& voice, const VoiceTarget& target, bool mono) noexcept;
+    // Counts an underrun once for each time that a stream voice has no data,
+    // and moves its fades over the `silent_frames` that it does not play.
+    void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
+    // Ends a voice that decodes while it plays, at the end of its source.
+    void end_source(VoiceSlot& slot) noexcept;
+    // Ends the voice, after its markers.
+    void finish(VoiceSlot& slot) noexcept;
+
+    std::span<VoiceSlot> voices_;
+    CommandQueue* commands_;
+    MarkerQueue* markers_;
+    std::uint32_t channel_count_;
+    std::uint32_t sample_rate_;
+    // The length of the value ramps of the voices.
+    std::uint32_t ramp_frames_;
+    // The volume of the output for a change of the graph, in frames of the
+    // ramp: all of them for the full volume.
+    std::uint32_t output_level_;
+    // The frames that the output stays silent before it fades in.
+    std::uint32_t silent_frames_ = 0;
+    // The work buffer of a voice with a filter: one block of 2 channels.
+    std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
+    // The frames of the voice that decodes now.
+    SourceBuffer source_buffer_;
+    RenderTimer timer_;
+    // The debug tools want the play positions of the voices.
+    bool publishes_positions_ = false;
+    // The meter of the bus levels, or null when they are off.
+    BusMeter* meter_ = nullptr;
+    std::atomic<std::uint64_t> underruns_{0};
+    std::atomic<std::uint64_t> dropped_markers_{0};
+    // The buses before a mix loads: only the master bus, with no effects.
+    BusState default_master_;
+    BusGraph default_graph_;
+    BusGraph* graph_;
+    // A graph that waits until the output is silent. No command applies until
+    // then, as the later ones are for this graph.
+    BusGraph* next_graph_ = nullptr;
+    std::atomic<std::uint32_t> graphs_taken_{0};
+};
+
+} // namespace rakit::audio

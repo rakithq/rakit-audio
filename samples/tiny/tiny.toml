@@ -1,0 +1,16 @@
+# The sound events of the tiny sample. Keys 1, 2 and 3 play them. The sample
+# loads this file again when you save it. For example, press 1, then add
+# "volume_db = -12" to the hum and save: the hum that plays gets quieter.
+
+# Key 1. A loop: a second press stops it with a fade.
+[events.hum]
+sounds = ["sounds/hum.wav"]
+loop = true
+
+# Key 2.
+[events.beep]
+sounds = ["sounds/beep.wav"]
+
+# Key 3. An event with two sound paths: each play picks one of them.
+[events.chord]
+sounds = ["sounds/chord_major.wav", "sounds/chord_minor.wav"]

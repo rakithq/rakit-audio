@@ -1,0 +1,91 @@
+// The game parameters of a sound event, the curves that map a number
+// parameter to a voice value, and their limits
+// (docs/adr/0012-game-parameters-curves-and-sound-sets.md).
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+namespace rakit::audio {
+
+// The kind of values that a game parameter has.
+enum class ParamKind : std::uint8_t {
+    // A number in a range.
+    number,
+    // One name of a list.
+    named,
+};
+
+// The voice value that a curve sets.
+enum class CurveTarget : std::uint8_t {
+    volume_db,
+    pitch_semitones,
+    low_pass_hz,
+    high_pass_hz,
+};
+
+// One point of a curve: the parameter value and the voice value there.
+struct CurvePoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// The cutoff limits of the points of a filter curve. The mixer also keeps
+// each cutoff at most at max_cutoff_hz() of the output rate.
+constexpr double min_curve_cutoff_hz = 10.0;
+constexpr double max_curve_cutoff_hz = 20000.0;
+
+// The most parameters of one event, names of one named parameter, curves of
+// one event and points of one curve.
+constexpr std::uint32_t max_event_params = 8;
+constexpr std::uint32_t max_param_values = 32;
+constexpr std::uint32_t max_event_curves = 16;
+constexpr std::uint32_t max_curve_points = 64;
+
+// One curve of a loaded event.
+struct EventCurve {
+    // The index of the parameter in the parameters of the event.
+    std::uint32_t param = 0;
+    CurveTarget target = CurveTarget::volume_db;
+    // `point_count` items of the point list of the event store from
+    // `first_point`, with x going up.
+    std::uint32_t first_point = 0;
+    std::uint32_t point_count = 0;
+};
+
+// The value of one game parameter of an instance.
+struct ParamState {
+    // The index of the name of the parameter in ParamNames, and its kind.
+    std::uint32_t name_index = 0;
+    ParamKind kind = ParamKind::number;
+    // The game set the value: it is not the default of the event file.
+    bool set = false;
+    // The value that the curves use now, and the value that it moves to. For
+    // a named parameter, the index of the value in the parameter of the
+    // event, which counts only at the play.
+    double value = 0.0;
+    double target = 0.0;
+    // How far the value moves to the target in one second: the full range
+    // over the smoothing time. 0 when the value jumps to the target.
+    double speed = 0.0;
+};
+
+// The game parameter values of an instance, in the order of the parameters
+// of its event.
+struct InstanceParams {
+    std::array<ParamState, max_event_params> values{};
+    std::uint32_t count = 0;
+};
+
+// What the curves of an event give for the parameter values of an instance.
+// A cutoff of 0 is no filter.
+struct CurveValues {
+    double volume_db = 0.0;
+    double pitch_semitones = 0.0;
+    double low_pass_hz = 0.0;
+    double high_pass_hz = 0.0;
+
+    friend bool operator==(const CurveValues&, const CurveValues&) = default;
+};
+
+} // namespace rakit::audio

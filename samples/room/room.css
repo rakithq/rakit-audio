@@ -1,0 +1,85 @@
+@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf); }
+@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Bold.ttf); font-weight: bold; }
+
+html {
+  --ink: #e5e7eb;
+  --muted: #94a3b8;
+  --orange: #f97316;
+  --orange-light: #fdba74;
+  --button: #1e293b;
+  --button-hover: #334155;
+  --panel: #111827;
+  --dark: #0b1220;
+  background-color: var(--dark);
+}
+
+body { margin: 0; height: 100vh; font-family: "Noto Sans"; font-size: 15px; line-height: 1.35;
+       color: var(--ink); background-image: linear-gradient(to bottom, #13233f, #0b1220); }
+p, h1, h2 { margin: 0; }
+button { font-family: inherit; color: inherit; border: 0; }
+.page { display: flex; flex-direction: column; height: 100%; }
+
+.header { display: flex; flex-shrink: 0; align-items: baseline; gap: 24px; padding: 14px 24px 10px 24px; }
+.header h1 { font-size: 26px; font-weight: bold; color: #f8fafc; }
+.hint { font-size: 14px; color: var(--muted); }
+
+.main { display: flex; flex-grow: 1; min-height: 0; gap: 14px; padding: 0 24px; }
+.column { display: flex; flex-direction: column; gap: 14px; width: 376px; flex-shrink: 0; }
+.panel { padding: 12px 16px; border-radius: 10px; background-color: #111827e6; accent-color: var(--orange); }
+.panel h2, .debug h2 { font-size: 17px; font-weight: bold; color: var(--orange-light); margin-bottom: 6px; }
+.note { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.small { font-size: 13px; color: var(--muted); }
+.row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.key { padding: 0 7px; border-radius: 4px; font-size: 13px; background-color: var(--button);
+       color: var(--ink); }
+
+.button, .choice { font-size: 15px; font-weight: bold; padding: 6px 16px; border-radius: 6px;
+                   background-color: var(--button); transition: background-color 0.15s, color 0.15s; }
+.button:hover, .choice:hover { background-color: var(--button-hover); }
+.button:focus, .choice:focus { background-color: var(--ink); color: var(--dark); }
+.button:active, .choice:active { background-color: var(--orange-light); color: var(--dark); }
+.on, .selected { background-color: var(--orange); color: var(--dark); }
+input[type=range] { width: 180px; }
+#fly-speed, #path-size { width: 170px; margin-bottom: 4px; }
+label { font-size: 15px; }
+
+.source { display: flex; gap: 14px; }
+.view { position: relative; width: 168px; height: 168px; flex-shrink: 0; border-radius: 84px;
+        background-color: #0b1220; border: 1px solid #334155; overflow: hidden; }
+.listener { position: absolute; left: 78px; top: 78px; width: 12px; height: 12px; border-radius: 3px;
+            background-color: var(--ink); }
+.dot { position: absolute; width: 12px; height: 12px; border-radius: 6px; background-color: var(--orange);
+       box-shadow: 0 0 10px #f97316; }
+.source-controls { display: flex; flex-direction: column; }
+
+.status { font-size: 14px; }
+.problem { font-size: 13px; color: var(--muted); }
+.bad { color: #fca5a5; }
+
+.debug { display: flex; flex-direction: column; gap: 6px; flex-grow: 1; min-width: 0; padding: 12px 16px;
+         border-radius: 10px; background-color: #020617cc; font-size: 13px; }
+.line { color: #cbd5e1; }
+.what { color: var(--orange-light); font-weight: bold; }
+.meters { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 4px 0; }
+.meter { display: flex; align-items: center; gap: 8px; height: 16px; }
+.bus { width: 52px; color: var(--muted); }
+.bar { position: relative; flex-grow: 1; height: 10px; border-radius: 3px; background-color: #1e293b;
+       overflow: hidden; }
+.rms { position: absolute; left: 0; top: 0; height: 10px;
+       background-image: linear-gradient(to right, #22c55e, #eab308 75%, #ef4444); }
+.peak { position: absolute; top: 0; width: 2px; height: 10px; margin-left: -2px; background-color: #f8fafc; }
+.db { width: 40px; text-align: right; color: var(--muted); }
+.voices { display: flex; flex-direction: column; gap: 1px; }
+.voice { display: flex; gap: 6px; height: 18px; }
+.voice span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.head { color: var(--muted); font-weight: bold; }
+.event { width: 52px; }
+.bus-name { width: 52px; }
+.state { width: 64px; }
+.priority { width: 34px; text-align: right; }
+.loudness { width: 72px; text-align: right; }
+.distance { width: 44px; text-align: right; }
+
+.subtitles { display: flex; flex-shrink: 0; justify-content: center; align-items: center; height: 70px; }
+.subtitle { padding: 6px 20px; border-radius: 6px; font-size: 22px; font-weight: bold; color: #f8fafc;
+            background-color: #000000b3; }
