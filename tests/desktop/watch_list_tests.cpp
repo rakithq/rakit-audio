@@ -18,7 +18,6 @@
 
 using rakit::test::TemporaryFolder;
 using RAKIT_DESKTOP_NAMESPACE::FileStamp;
-using RAKIT_DESKTOP_NAMESPACE::ReadAgain;
 using RAKIT_DESKTOP_NAMESPACE::WatchList;
 using Time = std::chrono::steady_clock::time_point;
 using std::chrono::milliseconds;
@@ -83,7 +82,7 @@ using Paths = std::vector<std::string>;
 TEST_CASE("watch list reports no change of a file that stays the same") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
     CHECK(poll(list, start).empty());
@@ -93,7 +92,7 @@ TEST_CASE("watch list reports no change of a file that stays the same") {
 TEST_CASE("watch list reports a change once after it stays the same for 100 ms") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
     files.set("menu.css", 20);
@@ -106,7 +105,7 @@ TEST_CASE("watch list reports a change once after it stays the same for 100 ms")
 TEST_CASE("watch list reports a new time of change at the same size") {
     FakeFiles files;
     files.set("menu.css", 10, 1);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
     files.set("menu.css", 10, 2);
@@ -117,7 +116,7 @@ TEST_CASE("watch list reports a new time of change at the same size") {
 TEST_CASE("watch list waits while a file keeps changing") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
     files.set("menu.css", 20);
@@ -131,7 +130,7 @@ TEST_CASE("watch list waits while a file keeps changing") {
 TEST_CASE("watch list forgets a change that goes back to the recorded state") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
     files.set("menu.css", 20);
@@ -148,7 +147,7 @@ TEST_CASE("watch list forgets a change that goes back to the recorded state") {
 TEST_CASE("watch list reports a file that goes away and a file that comes") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
     REQUIRE(list.record("later.css"));
 
@@ -163,7 +162,7 @@ TEST_CASE("watch list gives all changed files in one poll, in the order of their
     files.set("a.css", 1);
     files.set("b.css", 1);
     files.set("c.css", 1);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("a.css"));
     REQUIRE(list.record("b.css"));
     REQUIRE(list.record("c.css"));
@@ -174,59 +173,46 @@ TEST_CASE("watch list gives all changed files in one poll, in the order of their
     CHECK(poll(list, start + milliseconds(100)) == (Paths{"a.css", "c.css"}));
 }
 
-TEST_CASE("watch list that takes the new state at a read again reports no change") {
+TEST_CASE("watch list still reports a change after a read again of the file") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
     files.set("menu.css", 20);
     CHECK(poll(list, start).empty());
     REQUIRE(list.record("menu.css"));
-    CHECK(poll(list, start + milliseconds(100)).empty());
-    CHECK(poll(list, start + milliseconds(300)).empty());
+    CHECK(poll(list, start + milliseconds(100)) == Paths{"menu.css"});
     CHECK(list.size() == 1);
 }
 
-TEST_CASE("watch list that takes the new state at a read again starts a new wait") {
+TEST_CASE("watch list reports a change that a read again sees before the first poll") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
-    REQUIRE(list.record("menu.css"));
-    files.set("menu.css", 20);
-    CHECK(poll(list, start).empty());
-    files.set("menu.css", 30);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
 
-    // The state of the first change comes back: it is a new change.
     files.set("menu.css", 20);
+    REQUIRE(list.record("menu.css"));
+    CHECK(poll(list, start).empty());
+    CHECK(poll(list, start + milliseconds(100)) == Paths{"menu.css"});
+}
+
+TEST_CASE("watch list reports a file that goes back to its first state after a read again") {
+    FakeFiles files;
+    files.set("menu.css", 10);
+    WatchList list(&FakeFiles::stamp, &files);
+    REQUIRE(list.record("menu.css"));
+
+    // A second reader gets the new state, then the file goes back to the
+    // first state: the second reader has old data, so this is a change.
+    files.set("menu.css", 20);
+    CHECK(poll(list, start).empty());
+    REQUIRE(list.record("menu.css"));
+    files.set("menu.css", 10);
     CHECK(poll(list, start + milliseconds(100)).empty());
     CHECK(poll(list, start + milliseconds(200)) == Paths{"menu.css"});
-}
-
-TEST_CASE("watch list that keeps the state at a read again still reports the change") {
-    FakeFiles files;
-    files.set("menu.css", 10);
-    WatchList list(ReadAgain::keep_state, &FakeFiles::stamp, &files);
-    REQUIRE(list.record("menu.css"));
-
-    files.set("menu.css", 20);
-    CHECK(poll(list, start).empty());
-    REQUIRE(list.record("menu.css"));
-    CHECK(poll(list, start + milliseconds(100)) == Paths{"menu.css"});
-    CHECK(list.size() == 1);
-}
-
-TEST_CASE("watch list that keeps the state reports a change before the first poll") {
-    FakeFiles files;
-    files.set("menu.css", 10);
-    WatchList list(ReadAgain::keep_state, &FakeFiles::stamp, &files);
-    REQUIRE(list.record("menu.css"));
-
-    files.set("menu.css", 20);
-    REQUIRE(list.record("menu.css"));
-    CHECK(poll(list, start).empty());
-    CHECK(poll(list, start + milliseconds(100)) == Paths{"menu.css"});
+    CHECK(poll(list, start + milliseconds(400)).empty());
 }
 
 TEST_CASE("watch list poll that stops goes on at the next file in the next poll") {
@@ -234,7 +220,7 @@ TEST_CASE("watch list poll that stops goes on at the next file in the next poll"
     files.set("a.css", 1);
     files.set("b.css", 1);
     files.set("c.css", 1);
-    WatchList list(ReadAgain::keep_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("a.css"));
     REQUIRE(list.record("b.css"));
     REQUIRE(list.record("c.css"));
@@ -259,7 +245,7 @@ TEST_CASE("watch list poll that stops goes on at the next file in the next poll"
 TEST_CASE("watch list callback can record new paths while the poll runs") {
     FakeFiles files;
     files.set("menu.css", 10);
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record("menu.css"));
     files.set("menu.css", 20);
     CHECK(poll(list, start).empty());
@@ -274,7 +260,7 @@ TEST_CASE("watch list callback can record new paths while the poll runs") {
 
 TEST_CASE("watch list records an empty path") {
     FakeFiles files;
-    WatchList list(ReadAgain::take_new_state, &FakeFiles::stamp, &files);
+    WatchList list(&FakeFiles::stamp, &files);
     REQUIRE(list.record(""));
     files.set("", 1);
 
@@ -285,7 +271,7 @@ TEST_CASE("watch list records an empty path") {
 TEST_CASE("watch list with no stamp function reads the state of real files") {
     const TemporaryFolder folder("watch_list_real");
     const std::string path = folder.write(u8"menu.css", "#a { width: 10px }");
-    WatchList list(ReadAgain::take_new_state);
+    WatchList list;
     REQUIRE(list.record(path));
     const Time now = std::chrono::steady_clock::now();
     CHECK(poll(list, now).empty());

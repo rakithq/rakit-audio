@@ -25,13 +25,16 @@ struct WatchList::WatchedFile {
     // A new state that must stay the same for settle_time.
     FileStamp pending;
     bool has_pending = false;
+    // A record after `base` got another state: a user of the file has data
+    // that is not the data of `base`, so a return to `base` is a change too.
+    bool read_other_state = false;
     std::chrono::steady_clock::time_point pending_since;
 
     [[nodiscard]] std::string_view name() const noexcept { return {path, path_size}; }
 };
 
-WatchList::WatchList(ReadAgain read_again, StampFunction stamp, void* stamp_user_data) noexcept
-    : read_again_(read_again), stamp_(stamp), stamp_user_data_(stamp_user_data) {}
+WatchList::WatchList(StampFunction stamp, void* stamp_user_data) noexcept
+    : stamp_(stamp), stamp_user_data_(stamp_user_data) {}
 
 WatchList::~WatchList() {
     for (std::size_t index = 0; index < count_; ++index) {
@@ -50,14 +53,12 @@ FileStamp WatchList::stamp_of(std::string_view path) const noexcept {
 std::expected<void, FileError> WatchList::record(std::string_view path) noexcept {
     for (std::size_t index = 0; index < count_; ++index) {
         WatchedFile& file = files_[index];
-        if (file.name() != path) {
-            continue;
+        if (file.name() == path) {
+            if (stamp_of(path) != file.base) {
+                file.read_other_state = true;
+            }
+            return {};
         }
-        if (read_again_ == ReadAgain::take_new_state) {
-            file.base = stamp_of(path);
-            file.has_pending = false;
-        }
-        return {};
     }
     if (count_ == capacity_) {
         constexpr std::size_t first_capacity = 8;
@@ -89,7 +90,7 @@ std::expected<void, FileError> WatchList::record(std::string_view path) noexcept
 bool WatchList::take_change(WatchedFile& file,
                             std::chrono::steady_clock::time_point now) const noexcept {
     const FileStamp now_stamp = stamp_of(file.name());
-    if (now_stamp == file.base) {
+    if (now_stamp == file.base && !file.read_other_state) {
         // The file went back to its old state: no change to report.
         file.has_pending = false;
         return false;
@@ -105,6 +106,7 @@ bool WatchList::take_change(WatchedFile& file,
     }
     file.base = now_stamp;
     file.has_pending = false;
+    file.read_other_state = false;
     return true;
 }
 
