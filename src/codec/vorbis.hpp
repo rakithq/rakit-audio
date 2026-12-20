@@ -117,4 +117,9 @@ decode_vorbis(std::string_view bytes, std::span<std::byte> memory, const HostAll
 // True when `bytes` start like an Ogg file.
 [[nodiscard]] bool is_ogg(std::string_view bytes) noexcept;
 
+// True when `bytes` start like an Ogg file and the library has the Ogg
+// Vorbis decoder (the build option RKAU_VORBIS, src/rkau_build_options.h).
+// Without the decoder, an Ogg file is a file of no known format.
+[[nodiscard]] bool is_vorbis_file(std::string_view bytes) noexcept;
+
 } // namespace rakit::audio::codec

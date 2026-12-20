@@ -2,13 +2,21 @@
 # Compares the ABI of the shared libraries at BASE_REF with the working tree.
 #
 #   scripts/abi-check.sh BASE_REF
+#   scripts/abi-check.sh --options
 #
 # Builds both with the "abi" CMake preset, installs them, and runs abidiff
 # (libabigail) on each shared library, limited to the public headers.
 #
-# Exit status: 0 if the only changes are additions, 1 if any other change is
-# found (a removed or changed function, a changed struct, a removed library),
-# 2 on a usage or tool error. Set RAKIT_ABI_ALLOW_BREAK=1 to report a breaking
+# With --options, the script compares two builds of the working tree: the
+# "abi" preset (the default build options) and the "abi-options" preset (the
+# build options that are not the default). Build options must not change the
+# ABI (docs/c-api-rules.md, section 10), so any difference fails, an addition
+# too. A tree with no "abi-options" preset has nothing to compare.
+#
+# Exit status: 0 if the only changes are additions (with --options: if there
+# is no change), 1 if any other change is found (a removed or changed
+# function, a changed struct, a removed library), 2 on a usage or tool
+# error. Set RAKIT_ABI_ALLOW_BREAK=1 to report a breaking
 # change without failing, for a planned break. A planned break still fails
 # when the version in the public header does not change as
 # docs/c-api-rules.md, rule 8, needs.
@@ -26,7 +34,7 @@
 set -eu
 
 if [ $# -ne 1 ]; then
-    echo "usage: $0 BASE_REF" >&2
+    echo "usage: $0 BASE_REF | --options" >&2
     exit 2
 fi
 base_ref=$1
@@ -55,13 +63,60 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-build_and_install() { # source_dir install_dir
-    cmake --preset abi -S "$1" -B "$work/build-$(basename "$2")" -DCMAKE_INSTALL_PREFIX="$2" \
-        >"$work/configure-$(basename "$2").log" 2>&1 ||
+build_and_install() { # source_dir install_dir [preset]
+    cmake --preset "${3:-abi}" -S "$1" -B "$work/build-$(basename "$2")" \
+        -DCMAKE_INSTALL_PREFIX="$2" >"$work/configure-$(basename "$2").log" 2>&1 ||
         { cat "$work/configure-$(basename "$2").log" >&2; return 1; }
     cmake --build "$work/build-$(basename "$2")" >/dev/null
     cmake --install "$work/build-$(basename "$2")" >/dev/null
 }
+
+# Build options must not change the ABI: compare the default build with the
+# build with the other options, with no suppression.
+if [ "$base_ref" = "--options" ]; then
+    if ! (cd "$root" && cmake --list-presets=configure 2>/dev/null) | grep -q '"abi-options"'; then
+        echo "abi-check: no 'abi-options' preset, so the build options have nothing to compare."
+        exit 0
+    fi
+    echo "abi-check: building with the default build options"
+    build_and_install "$root" "$work/new" abi || exit 2
+    echo "abi-check: building with the other build options"
+    build_and_install "$root" "$work/options" abi-options || exit 2
+    status=0
+    if ! diff -r "$work/new/include" "$work/options/include"; then
+        echo "abi-check: the build options change the public headers" >&2
+        status=1
+    fi
+    libs=$(cd "$work/new" && find . -name 'lib*.so' | sort)
+    if [ -z "$libs" ]; then
+        echo "abi-check: no shared library was installed" >&2
+        exit 2
+    fi
+    if [ "$libs" != "$(cd "$work/options" && find . -name 'lib*.so' | sort)" ]; then
+        echo "abi-check: the build options change the list of shared libraries" >&2
+        status=1
+    fi
+    for lib in $libs; do
+        [ -e "$work/options/$lib" ] || continue
+        echo "abi-check: comparing $lib"
+        set +e
+        abidiff --headers-dir1 "$work/new/include" --headers-dir2 "$work/options/include" \
+            "$work/new/$lib" "$work/options/$lib"
+        result=$?
+        set -e
+        if [ $((result & 3)) -ne 0 ]; then
+            echo "abi-check: abidiff failed on $lib (status $result)" >&2
+            exit 2
+        fi
+        if [ $((result & 12)) -ne 0 ]; then
+            echo "abi-check: the build options change the ABI of $lib" >&2
+            status=1
+        else
+            echo "abi-check: the build options do not change the ABI of $lib"
+        fi
+    done
+    exit $status
+fi
 
 # Prints the version of the public header in an include directory as
 # "MAJOR MINOR".

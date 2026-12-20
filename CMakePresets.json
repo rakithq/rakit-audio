@@ -67,10 +67,22 @@
         "RAKIT_AUDIO_BUILD_TESTS": "OFF"
       }
     },
+    {
+      "name": "abi-options",
+      "displayName": "As abi, with each build option at a value that is not its default",
+      "inherits": "abi",
+      "cacheVariables": { "RAKIT_AUDIO_VORBIS": "OFF" }
+    },
     { "name": "ci-sanitize", "inherits": ["ci", "sanitize"] },
     { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
     { "name": "ci-tsan", "inherits": ["ci", "tsan"] },
     { "name": "ci-release", "inherits": ["ci", "release"] },
+    {
+      "name": "ci-release-no-vorbis",
+      "displayName": "ci-release without the Ogg Vorbis decoder",
+      "inherits": "ci-release",
+      "cacheVariables": { "RAKIT_AUDIO_VORBIS": "OFF" }
+    },
     {
       "name": "samples",
       "displayName": "Debug with the SDL3 backend adapter and the samples (needs SDL3; downloads Rakit UI)",
@@ -102,6 +114,7 @@
       "targets": ["rakit_audio_thread_tests"]
     },
     { "name": "abi", "configurePreset": "abi" },
+    { "name": "abi-options", "configurePreset": "abi-options" },
     { "name": "ci-sanitize", "configurePreset": "ci-sanitize" },
     { "name": "ci-sanitize-msvc", "configurePreset": "ci-sanitize-msvc" },
     {
@@ -110,6 +123,7 @@
       "targets": ["rakit_audio_thread_tests"]
     },
     { "name": "ci-release", "configurePreset": "ci-release" },
+    { "name": "ci-release-no-vorbis", "configurePreset": "ci-release-no-vorbis" },
     { "name": "samples", "configurePreset": "samples" },
     { "name": "ci-samples", "configurePreset": "ci-samples" }
   ],
@@ -138,6 +152,7 @@
       "configurePreset": "ci-tsan"
     },
     { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" },
+    { "name": "ci-release-no-vorbis", "inherits": "base", "configurePreset": "ci-release-no-vorbis" },
     { "name": "samples", "inherits": "base", "configurePreset": "samples" },
     {
       "name": "ci-samples",
@@ -177,6 +192,14 @@
         { "type": "configure", "name": "ci-release" },
         { "type": "build", "name": "ci-release" },
         { "type": "test", "name": "ci-release" }
+      ]
+    },
+    {
+      "name": "ci-release-no-vorbis",
+      "steps": [
+        { "type": "configure", "name": "ci-release-no-vorbis" },
+        { "type": "build", "name": "ci-release-no-vorbis" },
+        { "type": "test", "name": "ci-release-no-vorbis" }
       ]
     },
     {

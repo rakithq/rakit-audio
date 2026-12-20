@@ -65,12 +65,39 @@ extern "C" {
 /**
  * @brief Gives the version of the compiled library.
  *
- * This is the only function that does not return a result code, because it
- * cannot fail. A host can compare the result with RKAU_VERSION.
+ * It does not return a result code, because it cannot fail
+ * (docs/c-api-rules.md, rule 5.5). A host can compare the result with
+ * RKAU_VERSION.
  *
  * @return The version of the library, packed with RKAU_MAKE_VERSION.
  */
 RKAU_API uint32_t rkau_get_version(void);
+
+/* ------------------------------------------------------------------------
+ * Build options
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The library has the Ogg Vorbis decoder (the build option
+ * RKAU_VORBIS, on by default). Without it, an Ogg Vorbis file is a file of
+ * no known format: its load gives the same warning as such a file, and its
+ * stream plays nothing. A decoder plug-in can still decode it.
+ */
+#define RKAU_BUILD_OPTION_VORBIS RKAU_U32(0x1u)
+
+/**
+ * @brief Gives the build options of the compiled library.
+ *
+ * Build options are choices that change the compiled library, for example a
+ * decoder that a build leaves out. They never change this header or the ABI
+ * (docs/c-api-rules.md, section 10). A host or a language binding can use
+ * this function to check what a prebuilt library can do. It does not return
+ * a result code, because it cannot fail.
+ *
+ * @return A set of RKAU_BUILD_OPTION_* bits. A build with the default
+ * options gives RKAU_BUILD_OPTION_VORBIS.
+ */
+RKAU_API uint32_t rkau_get_build_options(void);
 
 /* ------------------------------------------------------------------------
  * Results
@@ -879,7 +906,8 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
  * 1000 to 384000 frames per second. The comment header of a Vorbis file
- * must fit in one Ogg page (about 64 KB, so no large cover image). The
+ * must fit in one Ogg page (about 64 KB, so no large cover image). A build
+ * without RKAU_BUILD_OPTION_VORBIS cannot decode Ogg Vorbis files. The
  * markers of a WAV file are the cue points of its "cue " chunk, with the
  * names ("labl") and region lengths ("ltxt") of its LIST "adtl" chunk
  * (RKAU_NOTIFICATION_MARKER). The diagnostics callback gets each warning

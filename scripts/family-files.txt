@@ -12,6 +12,7 @@ cmake/RakitBuild.cmake
 cmake/RakitHeapCheck.cmake
 scripts/abi-check.sh
 scripts/abi-structs.py
+scripts/check-build-options.sh
 scripts/changelog.sh
 scripts/check-family-files.sh
 scripts/check-format.sh
@@ -25,7 +26,9 @@ tests/runner/golden/same.txt
 tests/runner/no_cases.cpp
 tests/runner/runner_cases.cpp
 tests/runner/support_cases.cpp
+tests/scripts/check_abi_check.sh
 tests/scripts/check_abi_structs.sh
+tests/scripts/check_build_options.sh
 tests/scripts/check_changelog.sh
 tests/scripts/check_compare_benchmarks.sh
 tests/scripts/check_family_files.sh

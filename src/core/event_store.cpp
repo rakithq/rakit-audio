@@ -892,7 +892,7 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         }
         return read;
     }
-    if (codec::is_ogg(file.bytes())) {
+    if (codec::is_vorbis_file(file.bytes())) {
         const std::expected<void, Error> read = read_vorbis(file.bytes(), mode, sound);
         if (read && !sound.file.empty()) {
             // The compressed mode keeps the bytes of the host.

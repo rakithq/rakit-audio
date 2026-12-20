@@ -10,9 +10,16 @@
  * calls malloc). The macros below replace each of them before the include,
  * so that the object file has no reference to the C heap: the heap check
  * test proves it. stb_vorbis.c itself stays the same as upstream.
+ *
+ * A build with the build option RKAU_VORBIS at 0 (src/rkau_build_options.h) has
+ * no stb_vorbis: see the end of the file.
  */
 
+#include "rkau_build_options.h"
+
 #include "codec/vorbis_stb.h"
+
+#if RKAU_VORBIS
 
 /* All C headers that stb_vorbis.c includes come first, so that the macros
    below do not change their declarations. */
@@ -399,3 +406,97 @@ void rakit_audio_vorbis_set_place(void* decoder, int64_t sample, int32_t previou
     f->current_loc_valid = TRUE;
     f->previous_length = previous_length;
 }
+
+#else
+
+/*
+ * A build without the Ogg Vorbis decoder. The load and the streams take an
+ * Ogg file as a file of no known format (codec::is_vorbis_file), so they
+ * never open a decoder. These functions keep the code of vorbis.cpp, and
+ * each one fails or does nothing.
+ */
+
+/* Any size: no decoder state is ever made. */
+size_t rakit_audio_vorbis_state_size(void) {
+    return 16;
+}
+
+void* rakit_audio_vorbis_open(const unsigned char* data, int size, void* memory, int memory_size,
+                              int* out_used, int* out_error) {
+    (void)data;
+    (void)size;
+    (void)memory;
+    (void)memory_size;
+    *out_used = 0;
+    /* Not an error code of stb_vorbis: vorbis.cpp tells that the file is
+       not a valid Ogg Vorbis file. */
+    *out_error = -1;
+    return NULL;
+}
+
+void rakit_audio_vorbis_info(void* decoder, int* out_channels, unsigned int* out_sample_rate) {
+    (void)decoder;
+    *out_channels = 0;
+    *out_sample_rate = 0;
+}
+
+int rakit_audio_vorbis_decode(void* decoder, const unsigned char* data, int size,
+                              float*** out_channels, int* out_frames, int* out_error) {
+    (void)decoder;
+    (void)data;
+    (void)size;
+    *out_channels = NULL;
+    *out_frames = 0;
+    *out_error = -1;
+    return 0;
+}
+
+int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames) {
+    (void)decoder;
+    (void)data;
+    (void)size;
+    *out_frames = 0;
+    return 0;
+}
+
+void rakit_audio_vorbis_save(const void* decoder, void* state) {
+    (void)decoder;
+    (void)state;
+}
+
+void rakit_audio_vorbis_restore(void* decoder, const void* state) {
+    (void)decoder;
+    (void)state;
+}
+
+void rakit_audio_vorbis_share(void* state, const void* setup) {
+    (void)state;
+    (void)setup;
+}
+
+size_t rakit_audio_vorbis_buffer_size(const void* state) {
+    (void)state;
+    return 0;
+}
+
+void rakit_audio_vorbis_attach(void* decoder, const void* state, void* buffers) {
+    (void)decoder;
+    (void)state;
+    (void)buffers;
+}
+
+int rakit_audio_vorbis_get_place(const void* decoder, int64_t* out_sample,
+                                 int32_t* out_previous_length) {
+    (void)decoder;
+    (void)out_sample;
+    (void)out_previous_length;
+    return 0;
+}
+
+void rakit_audio_vorbis_set_place(void* decoder, int64_t sample, int32_t previous_length) {
+    (void)decoder;
+    (void)sample;
+    (void)previous_length;
+}
+
+#endif

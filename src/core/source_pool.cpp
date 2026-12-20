@@ -386,8 +386,8 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket)
         return std::unexpected(can_grow ? Prepare::wait : Prepare::failed);
     }
     const std::expected<std::uint64_t, Prepare> header =
-        codec::is_ogg(bytes) ? read_vorbis_header(bytes, decoder_memory, slot, reader)
-                             : read_wav_header(bytes, slot, reader);
+        codec::is_vorbis_file(bytes) ? read_vorbis_header(bytes, decoder_memory, slot, reader)
+                                     : read_wav_header(bytes, slot, reader);
     if (!header) {
         return std::unexpected(header.error() == Prepare::wait && !can_grow ? Prepare::failed
                                                                             : header.error());
