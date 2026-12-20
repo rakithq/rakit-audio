@@ -43,8 +43,9 @@ class WatchList {
     // of the file: a change during the read then gives one more report,
     // never a lost one. A record of a path that the list already has keeps
     // the recorded state: a change since that state is still reported,
-    // because other users of the file can have the old data. Fails with
-    // FileError::out_of_memory.
+    // because other users of the file can have the old data. When that
+    // record gets another state and the file then goes back to the recorded
+    // state, that is a change too. Fails with FileError::out_of_memory.
     [[nodiscard]] std::expected<void, FileError> record(std::string_view path) noexcept;
 
     // Gives `changed` the path of each recorded file whose new state stayed

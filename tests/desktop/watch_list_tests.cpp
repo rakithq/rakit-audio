@@ -198,6 +198,23 @@ TEST_CASE("watch list reports a change that a read again sees before the first p
     CHECK(poll(list, start + milliseconds(100)) == Paths{"menu.css"});
 }
 
+TEST_CASE("watch list reports a file that goes back to its first state after a read again") {
+    FakeFiles files;
+    files.set("menu.css", 10);
+    WatchList list(&FakeFiles::stamp, &files);
+    REQUIRE(list.record("menu.css"));
+
+    // A second reader gets the new state, then the file goes back to the
+    // first state: the second reader has old data, so this is a change.
+    files.set("menu.css", 20);
+    CHECK(poll(list, start).empty());
+    REQUIRE(list.record("menu.css"));
+    files.set("menu.css", 10);
+    CHECK(poll(list, start + milliseconds(100)).empty());
+    CHECK(poll(list, start + milliseconds(200)) == Paths{"menu.css"});
+    CHECK(poll(list, start + milliseconds(400)).empty());
+}
+
 TEST_CASE("watch list poll that stops goes on at the next file in the next poll") {
     FakeFiles files;
     files.set("a.css", 1);
