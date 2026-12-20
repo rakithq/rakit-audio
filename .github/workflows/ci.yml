@@ -263,6 +263,30 @@ jobs:
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
 
+      # The macOS runner has a Metal GPU: the sound test room draws one frame
+      # of its tour with no window and saves it as a PNG file, with the dummy
+      # audio driver. A failure of the device, a shader or the file stops the
+      # job.
+      - name: Take a screenshot of the sound test room (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        working-directory: build/ci-samples/samples/room
+        env:
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/screenshots"
+          ./room --screenshot "$GITHUB_WORKSPACE/screenshots/room.png" \
+            key m key w key o key h wait 2.5 key l wait 1.5
+
+      - name: Upload the screenshot (macOS)
+        if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-room-screenshot
+          path: screenshots/
+          retention-days: 30
+          if-no-files-found: error
+
   format:
     name: Format (clang-format)
     runs-on: ubuntu-24.04

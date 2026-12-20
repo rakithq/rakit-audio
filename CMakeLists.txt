@@ -22,6 +22,9 @@ option(RAKIT_AUDIO_BUILD_BENCHMARKS "Build the benchmarks of the C API (for deve
 option(RAKIT_AUDIO_BUILD_SDL3 "Build the SDL3 backend adapter (needs SDL3 3.2 or later)" OFF)
 option(RAKIT_AUDIO_BUILD_SAMPLES
     "Build the sample programs (needs SDL3 3.2 or later; builds the SDL3 backend adapter too)" OFF)
+option(RAKIT_AUDIO_BUILD_ROOM
+    "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.1.0, HarfBuzz, FreeType, Wuffs and slangc)"
+    OFF)
 option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Clang only)" OFF)
 if(RAKIT_AUDIO_BUILD_FUZZER)
     # Coverage marks in all code, so that libFuzzer sees which paths a file
@@ -107,15 +110,16 @@ target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
 # SDL3 backend adapter: plays the output of a context on the default audio
 # device of SDL3. A library of its own, so that the core does not depend on
 # SDL3.
-if(RAKIT_AUDIO_BUILD_SDL3 OR RAKIT_AUDIO_BUILD_SAMPLES)
+if(RAKIT_AUDIO_BUILD_SDL3 OR RAKIT_AUDIO_BUILD_SAMPLES OR RAKIT_AUDIO_BUILD_ROOM)
     # A parent project can give its own SDL3 target, for example from
     # FetchContent.
     if(NOT TARGET SDL3::SDL3)
         find_package(SDL3 3.2 CONFIG COMPONENTS SDL3)
     endif()
     if(NOT TARGET SDL3::SDL3)
-        message(FATAL_ERROR "RAKIT_AUDIO_BUILD_SDL3 or RAKIT_AUDIO_BUILD_SAMPLES is ON, but SDL3 "
-            "3.2 or later was not found. Set SDL3_DIR or SDL3_ROOT, or turn the options off.")
+        message(FATAL_ERROR "RAKIT_AUDIO_BUILD_SDL3, RAKIT_AUDIO_BUILD_SAMPLES or "
+            "RAKIT_AUDIO_BUILD_ROOM is ON, but SDL3 3.2 or later was not found. Set SDL3_DIR or "
+            "SDL3_ROOT, or turn the options off.")
     endif()
     add_library(rakit_audio_sdl3
         src/sdl3/device.c
@@ -147,7 +151,7 @@ if(RAKIT_AUDIO_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-if(RAKIT_AUDIO_BUILD_SAMPLES)
+if(RAKIT_AUDIO_BUILD_SAMPLES OR RAKIT_AUDIO_BUILD_ROOM)
     add_subdirectory(samples)
 endif()
 

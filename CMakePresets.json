@@ -73,14 +73,22 @@
     { "name": "ci-release", "inherits": ["ci", "release"] },
     {
       "name": "samples",
-      "displayName": "Debug with the SDL3 backend adapter and the samples (needs SDL3)",
+      "displayName": "Debug with the SDL3 backend adapter and the samples (needs SDL3; downloads Rakit UI)",
       "inherits": "debug",
-      "cacheVariables": { "RAKIT_AUDIO_BUILD_SDL3": "ON", "RAKIT_AUDIO_BUILD_SAMPLES": "ON" }
+      "cacheVariables": {
+        "RAKIT_AUDIO_BUILD_SDL3": "ON",
+        "RAKIT_AUDIO_BUILD_SAMPLES": "ON",
+        "RAKIT_AUDIO_BUILD_ROOM": "ON"
+      }
     },
     {
       "name": "ci-samples",
       "inherits": ["ci", "release"],
-      "cacheVariables": { "RAKIT_AUDIO_BUILD_SDL3": "ON", "RAKIT_AUDIO_BUILD_SAMPLES": "ON" }
+      "cacheVariables": {
+        "RAKIT_AUDIO_BUILD_SDL3": "ON",
+        "RAKIT_AUDIO_BUILD_SAMPLES": "ON",
+        "RAKIT_AUDIO_BUILD_ROOM": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -135,7 +143,7 @@
       "name": "ci-samples",
       "inherits": "base",
       "configurePreset": "ci-samples",
-      "filter": { "include": { "name": "^(rakit_audio_sdl3_tests|tiny_auto.*)$" } }
+      "filter": { "include": { "name": "^(rakit_audio_sdl3_tests|tiny_auto.*|room_.*)$" } }
     }
   ],
   "workflowPresets": [

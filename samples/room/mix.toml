@@ -1,0 +1,75 @@
+# The mix of the sound test room: the buses, the hall reverb, the ducking
+# and the snapshots. The room loads this file again when you save it, while
+# it runs. For example, set a new amount_db of the ducking rule and save.
+#
+#   master (limiter)
+#   +-- music
+#   +-- game      paused by "Pause game"
+#   |   +-- steps
+#   |   +-- world
+#   +-- dialog
+#   +-- hall      echoes only; game and dialog send to it
+
+[bus.master.limiter]
+ceiling_db = -1.0
+release_ms = 100.0
+
+[bus.music]
+volume_db = -9.0
+
+[bus.game]
+volume_db = 0.0
+
+[bus.game.sends]
+hall = -3.0
+
+[bus.steps]
+parent = "game"
+
+[bus.world]
+parent = "game"
+volume_db = -3.0
+
+[bus.dialog]
+volume_db = -3.0
+high_pass_hz = 90.0
+
+[bus.dialog.sends]
+hall = -9.0
+
+# The hall is silent until the "hall" snapshot turns it up.
+[bus.hall]
+volume_db = -96.0
+
+[bus.hall.reverb]
+decay_seconds = 2.8
+room_size = 0.9
+damping = 0.4
+pre_delay_ms = 25.0
+
+# While the dialog plays, the music goes 12 dB quieter.
+[[ducking]]
+when = "dialog"
+target = "music"
+amount_db = 12.0
+attack_ms = 150.0
+release_ms = 900.0
+
+# "Pause game": the music gets quieter and muffled. The game also pauses the
+# game bus, so the steps and the drone stop where they are. A snapshot value
+# takes the place of the bus value: -21 dB is 12 dB below the -9 dB of the
+# music bus.
+[snapshot.pause]
+fade_ms = 400
+priority = 200
+
+[snapshot.pause.bus.music]
+volume_db = -21.0
+low_pass_hz = 700.0
+
+# "Hall": the echoes of the hall come in.
+[snapshot.hall]
+fade_ms = 800
+
+[snapshot.hall.bus.hall]
+volume_db = 0.0

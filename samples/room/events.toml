@@ -1,0 +1,78 @@
+# The sound events of the sound test room. The room loads this file again
+# when you save it, while it runs. For example, set a new volume_db of the
+# drone and save: the drone that plays changes at once. A file with an error
+# keeps the old events, and the room shows the error.
+
+# The menu music: an Ogg Vorbis loop that plays as a stream, a few blocks at
+# a time. It plays on the "music" bus, which the dialog ducks and the pause
+# snapshot muffles.
+[events.music]
+sounds = ["sounds/music.ogg"]
+load = "stream"
+loop = true
+bus = "music"
+fade_in = 1.0
+fade_out = 1.5
+priority = 250
+
+# A footstep. The game sets "surface" and "speed" before each play.
+# "surface" picks the sound set, and "speed" (0 = walk, 1 = run) makes the
+# step louder and higher. Each step has a little random volume and pitch.
+[events.step]
+sounds = ["sounds/stone_1.ogg", "sounds/stone_2.ogg", "sounds/stone_3.ogg",
+          "sounds/stone_4.ogg", "sounds/stone_5.ogg", "sounds/stone_6.ogg"]
+load = "decoded"
+pick = "random_no_repeat"
+bus = "steps"
+volume_db = [-8.0, -6.0]
+pitch_semitones = [-0.6, 0.6]
+priority = 100
+max_instances = 4
+at_limit = "stop_oldest"
+
+[events.step.params]
+surface = { values = ["stone", "grass"] }
+speed = { range = [0.0, 1.0], default = 0.3 }
+
+[events.step.sound_sets]
+param = "surface"
+stone = ["sounds/stone_1.ogg", "sounds/stone_2.ogg", "sounds/stone_3.ogg",
+         "sounds/stone_4.ogg", "sounds/stone_5.ogg", "sounds/stone_6.ogg"]
+grass = ["sounds/grass_1.ogg", "sounds/grass_2.ogg", "sounds/grass_3.ogg",
+         "sounds/grass_4.ogg", "sounds/grass_5.ogg", "sounds/grass_6.ogg"]
+
+[[events.step.curves]]
+param = "speed"
+target = "volume_db"
+points = [[0.0, -8.0], [1.0, 0.0]]
+
+[[events.step.curves]]
+param = "speed"
+target = "pitch_semitones"
+points = [[0.0, -1.0], [1.0, 1.5]]
+
+# The 3D source: a loop that flies around the listener. The game sets its
+# place and velocity in each frame. The sound gets quieter with distance,
+# and its pitch moves with the speed towards the listener (Doppler).
+[events.drone]
+sounds = ["sounds/drone.ogg"]
+loop = true
+bus = "world"
+fade_in = 0.5
+fade_out = 0.5
+priority = 150
+
+[events.drone.spatial]
+min_distance = 3.0
+max_distance = 60.0
+attenuation = "inverse"
+doppler = 2.0
+
+# The dialog line. Its WAV file has a region marker for each sentence: the
+# name of the region is the subtitle, which shows from the start of the region
+# to its end. The dialog bus ducks the music (mix.toml).
+[events.line]
+sounds = ["sounds/dialog.wav"]
+bus = "dialog"
+priority = 240
+max_instances = 1
