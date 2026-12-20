@@ -1,17 +1,17 @@
 # The sound test room: a tour of Rakit Audio with on-screen controls from
-# Rakit UI 0.1.0. Only this sample uses Rakit UI; the library does not.
+# Rakit UI 0.1.1. Only this sample uses Rakit UI; the library does not.
 # README.md tells what the room shows and which control does what.
 
 # Rakit UI and what it needs to build: HarfBuzz, FreeType, Wuffs and slangc.
-# Rakit UI 0.1.0 builds its SDL3 GPU backend only with its samples option,
+# Rakit UI 0.1.1 builds its SDL3 GPU backend only with its samples option,
 # and EXCLUDE_FROM_ALL builds only the targets that the room links, so its
 # samples are not built.
 include(FetchContent)
 set(RAKIT_UI_BUILD_TESTS OFF)
 set(RAKIT_UI_BUILD_SAMPLES ON)
 FetchContent_Declare(rakit_ui
-    URL https://github.com/rakithq/rakit-ui/archive/refs/tags/v0.1.0.tar.gz
-    URL_HASH SHA256=4d36977364cfa714a0bfd8d1fea7f67aa1d67221faaee38110a1166694f48685
+    URL https://github.com/rakithq/rakit-ui/archive/refs/tags/v0.1.1.tar.gz
+    URL_HASH SHA256=f00ad31f88c29d184652fd3e7293915267f46a84be8347d81a8e8fad526f22b8
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
 

@@ -1,7 +1,7 @@
 # The sound test room
 
 A tour of Rakit Audio in one window. The on-screen controls come from
-[Rakit UI](https://github.com/rakithq/rakit-ui) 0.1.0: only this sample uses
+[Rakit UI](https://github.com/rakithq/rakit-ui) 0.1.1: only this sample uses
 Rakit UI, the library does not. The debug data of the audio context is on
 the right.
 
@@ -9,7 +9,7 @@ the right.
 
 ## Build and run
 
-The room needs SDL3 3.2 or later. CMake downloads Rakit UI 0.1.0 and what it
+The room needs SDL3 3.2 or later. CMake downloads Rakit UI 0.1.1 and what it
 needs to build (HarfBuzz, FreeType, Wuffs and the Slang shader compiler).
 
 ```sh
