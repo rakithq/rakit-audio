@@ -97,6 +97,43 @@ printf '#include "desktop_tools.hpp"\n#include "my_desktop.hpp"\n' \
 expect "names that only look like desktop headers pass" 0 ""
 
 make_library
+printf '#include "desktop/file_system.hpp"\n' >"$library/src/core/two words.cpp"
+expect "a core file with a space in its name fails" 1 'src/core/two words.cpp:1:'
+
+make_library
+printf '#include "desktop/file_system.hpp"\n' >"$library/src/core/table.inl"
+expect "a core .inl file fails" 1 'src/core/table.inl:1:'
+
+make_library
+printf '#include "desktop/file_system.hpp"\n' >"$library/src/core/table.cc"
+expect "a core .cc file fails" 1 'src/core/table.cc:1:'
+
+make_library
+printf '#include "desktop/file_system.hpp"\n' >"$library/src/core/core_desktop.h"
+expect "a core header with a name that ends in _desktop.h fails" 1 'src/core/core_desktop.h:1:'
+
+make_library
+printf '#include "desktop\\file_system.hpp"\n' >>"$library/src/core/context.cpp"
+expect "a path with a backslash fails" 1 'src/core/context.cpp:3:'
+
+make_library
+printf '#include "..\\desktop\\watch_list.hpp"\n' >>"$library/src/core/context.cpp"
+expect "a path with a backslash in front of desktop fails" 1 'src/core/context.cpp:3:'
+
+make_library
+rm -rf "$library/include"
+expect "a library with no include/ folder passes" 0 ""
+
+make_library
+chmod 000 "$library/src/core/context.cpp"
+if [ -r "$library/src/core/context.cpp" ]; then
+    echo "skip a file that the script cannot read: the user can read all files"
+else
+    expect "a file that the script cannot read is an error" 2 "context.cpp"
+fi
+chmod 644 "$library/src/core/context.cpp"
+
+make_library
 rm -rf "$library/src"
 expect "a folder with no src/ is an error" 2 "root folder of a library"
 

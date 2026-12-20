@@ -43,8 +43,8 @@ class FileCloser {
     std::FILE* file_;
 };
 
-// Memory from the C heap that is freed at the end of a scope, unless the
-// owner takes it.
+// Memory from the C heap. The block frees the memory at the end of a scope,
+// unless the owner takes it.
 class HeapBlock {
   public:
     HeapBlock() noexcept = default;
@@ -147,16 +147,22 @@ FileStamp stamp_file(std::string_view path) noexcept {
     if (stat(name.get(), &status) != 0) {
         return {};
     }
-    constexpr std::int64_t nanoseconds_per_second = 1000000000;
+    constexpr std::uint64_t nanoseconds_per_second = 1000000000;
 #ifdef __APPLE__
     const timespec& changed = status.st_mtimespec;
 #else
     const timespec& changed = status.st_mtim;
 #endif
+    // The time in nanoseconds. After the year 2262 it has more nanoseconds
+    // than a signed 64-bit number holds, so the sum uses unsigned numbers,
+    // which wrap around. Two different times then still give two different
+    // stamps, and a stamp is only compared for equality.
+    const std::uint64_t nanoseconds =
+        (static_cast<std::uint64_t>(changed.tv_sec) * nanoseconds_per_second) +
+        static_cast<std::uint64_t>(changed.tv_nsec);
     return FileStamp{
         .exists = true,
-        .time = (static_cast<std::int64_t>(changed.tv_sec) * nanoseconds_per_second) +
-                static_cast<std::int64_t>(changed.tv_nsec),
+        .time = static_cast<std::int64_t>(nanoseconds),
         .size = static_cast<std::uint64_t>(status.st_size),
     };
 #endif

@@ -31,6 +31,7 @@ void free_file(const void* data) noexcept;
 struct FileStamp {
     bool exists = false;
     // The time of the last change, in the units of the operating system.
+    // Compare it only for equality: a time after the year 2262 wraps around.
     std::int64_t time = 0;
     std::uint64_t size = 0;
 
