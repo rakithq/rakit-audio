@@ -39,7 +39,8 @@ API that hosts build on.
    at frame 0 fires at the start, and one at the last frame plus one (the
    frame count) at the end. Each pass of a loop fires the markers in it
    again. [ADR 0024](0024-start-position-and-loop-points.md) has the rules for
-   a play that starts in the middle and for a loop of a part of the sound.
+   a play that starts in the middle and for a loop of a part of the sound, and
+   [ADR 0025](0025-loop-ending.md) the ones for the end of a loop.
    A region fires once at its start (`RKAU_NOTIFICATION_MARKER`) and once
    at its end (`RKAU_NOTIFICATION_MARKER_END`); at one frame, the ends of
    regions come before the starts. A voice fires markers while it plays,

@@ -203,7 +203,8 @@ A decoder plug-in has three callbacks, and one shape for all load modes:
   count.
 - `seek` makes the memory of a voice ready for a frame, and tells the byte
   where the decode goes on and the frames to drop after it. The library calls
-  it at the start of each pass, with frame 0 or with the start of the loop. A
+  it at the start of each pass, with frame 0 or with the start of the loop, and
+  when the sound leaves its loop. A
   play with a start position and a voice that comes back from a virtual voice
   get the frame before the one that plays first, because the resampler also
   reads that one. For a stream, the library also calls it on the game thread

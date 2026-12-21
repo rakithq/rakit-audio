@@ -343,10 +343,26 @@ the load of a saved game:
 Read the position before the stop: an instance that ended has none. For an
 exact frame of a file, give `frame / sample_rate` as a `double`, for example
 `529200 / 44100.0`. A saved game must keep the full `double`: as text, it needs
-17 significant digits. A position after the end of a loop goes on at the
-correct place inside the loop, and a sound with no loop ends at once. The
-loop of an event can repeat only a part of its sound
-([loop points](event-files.md#loop_start-and-loop_end)).
+17 significant digits. The loop of an event can repeat only a part of its sound
+([loop points](event-files.md#loop_start-and-loop_end)). A position after such
+a loop plays the rest of the sound once. When the loop goes to the end of the
+sound, a position after it goes on at the correct place inside the loop. A
+sound with no loop ends at once.
+
+`rkau_instance_end_loop` lets a sound leave its loop: it plays the part after
+the loop once, and then it ends with its "ended" notification. The event tells
+whether the loop ends at the end of its pass or at once
+([`loop_exit`](event-files.md#loop_exit-and-loop_exit_fade)):
+
+<!-- example: tests/docs/guide.c#end-loop -->
+```c
+    /* The level is done: the music plays its last bars, and ends. */
+    check(rkau_instance_end_loop(context, music_sound), "end loop");
+```
+
+The sound still plays until its ending is over: a stop fades it out, and it
+counts for the `max_instances` of its event. A paused sound leaves its loop
+after the resume. The call does nothing for a sound with no loop.
 
 ## Notifications
 
@@ -596,7 +612,9 @@ more.
 
 A stream with a start position or with loop points can read some blocks again
 before it starts, to find the place in the file. So with slow reads it starts
-some updates later than a stream from the start of its file.
+some updates later than a stream from the start of its file. The first play of
+a stream with a part after its loop also reads the start of that part, and
+keeps it in memory for all plays of the sound.
 
 ## Hot reload
 

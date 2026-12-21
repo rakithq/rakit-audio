@@ -1,6 +1,6 @@
 # 25. The ending of a loop
 
-Status: proposed
+Status: accepted (2026-12-21)
 
 ## Context
 
@@ -36,7 +36,8 @@ part of the event files, and a game counts on the time when a sound ends.
    - `now`: the sound crosses over from its place to the start of the ending
      at once. It fits an engine.
 3. The key `loop_exit_fade` is the time of the crossfade of `now` in seconds,
-   as `fade_in` and `fade_out` are. The default is 0.01. The sound at the two
+   as `fade_in` and `fade_out` are. The default is 0.01, and the most is 1. The
+   sound at the two
    places is not the same, so a jump with no crossfade would click.
 4. In the intro, the same rules apply: with `pass_end`, the sound goes on
    through the intro and the loop part once, and then into the ending. With
@@ -59,9 +60,10 @@ part of the event files, and a game counts on the time when a sound ends.
    A virtual instance leaves its loop at the same frame as a real one, and
    ends at the same time.
 10. A start position in the ending plays the rest of the ending, and the
-    instance does not loop. This changes point 5 of ADR 0024, which put such a
-    position back in the loop. So a game that saves the position of a sound in
-    its ending goes on in the ending.
+    instance does not loop. After the end of the sound, the instance ends at
+    once. This changes point 5 of ADR 0024, which put such a position back in
+    the loop. So a game that saves the position of a sound in its ending goes
+    on in the ending. A loop to the end of its sound keeps the rule of ADR 0024.
 
 ### Markers
 
@@ -74,19 +76,22 @@ part of the event files, and a game counts on the time when a sound ends.
 
 12. The crossfade works on the frames of the sound, before the resampler. So
     the voice still has one play position, and the mix of the voices does not
-    change. A pitch change makes the crossfade shorter or longer.
-13. During the crossfade, the decoder of the voice still plays the loop. The
-    first frames of the ending come from memory: samples that the game thread
-    decoded before. After them, the decoder goes on. So a voice never needs a
-    second decoder.
-14. A stream plays the first frames of its ending from memory in both modes.
-    At the end of its loop it gives its ring back, and the game thread fills
-    it again from the place after these frames. So the ending comes at the
+    change. A pitch change makes the crossfade shorter or longer. The two sounds
+    add up in straight lines: at frame k of a crossfade of F frames, the ending
+    has the share (k + 1) / (F + 1). The crossfade is not longer than the ending.
+13. A sound in memory plays the loop and the ending of the crossfade with the
+    one decoder of its voice: for each part of a block it goes to the one place,
+    and then to the other. Each change costs what the jump of a loop costs, and
+    a voice never needs a second decoder.
+14. A stream cannot go to another place so fast. It plays the first frames of
+    its ending from memory in both modes: samples that the game thread decoded
+    before. When it leaves its loop, it gives its ring back, and the game thread
+    fills it again from the place after these frames. So the ending comes at the
     exact frame, whatever the ring had read.
-15. All instances of a stream sound share these samples: up to one ring of
-    decoded samples for each loop end. The load of the event file gets their
-    memory, because a play and an update allocate none. The first play of the
-    sound reads them, and starts some updates later for it.
+15. All instances of a stream sound share these samples, for each pair of loop
+    points: one ring of memory, and the time of the crossfade. The load of the
+    event file gets the memory, because a play and an update allocate none. The
+    first play of the sound reads them, and starts some updates later for it.
 16. The resampler reads up to 3 frames ahead, so the source of a voice can be
     in the next pass when the change comes. The voice then takes the frames
     after the loop end again from the ending. It plays no pass more.
@@ -106,7 +111,11 @@ part of the event files, and a game counts on the time when a sound ends.
 
 - Each stream sound of an event with `loop = true` uses one more ring of
   memory, also when it has no ending: a load does not read the file, so it
-  does not know.
+  does not know. Only an event with a `loop_start` and no `loop_end` tells that
+  there is none.
+- A stream with a sample rate above 48 kHz can have a shorter crossfade than
+  `loop_exit_fade`, when that is near its limit: its kept samples are for 48
+  kHz.
 - When the host is slow, an update or a read after the first frames of an
   ending can come late. The stream then plays silence until the read is done,
   as at each other place.

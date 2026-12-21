@@ -41,10 +41,12 @@ sound files with other tools.
    sample is not near 0. A longer `fade_in` of the event takes the place of
    this fade.
 5. A position after the end of a sound with no loop is not an error: the
-   instance ends at the next update, with its "ended" notification. In a loop,
-   a position after the loop end goes on inside the loop, at the place where
-   the sound would be after that time. So a game can use the time since the
-   start of a level as the position, with no knowledge of the length.
+   instance ends at the next update, with its "ended" notification. In a loop
+   to the end of the sound, a position after it goes on inside the loop, at the
+   place where the sound would be after that time. So a game can use the time
+   since the start of a level as the position, with no knowledge of the length.
+   A position after a loop that ends before the sound plays the rest of the
+   sound ([ADR 0025](0025-loop-ending.md); before, it went into the loop too).
 
 ### The loop points
 
@@ -63,9 +65,10 @@ sound files with other tools.
    existing WAV files with a "smpl" loop play.
 9. The first pass plays from the start of the sound to the loop end. The next
    passes play from the loop start to the loop end. The part after the loop
-   end never plays. The jump is exact to the frame, and the resampler reads
-   over it. The library makes no crossfade: the author of a loop makes its two
-   ends fit.
+   end plays only when the game ends the loop
+   ([ADR 0025](0025-loop-ending.md)). The jump is exact to the frame, and the
+   resampler reads over it. The library makes no crossfade there: the author
+   of a loop makes its two ends fit.
 10. Bad points never stop a sound. A loop start that is not before the loop
     end, or not in the file, gives a warning, and the whole file loops. A loop
     end after the last frame gives a warning, and the loop ends at the last
@@ -87,7 +90,8 @@ sound files with other tools.
     one place in a region to another place in it gives neither.
 13. The other markers before the start position do not fire: the player did not
     hear them. A marker at the loop end is after the loop, so it does not fire,
-    unless the loop end is the end of the file (ADR 0011).
+    unless the loop end is the end of the file (ADR 0011) or the game ends the
+   loop (ADR 0025).
 
 ### Streams
 
@@ -137,5 +141,5 @@ sound files with other tools.
 - The core also uses `<optional>`, for loop points that an event does not have.
   It never allocates memory, as the other headers of
   [ADR 0002](0002-no-allocation-standard-library-and-std-expected.md).
-- The memory of each stream has one more decoder state for the loop start, and
-  two for the search.
+- The memory of each stream has one more decoder state for the loop start, one
+  for the ending (ADR 0025), and two for the search.
