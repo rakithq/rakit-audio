@@ -177,6 +177,29 @@ void check_stream(
     }
 }
 
+// Plays a music file whose loop the game ends after `ended` frames, in each load
+// mode, and compares the part from frame `first` on with a golden file.
+void check_golden(const std::string& name, const std::string& bytes, std::string_view exit,
+                  std::size_t ended, std::size_t first, std::string_view golden_name,
+                  float tolerance) {
+    const std::vector<float> golden = rakit::test::golden_audio(golden_name).samples;
+    REQUIRE(!golden.empty());
+    for (const std::string_view mode : {"decoded", "compressed", "stream"}) {
+        const RangeContext range(name, bytes,
+                                 "loop = true\nload = '" + std::string(mode) + "'\nloop_exit = '" +
+                                     std::string(exit) + "'");
+        REQUIRE(range.ok());
+        const rkau_instance instance = range.play_at(0.0);
+        std::vector<float> played = range.render(ended);
+        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        const std::vector<float> rest = range.render(first + (golden.size() / 2) - ended);
+        played.insert(played.end(), rest.begin(), rest.end());
+        played.erase(played.begin(), played.begin() + static_cast<std::ptrdiff_t>(first * 2));
+        CHECK(max_difference(played, golden) < tolerance);
+    }
+}
+
 } // namespace
 
 TEST_CASE("loop ending: a sound in memory plays its last pass, then its ending, and ends") {
@@ -645,4 +668,26 @@ TEST_CASE("loop ending: a reload of the event file gives the endings of old loop
         CHECK((blocks == 0 || now == blocks));
         blocks = now;
     }
+}
+
+TEST_CASE("loop ending: a WAV file has no gap and no click at the end of its loop") {
+    const std::string bytes = golden_bytes("input_intro_loop_stereo.wav");
+    // The second pass ends after 57000 frames.
+    check_golden("music.wav", bytes, "pass_end", 40000, 57000 - 2400, "event_loop_ending.wav",
+                 range_tolerance);
+    check_golden("music.wav", bytes, "now", 40000, 40000 - 2400, "event_loop_ending_now.wav",
+                 range_tolerance);
+}
+
+TEST_CASE("loop ending: an Ogg Vorbis file has no gap and no click at the end of its loop") {
+    if (!has_vorbis()) {
+        return;
+    }
+    const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
+    // Two decoders, so a small difference. The second pass ends after 168000
+    // frames.
+    check_golden("music.ogg", bytes, "pass_end", 100000, 168000 - 2400,
+                 "event_vorbis_loop_ending.wav", 2e-5F);
+    check_golden("music.ogg", bytes, "now", 100000, 100000 - 2400,
+                 "event_vorbis_loop_ending_now.wav", 2e-5F);
 }

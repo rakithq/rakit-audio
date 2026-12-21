@@ -120,7 +120,8 @@ std::vector<rkau_event_id> find_events(rkau_context* context,
 }
 
 // The game thread of the stream stress test: plays the `events` in turns, from
-// the start or from another place, reads the play positions, stops some, and
+// the start or from another place, reads the play positions, ends the loops of
+// some, stops some, and
 // updates, until the audio thread rendered enough blocks. Gives the count of
 // results that are not allowed.
 std::size_t play_and_stop_streams(rkau_context* context, const std::vector<rkau_event_id>& events,
@@ -145,6 +146,15 @@ std::size_t play_and_stop_streams(rkau_context* context, const std::vector<rkau_
              read != RKAU_ERROR_INVALID_ARGUMENT) ||
             seconds < 0.0) {
             ++unexpected_results;
+        }
+        if (step % 5 == 0) {
+            // It does nothing for an instance with no loop.
+            const rkau_result left =
+                rkau_instance_end_loop(context, recent[(step / 5) % recent.size()]);
+            if (left != RKAU_OK && left != RKAU_ERROR_STALE_HANDLE &&
+                left != RKAU_ERROR_INVALID_ARGUMENT) {
+                ++unexpected_results;
+            }
         }
         if (step % 7 == 0) {
             const rkau_result stopped =
@@ -284,7 +294,10 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
                                   "[events.loop]\nsounds = ['music.ogg']\nload = 'stream'\n"
                                   "loop = true\n"
                                   "[events.part]\nsounds = ['music.ogg']\nload = 'stream'\n"
-                                  "loop = true\nloop_start = 5000\nloop_end = 20000\n");
+                                  "loop = true\nloop_start = 5000\nloop_end = 20000\n"
+                                  "[events.now]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "loop = true\nloop_start = 5000\nloop_end = 20000\n"
+                                  "loop_exit = 'now'\nloop_exit_fade = 0.02\n");
     host.streams.add("music.ogg", music);
     host.streams.set_mode(MemoryStreams::Mode::threaded);
     rkau_context_desc desc = host.context_desc();
@@ -299,7 +312,7 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     rkau_context* context = nullptr;
     REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
     REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
-    const std::vector<rkau_event_id> events = find_events(context, {"once", "loop", "part"});
+    const std::vector<rkau_event_id> events = find_events(context, {"once", "loop", "part", "now"});
 
     std::atomic<bool> stop{false};
     std::atomic<std::size_t> bad_samples{0};

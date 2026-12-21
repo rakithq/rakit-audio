@@ -531,3 +531,33 @@ write_float_wav("event_intro_loop", 2,
                 [tuple(quantize(value, 16) for value in
                        music[i if i < LOOP_END else i - LOOP_END + LOOP_START])
                  for i in range(36000)])
+
+
+# The end of a loop (docs/adr/0025). The same music, whose loop the game ends
+# after 40000 frames, in the second pass. "pass_end" plays the last 3000 frames
+# of the file after that pass. "now" crosses over to them at once in 480 frames.
+# Each golden starts 2400 frames before the change and ends with silence.
+WINDOW = 2400
+ENDED = 40000
+FADE = 480
+
+
+def loop_ending(samples, start, end, ended, fade):
+    """The two goldens for the frames `samples` of a file, as frame lists."""
+    silence = [(0.0, 0.0)] * WINDOW
+    last_pass = samples[end - WINDOW:end + 2 * WINDOW] + silence
+    place = start + (ended - end) % (end - start)
+    ending = samples[end:] + silence
+    at_once = samples[place - WINDOW:place]
+    for i in range(2 * WINDOW):
+        share = min((i + 1) / (fade + 1), 1.0)
+        loop = samples[place + i] if share < 1.0 else (0.0, 0.0)
+        at_once.append(tuple(a * (1.0 - share) + b * share
+                             for a, b in zip(loop, ending[i])))
+    return last_pass[:3 * WINDOW], at_once
+
+
+played = [tuple(quantize(value, 16) for value in frame) for frame in music]
+last_pass, at_once = loop_ending(played, LOOP_START, LOOP_END, ENDED, FADE)
+write_float_wav("event_loop_ending", 2, last_pass)
+write_float_wav("event_loop_ending_now", 2, at_once)
