@@ -13,6 +13,7 @@
 #include "core/plugins.hpp"
 #include "core/prepare.hpp"
 #include "core/stream_calls.hpp"
+#include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
 #include "core/vorbis_search.hpp"
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -215,6 +217,36 @@ void send_reads(StreamCalls& host, const StreamSlot& slot, StreamReader& reader)
     }
 }
 
+// Lets the ring start again with the bytes from `byte` to before `end`. The
+// host must use no block.
+void restart_ring(StreamSlot& slot, StreamReader& reader, std::uint64_t byte,
+                  std::uint64_t end) noexcept {
+    for (StreamBlock& block : slot.blocks) {
+        block.state.store(block_state::empty, std::memory_order_relaxed);
+    }
+    slot.start_block = 0;
+    slot.start_offset = 0;
+    reader.next_block = 0;
+    reader.next_offset = byte;
+    reader.pass_end = end;
+    reader.on_hold = false;
+}
+
+// Sets the frames of a play with no loop. Gives Prepare::failed for a start
+// after the end of the sound.
+std::expected<void, Prepare> set_frames_once(const SoundLength& length,
+                                             SourceStart& start) noexcept {
+    start.loop = false;
+    start.loop_start = 0;
+    start.loop_end = 0;
+    start.pass_end = length.frame_count;
+    if (start.first_frame > 0 && length.frame_count > 0 &&
+        start.first_frame >= length.frame_count) {
+        return std::unexpected(Prepare::failed);
+    }
+    return {};
+}
+
 // Sets the frames that a play of `range` plays of a sound of `length`.
 // `points` are the loop points of its file, and a loop has at least
 // `min_frames`. Gives the problem with the loop points, or Prepare::failed for
@@ -223,20 +255,23 @@ std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const Loo
                                                const SoundLength& length, std::uint64_t min_frames,
                                                SourceStart& start) noexcept {
     start.first_frame = frame_at(range.start_seconds, length.sample_rate);
-    start.pass_end = length.frame_count;
+    start.frame_count = length.frame_count;
+    const auto once = [&](LoopProblem problem) noexcept {
+        return set_frames_once(length, start).transform([problem] noexcept { return problem; });
+    };
     if (!range.loop) {
-        const bool after_end = start.first_frame > 0 && length.frame_count > 0 &&
-                               start.first_frame >= length.frame_count;
-        if (after_end) {
-            return std::unexpected(Prepare::failed);
-        }
-        return LoopProblem::none;
+        return once(LoopProblem::none);
     }
     const ResolvedLoop loop =
         resolve_loop(range.points.value_or(points), length.frame_count, min_frames);
+    start.loop = true;
     start.loop_start = loop.start;
     start.loop_end = loop.end < length.frame_count || length.frame_count == 0 ? loop.end : 0;
     start.pass_end = loop.end;
+    if (start.loop_end > 0 && start.first_frame >= loop.end) {
+        // It starts in the ending, which plays once.
+        return once(loop.problem);
+    }
     if (loop.end > 0 && start.first_frame >= loop.end) {
         // The place where the loop is after this time.
         start.first_frame =
@@ -244,6 +279,26 @@ std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const Loo
     }
     return loop.problem;
 }
+
+// The places of the decoder states in the memory of a stream. The search uses
+// the last two.
+constexpr std::size_t ending_state_index = 0;
+constexpr std::size_t loop_state_index = 1;
+constexpr std::size_t search_state_index = 2;
+
+// Marks the calls of the decoder plug-in of a stream, if it has one, on the
+// game thread.
+class PluginCall {
+  public:
+    explicit PluginCall(const StreamSlot& slot) noexcept {
+        if (slot.format == StreamFormat::plugin) {
+            call_.emplace(*slot.plugin);
+        }
+    }
+
+  private:
+    std::optional<DecoderType::GameCall> call_;
+};
 
 // Where a stream with no Vorbis decoder finds a frame: the byte in the file,
 // and the frames to drop from there.
@@ -269,6 +324,21 @@ FramePlace place_of(const StreamSlot& slot, std::uint64_t data_offset,
             std::min(data_offset + (frame / block_frames * slot.wav.block_align), slot.data_end),
         .skip = frame % block_frames,
     };
+}
+
+// Lets the ring start again with the ending, when the voice left its loop and
+// the host uses no block.
+void refill_ending(StreamSlot& slot, StreamReader& reader) noexcept {
+    if (slot.ring_use.load(std::memory_order_acquire) != RingUse::left) {
+        return;
+    }
+    reader.on_hold = true;
+    if (!slot.ending_goes_on || has_request(slot)) {
+        return;
+    }
+    reader.loop = false;
+    restart_ring(slot, reader, reader.ending_byte, slot.data_end);
+    slot.ring_use.store(RingUse::ending, std::memory_order_release);
 }
 
 } // namespace
@@ -323,6 +393,7 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
                                                         const PlayRange& range) noexcept {
     SourceStart start;
     start.kind = sound.kind;
+    start.loop = range.loop;
     const SoundLength length = sound.kind != SourceKind::stream ? length_of(sound) : SoundLength();
     // A sound in memory with no frames ends at once: it has no place for a
     // start or a loop. The length of a stream comes from its file.
@@ -380,10 +451,17 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
         reader.file_size = size;
         reader.pass_end = size;
         reader.loop = range.loop;
+        reader.start.loop = range.loop;
         StreamSlot& opened = memory_.streams[ticket.stream];
         opened.start_skip = 0;
         opened.loop_skip = 0;
         opened.loop_state = {};
+        opened.ending = nullptr;
+        opened.ending_goes_on = false;
+        opened.ending_frame = 0;
+        opened.ending_state = {};
+        opened.ring_use.store(RingUse::loop, std::memory_order_relaxed);
+        reader.ending = rakit::audio::find_ending(sound.endings, range.points);
         send_reads(*host_, memory_.streams[ticket.stream], reader);
     }
     if (reader.phase == StreamReader::Phase::playing) {
@@ -655,11 +733,28 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
     if (reader.range_step == RangeStep::ready) {
         return {};
     }
-    if (reader.range_step != RangeStep::refill) {
-        if (const std::expected<void, Prepare> found = slot.format == StreamFormat::vorbis
-                                                           ? find_vorbis_bytes(ticket)
-                                                           : find_bytes(slot, reader);
+    const bool vorbis = slot.format == StreamFormat::vorbis;
+    if (reader.range_step < RangeStep::ending) {
+        if (const std::expected<void, Prepare> found =
+                vorbis ? find_vorbis_loop(ticket) : find_loop(slot, reader);
             !found) {
+            return found;
+        }
+        const SourceStart& start = reader.start;
+        const bool can_have_ending =
+            start.loop && start.loop_end > 0 && start.loop_end != start.frame_count;
+        reader.range_step = can_have_ending ? RangeStep::ending : RangeStep::start;
+    }
+    if (reader.range_step < RangeStep::start) {
+        if (const std::expected<void, Prepare> prepared = prepare_ending(ticket); !prepared) {
+            return prepared;
+        }
+        reader.range_step = RangeStep::start;
+    }
+    if (reader.range_step == RangeStep::start) {
+        if (!vorbis) {
+            find_start(slot, reader);
+        } else if (const std::expected<void, Prepare> found = find_vorbis_start(ticket); !found) {
             return found;
         }
         reader.range_step = RangeStep::refill;
@@ -681,16 +776,8 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
     if (reader.start_byte >= first_end) {
         return std::unexpected(Prepare::failed);
     }
-    for (StreamBlock& block : slot.blocks) {
-        block.state.store(block_state::empty, std::memory_order_relaxed);
-    }
-    slot.start_block = 0;
-    slot.start_offset = 0;
-    reader.next_block = 0;
-    reader.next_offset = reader.start_byte;
-    reader.pass_end = first_end;
-    reader.on_hold = false;
     reader.range_step = RangeStep::ready;
+    restart_ring(slot, reader, reader.start_byte, first_end);
     send_reads(*host_, slot, reader);
     return {};
 }
@@ -738,7 +825,8 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
         return std::unexpected(problem.error());
     }
     reader.loop_problem = *problem;
-    if (slot.format == StreamFormat::vorbis && range.loop && reader.start.loop_end == 0 &&
+    reader.loop = reader.start.loop;
+    if (slot.format == StreamFormat::vorbis && reader.loop && reader.start.loop_end == 0 &&
         reader.search.cut()) {
         // The voice must not play the frames after the length.
         reader.start.loop_end = reader.start.pass_end;
@@ -754,14 +842,19 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
     return {};
 }
 
-std::expected<void, Prepare> SourcePool::find_vorbis_bytes(const SourceTicket& ticket) noexcept {
+std::span<std::byte> SourcePool::state_of(std::uint32_t stream, std::size_t index) const noexcept {
+    const std::size_t state_size = codec::VorbisDecoder::state_size();
+    return decoder_memory_of(stream)
+        .last(stream_state_memory_size())
+        .subspan(index * state_size, state_size);
+}
+
+std::expected<void, Prepare> SourcePool::find_vorbis_loop(const SourceTicket& ticket) noexcept {
     using RangeStep = StreamReader::RangeStep;
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
     const SourceStart& start = reader.start;
-    const std::size_t state_size = codec::VorbisDecoder::state_size();
-    const std::span<std::byte> loop_state =
-        decoder_memory_of(ticket.stream).last(3 * state_size).first(state_size);
+    const std::span<std::byte> loop_state = state_of(ticket.stream, loop_state_index);
     if (reader.range_step == RangeStep::loop_start) {
         if (start.loop_start > 0) {
             const std::expected<VorbisPlace, Prepare> place =
@@ -775,39 +868,251 @@ std::expected<void, Prepare> SourcePool::find_vorbis_bytes(const SourceTicket& t
         }
         reader.range_step = RangeStep::loop_end;
     }
-    if (reader.range_step == RangeStep::loop_end) {
-        if (start.loop_end > 0) {
-            // The pass ends after the packet of its last frame.
-            const std::expected<VorbisPlace, Prepare> last =
-                reader.search.find(reader.search_file, start.loop_end - 1, {});
-            if (!last) {
-                return std::unexpected(last.error());
-            }
-            reader.loop_end = last->end;
+    if (reader.range_step == RangeStep::loop_end && start.loop_end > 0) {
+        // The pass ends after the packet of its last frame.
+        const std::expected<VorbisPlace, Prepare> last =
+            reader.search.find(reader.search_file, start.loop_end - 1, {});
+        if (!last) {
+            return std::unexpected(last.error());
         }
-        reader.range_step = RangeStep::start;
-    }
-    reader.start_byte = slot.decoder.header_size();
-    if (start.first_frame > 0) {
-        // The state of the start goes into the decoder.
-        const std::span<std::byte> states = decoder_memory_of(ticket.stream).last(2 * state_size);
-        const std::expected<VorbisPlace, Prepare> place =
-            reader.search.find(reader.search_file, start.first_frame - 1, states.first(state_size));
-        if (!place) {
-            return std::unexpected(place.error());
-        }
-        reader.start_byte = place->offset;
-        slot.start_skip = place->skip;
-        slot.decoder.restore(states.first(state_size));
-    } else {
-        slot.decoder.restart();
+        reader.loop_end = last->end;
     }
     return {};
 }
 
-std::expected<void, Prepare> SourcePool::find_bytes(StreamSlot& slot,
-                                                    StreamReader& reader) noexcept {
-    SourceStart& start = reader.start;
+std::expected<void, Prepare> SourcePool::find_vorbis_start(const SourceTicket& ticket) noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    reader.start_byte = slot.decoder.header_size();
+    slot.start_skip = 0;
+    if (reader.start.first_frame == 0) {
+        slot.decoder.restart();
+        return {};
+    }
+    // The state of the start goes into the decoder.
+    const std::span<std::byte> state = state_of(ticket.stream, search_state_index);
+    const std::expected<VorbisPlace, Prepare> place =
+        reader.search.find(reader.search_file, reader.start.first_frame - 1, state);
+    if (!place) {
+        return std::unexpected(place.error());
+    }
+    reader.start_byte = place->offset;
+    slot.start_skip = place->skip;
+    slot.decoder.restore(state);
+    return {};
+}
+
+std::expected<void, Prepare> SourcePool::prepare_ending(const SourceTicket& ticket) noexcept {
+    using RangeStep = StreamReader::RangeStep;
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (reader.range_step != RangeStep::ending_kept) {
+        const std::expected<void, Prepare> read = read_ending(ticket);
+        if (!read && read.error() == Prepare::wait) {
+            return read;
+        }
+        if (reader.ending != nullptr && reader.ending->filler == &reader) {
+            reader.ending->filler = nullptr;
+        }
+        if (!read) {
+            // The host cannot read the ending, or it is broken: this play has
+            // none.
+            reader.ending = nullptr;
+            slot.ending_goes_on = false;
+        }
+        if (reader.range_step != RangeStep::ending) {
+            reader.range_step = RangeStep::ending_kept;
+        }
+    }
+    if (reader.range_step == RangeStep::ending_kept) {
+        // The next search and the start use the ring, which has the ending.
+        reader.on_hold = true;
+        if (has_request(slot)) {
+            return std::unexpected(Prepare::wait);
+        }
+        reader.search.forget_ring();
+    }
+    slot.ending = reader.ending;
+    return {};
+}
+
+std::expected<void, Prepare> SourcePool::read_ending(const SourceTicket& ticket) noexcept {
+    using RangeStep = StreamReader::RangeStep;
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (reader.range_step == RangeStep::ending) {
+        if (const std::expected<void, Prepare> found = find_ending(ticket); !found) {
+            return found;
+        }
+        if (reader.ending == nullptr || reader.ending->ready) {
+            return {};
+        }
+        reader.range_step = RangeStep::ending_start;
+    }
+    if (reader.range_step == RangeStep::ending_start) {
+        if (const std::expected<void, Prepare> started = start_keep(ticket); !started) {
+            return started;
+        }
+        reader.range_step = RangeStep::keep_ending;
+    }
+    return keep_ending(ticket);
+}
+
+std::expected<void, Prepare> SourcePool::find_ending(const SourceTicket& ticket) noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    const std::uint64_t first_frame = reader.start.loop_end;
+    // The frames of the ending, or 0 when they are not known.
+    const std::uint64_t frame_count =
+        reader.start.frame_count > 0 ? reader.start.frame_count - first_frame : 0;
+    const StreamEnding* ending = reader.ending;
+    if (ending != nullptr && ending->filler != nullptr && ending->filler != &reader) {
+        // Another play gets the frames.
+        return std::unexpected(Prepare::wait);
+    }
+    if (ending != nullptr && ending->ready &&
+        (ending->first_frame != first_frame || ending->channel_count != slot.channel_count ||
+         ending->sample_rate != slot.sample_rate || ending->file_size != reader.file_size)) {
+        // The frames are from another file: this play reads its ending late.
+        reader.ending = nullptr;
+        ending = nullptr;
+    }
+    std::uint64_t kept = 0;
+    if (ending != nullptr && ending->ready) {
+        kept = ending->frames;
+    } else if (ending != nullptr) {
+        kept = ending->samples.size() / slot.channel_count;
+        kept = frame_count > 0 ? std::min(kept, frame_count) : kept;
+        reader.ending->filler = &reader;
+        reader.ending->first_frame = first_frame;
+        reader.ending->frames = static_cast<std::uint32_t>(kept);
+    }
+    slot.ending_frame = first_frame + kept;
+    slot.ending_goes_on = ending != nullptr && ending->ready
+                              ? !ending->whole
+                              : frame_count == 0 || kept < frame_count;
+    if (!slot.ending_goes_on) {
+        return {};
+    }
+    if (slot.format == StreamFormat::vorbis) {
+        const std::span<std::byte> state = state_of(ticket.stream, ending_state_index);
+        const std::expected<VorbisPlace, Prepare> place =
+            reader.search.find(reader.search_file, slot.ending_frame, state);
+        if (!place) {
+            return std::unexpected(place.error());
+        }
+        reader.ending_byte = place->offset;
+        slot.ending_skip = place->skip;
+        slot.ending_state = state;
+    } else {
+        const FramePlace place = place_of(slot, reader.data_offset, slot.ending_frame);
+        reader.ending_byte = place.byte;
+        slot.ending_skip = place.skip;
+    }
+    slot.ending_goes_on = reader.ending_byte < slot.data_end;
+    return {};
+}
+
+std::expected<void, Prepare> SourcePool::start_keep(const SourceTicket& ticket) noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    reader.on_hold = true;
+    if (has_request(slot)) {
+        return std::unexpected(Prepare::wait);
+    }
+    // As a play that starts at the ending.
+    const std::uint64_t first_frame = reader.ending->first_frame;
+    std::uint64_t byte = 0;
+    if (slot.format == StreamFormat::vorbis) {
+        const std::span<std::byte> state = state_of(ticket.stream, search_state_index);
+        const std::expected<VorbisPlace, Prepare> place =
+            reader.search.find(reader.search_file, first_frame - 1, state);
+        if (!place) {
+            return std::unexpected(place.error());
+        }
+        byte = place->offset;
+        slot.start_skip = place->skip;
+        slot.decoder.restore(state);
+    } else {
+        const FramePlace place = place_of(slot, reader.data_offset, first_frame - 1);
+        byte = place.byte;
+        slot.start_skip = place.skip;
+    }
+    reader.filled = 0;
+    if (byte >= slot.data_end) {
+        // The file is shorter than it tells: it has no ending.
+        reader.filler = VoiceSource();
+        reader.ending->frames = 0;
+        slot.ending_goes_on = false;
+        return {};
+    }
+    restart_ring(slot, reader, byte, slot.data_end);
+    SourceStart start = reader.start;
+    start.kind = SourceKind::stream;
+    start.stream = &slot;
+    start.loop_start = 0;
+    start.loop_end = 0;
+    start.pass_end = start.frame_count;
+    const PluginCall call(slot);
+    reader.filler.start(start, false, first_frame, false);
+    return {};
+}
+
+std::expected<void, Prepare> SourcePool::keep_ending(const SourceTicket& ticket) noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    StreamEnding& ending = *reader.ending;
+    SourceBuffer buffer;
+    bool ended = false;
+    bool sent = false;
+    while (reader.filled < ending.frames && !ended) {
+        const std::uint32_t wanted =
+            std::min(ending.frames - reader.filled, SourceBuffer::max_advance);
+        std::uint32_t count = 0;
+        {
+            const PluginCall call(slot);
+            const SourceRead read = reader.filler.read(buffer, wanted);
+            count = std::min(read.frames, wanted);
+            ended = read.ended && count == read.frames;
+            reader.filler.advance(buffer, count);
+        }
+        float* kept =
+            ending.samples.subspan(std::size_t{reader.filled} * slot.channel_count).data();
+        for (std::uint32_t frame = 0; frame < count; ++frame) {
+            kept[0] = std::span(buffer.left)[frame + 1];
+            kept[slot.channel_count - 1] = std::span(buffer.right)[frame + 1];
+            kept += slot.channel_count;
+        }
+        reader.filled += count;
+        if (count > 0) {
+            sent = false;
+        } else if (!ended) {
+            // A host can complete the reads inside the call.
+            if (sent) {
+                return std::unexpected(Prepare::wait);
+            }
+            send_reads(*host_, slot, reader);
+            sent = true;
+        }
+    }
+    if (reader.filler.failed()) {
+        return std::unexpected(Prepare::failed);
+    }
+    if (reader.filled < ending.frames) {
+        // Only the decoder knew the length of the sound.
+        ending.frames = reader.filled;
+        slot.ending_goes_on = false;
+    }
+    ending.whole = !slot.ending_goes_on;
+    ending.channel_count = slot.channel_count;
+    ending.sample_rate = slot.sample_rate;
+    ending.file_size = reader.file_size;
+    ending.ready = true;
+    return {};
+}
+
+std::expected<void, Prepare> SourcePool::find_loop(StreamSlot& slot,
+                                                   StreamReader& reader) noexcept {
+    const SourceStart& start = reader.start;
     const std::uint64_t data_offset = reader.loop_start;
     reader.data_offset = data_offset;
     const FramePlace loop = place_of(slot, data_offset, start.loop_start);
@@ -826,9 +1131,14 @@ std::expected<void, Prepare> SourcePool::find_bytes(StreamSlot& slot,
     if (reader.loop && reader.loop_start >= reader.loop_end) {
         return std::unexpected(Prepare::failed);
     }
+    return {};
+}
+
+void SourcePool::find_start(StreamSlot& slot, StreamReader& reader) noexcept {
+    SourceStart& start = reader.start;
     // The voice reads one frame more when it starts in the middle.
     const auto first_place = [&] noexcept {
-        return place_of(slot, data_offset,
+        return place_of(slot, reader.data_offset,
                         start.first_frame - std::min<std::uint64_t>(start.first_frame, 1));
     };
     FramePlace first = first_place();
@@ -840,7 +1150,6 @@ std::expected<void, Prepare> SourcePool::find_bytes(StreamSlot& slot,
     }
     reader.start_byte = first.byte;
     slot.start_skip = first.skip;
-    return {};
 }
 
 void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noexcept {
@@ -875,6 +1184,11 @@ void SourcePool::release(SourceTicket& ticket) noexcept {
         return;
     }
     StreamReader& reader = memory_.readers[ticket.stream];
+    if (reader.ending != nullptr && reader.ending->filler == &reader) {
+        // The next play gets the frames.
+        reader.ending->filler = nullptr;
+    }
+    reader.ending = nullptr;
     if (reader.phase == StreamReader::Phase::reserved) {
         reader.phase = StreamReader::Phase::free;
         reader.next_free = first_free_stream_;
@@ -897,6 +1211,7 @@ void SourcePool::update() noexcept {
         const auto stream = static_cast<std::uint32_t>(index);
         if (reader.phase == StreamReader::Phase::opening ||
             reader.phase == StreamReader::Phase::playing) {
+            refill_ending(memory_.streams[index], reader);
             send_reads(*host_, memory_.streams[index], reader);
         } else if (reader.phase == StreamReader::Phase::closing &&
                    !has_request(memory_.streams[index])) {

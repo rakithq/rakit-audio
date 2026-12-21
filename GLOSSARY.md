@@ -67,8 +67,12 @@ The play position at which a play starts, when it is not the first frame.
 _Avoid_: Offset, seek
 
 **Loop points**:
-The first frame of a loop, and the frame after its last one. The sound before the loop is the intro, which plays once.
+The first frame of a loop, and the frame after its last one. The sound before the loop is the intro, which plays once, and the sound after it is the ending.
 _Avoid_: Loop region, loop markers
+
+**Ending**:
+The part of a sound after its loop end. It plays once, after the game ends the loop.
+_Avoid_: Outro, tail, release
 
 **Notification**:
 A message from the library to the game, delivered on the game thread inside the update: "ended", "marker reached" or "marker end".

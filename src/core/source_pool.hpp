@@ -7,6 +7,7 @@
 #include "core/plugins.hpp"
 #include "core/prepare.hpp"
 #include "core/stream_calls.hpp"
+#include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
 #include "core/stream_window.hpp"
 #include "core/voice_source.hpp"
@@ -65,6 +66,10 @@ struct StreamReader {
         frames,
         loop_start,
         loop_end,
+        ending,
+        ending_start,
+        keep_ending,
+        ending_kept,
         start,
         refill,
         ready,
@@ -86,6 +91,13 @@ struct StreamReader {
     // The start of the samples or of the encoded audio.
     std::uint64_t data_offset = 0;
     VorbisSearch search;
+    // The ending of the loop that plays share, or null, and the byte of the
+    // first frame after the ones that it has.
+    StreamEnding* ending = nullptr;
+    std::uint64_t ending_byte = 0;
+    // Decodes the frames of the ending on the game thread.
+    VoiceSource filler;
+    std::uint32_t filled = 0;
     // The file for a search. It has no host before the search starts.
     StreamFile search_file;
 };
@@ -95,10 +107,11 @@ struct StreamReader {
 using StreamWarning = void (*)(void* user_data, std::string_view path,
                                std::string_view message) noexcept;
 
-// The memory for the decoder states of a stream: one at the loop start, which
-// the voice uses, and two for the search.
+// The memory for the decoder states of a stream: one after the kept frames of
+// the ending and one at the loop start, which the voice uses, and two for the
+// search.
 [[nodiscard]] inline std::size_t stream_state_memory_size() noexcept {
-    constexpr std::size_t state_count = 3;
+    constexpr std::size_t state_count = 4;
     return state_count * codec::VorbisDecoder::state_size();
 }
 
@@ -203,9 +216,26 @@ class SourcePool {
     [[nodiscard]] std::expected<void, Prepare> find_frames(const SourceTicket& ticket,
                                                            const PlayRange& range) noexcept;
     [[nodiscard]] std::expected<void, Prepare>
-    find_vorbis_bytes(const SourceTicket& ticket) noexcept;
-    [[nodiscard]] static std::expected<void, Prepare> find_bytes(StreamSlot& slot,
-                                                                 StreamReader& reader) noexcept;
+    find_vorbis_loop(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare>
+    find_vorbis_start(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] static std::expected<void, Prepare> find_loop(StreamSlot& slot,
+                                                                StreamReader& reader) noexcept;
+    static void find_start(StreamSlot& slot, StreamReader& reader) noexcept;
+    // Finds the ending of the loop, and gets its first frames into memory when
+    // no play did it before. Gives Prepare::wait while it reads.
+    [[nodiscard]] std::expected<void, Prepare> prepare_ending(const SourceTicket& ticket) noexcept;
+    // prepare_ending(), up to the end of the reads.
+    [[nodiscard]] std::expected<void, Prepare> read_ending(const SourceTicket& ticket) noexcept;
+    // The steps of read_ending(): the byte after the kept frames, the start of
+    // the ring at the ending, and its frames.
+    [[nodiscard]] std::expected<void, Prepare> find_ending(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> start_keep(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> keep_ending(const SourceTicket& ticket) noexcept;
+    // The decoder state with the index `index` of a stream: see
+    // stream_state_memory_size().
+    [[nodiscard]] std::span<std::byte> state_of(std::uint32_t stream,
+                                                std::size_t index) const noexcept;
     [[nodiscard]] std::span<std::byte> decoder_memory_of(std::uint32_t stream) const noexcept {
         return memory_.stream_decoders.subspan(std::size_t{stream} * memory_.stream_decoder_stride,
                                                memory_.stream_decoder_stride);

@@ -159,6 +159,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.phase = InstancePhase::playing;
     instance.start_sent = false;
     instance.stop_requested = false;
+    instance.loop_end_requested = false;
     instance.stop_fade = StopFade{};
     instance.fade_frames = 0;
     instance.voice = VoiceState::is_virtual;
@@ -187,6 +188,20 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
     }
     request_stop(static_cast<std::uint32_t>(*instance - instances_.data()),
                  event_fade ? (*instance)->start.fade_out_frames : fade_frames);
+    return {};
+}
+
+std::expected<void, Error> InstancePool::end_loop(std::uint64_t handle) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
+    }
+    if ((*instance)->phase == InstancePhase::stopping) {
+        // The fade out ends the instance in its loop.
+        return {};
+    }
+    (*instance)->loop_end_requested = true;
+    add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
     return {};
 }
 
@@ -630,7 +645,6 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     VoiceStart start = voice_values(instance);
     start.source = *source;
     start.fade_in_frames = plan.fade_in_frames;
-    start.loop = plan.range.loop;
     start.real = real;
     start.paused = instance.paused;
     // A stream reads its markers when it opens.
@@ -757,6 +771,22 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         if (started != PendingStep::done || !is_live(instance)) {
             return started;
         }
+    }
+    if (instance.loop_end_requested) {
+        Command command;
+        const VoicePlan& plan = instance.start.voice;
+        const auto fade_frames = [&plan](double rate) noexcept {
+            return static_cast<std::uint32_t>(std::llround(plan.loop_exit_fade_seconds * rate));
+        };
+        command.type = CommandType::end_loop;
+        command.voice = index;
+        command.exits_now = plan.loop_exit == LoopExit::now;
+        command.cross_frames = fade_frames(instance.sound_rate);
+        command.fade_frames = fade_frames(sample_rate_);
+        if (!commands_->push(command)) {
+            return PendingStep::queue_full;
+        }
+        instance.loop_end_requested = false;
     }
     if (instance.stop_requested) {
         if (!commands_->push(

@@ -15,7 +15,9 @@ Outputs, for each fixture NAME:
   at the sample rate of the file.
 
 It also makes event_vorbis_loop_point.wav and event_vorbis_intro_loop.wav: what
-a looped event must play around its loop point.
+a looped event must play around its loop point. And it makes
+event_vorbis_loop_ending.wav and event_vorbis_loop_ending_now.wav: what an event
+must play when its loop ends.
 """
 
 import math
@@ -199,3 +201,25 @@ played = decode("vorbis_intro_loop", 2, RATE, write=False)
 write_float_wav(FOLDER / "event_vorbis_intro_loop.wav", 2, RATE,
                 played[2 * (INTRO + LOOP - WINDOW):2 * (INTRO + LOOP)] +
                 played[2 * INTRO:2 * (INTRO + WINDOW)])
+
+
+# The end of the loop (docs/adr/0025), which the game ends after 100000 frames,
+# in the second pass. The goldens hold the 2400 frames before the change and the
+# 2400 after it: with "pass_end" at the end of the pass, and with "now" at once,
+# with a crossfade of 480 frames.
+def frames_of(first, count):
+    return played[2 * first:2 * (first + count)]
+
+
+END = INTRO + LOOP
+PLACE = 100000 - LOOP
+FADE = 480
+write_float_wav(FOLDER / "event_vorbis_loop_ending.wav", 2, RATE,
+                frames_of(END - WINDOW, 2 * WINDOW))
+crossed = []
+for i in range(WINDOW):
+    share = min((i + 1) / (FADE + 1), 1.0)
+    crossed += [a * (1.0 - share) + b * share
+                for a, b in zip(frames_of(PLACE + i, 1), frames_of(END + i, 1))]
+write_float_wav(FOLDER / "event_vorbis_loop_ending_now.wav", 2, RATE,
+                frames_of(PLACE - WINDOW, WINDOW) + crossed)

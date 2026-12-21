@@ -259,6 +259,8 @@ class Context {
     }
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
+    // Game thread: ends the loop of an instance (rkau_instance_end_loop).
+    [[nodiscard]] std::expected<void, Error> end_instance_loop(std::uint64_t instance) noexcept;
     // Game thread: pauses or resumes an instance (rkau_instance_set_paused).
     [[nodiscard]] std::expected<void, Error> set_instance_paused(std::uint64_t instance,
                                                                  bool paused) noexcept;

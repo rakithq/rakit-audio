@@ -16,6 +16,8 @@ struct LoopPoints {
     // The frame after the last one of the loop, or 0 for the end of the
     // sound.
     std::uint64_t end = 0;
+
+    friend bool operator==(const LoopPoints&, const LoopPoints&) = default;
 };
 
 // Which part of its sound a play plays.

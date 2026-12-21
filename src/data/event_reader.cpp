@@ -680,6 +680,21 @@ std::expected<void, Error> read_sound_sets(const TomlValue& table, EventDefiniti
     return {};
 }
 
+// Reads a number from `lowest` to `highest` into `out`, or gives an error.
+void read_number_in(const TomlValue& value, double lowest, double highest,
+                    std::string_view range_text, double& out, Reporter& reporter) noexcept {
+    double number = 0.0;
+    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
+        reporter.error(value.position, MessageBuilder()
+                                           .append("'")
+                                           .append(value.key)
+                                           .append("' must be a number from ")
+                                           .append(range_text));
+        return;
+    }
+    out = number;
+}
+
 // Reads one key of the settings of an event. Gives false for a key that is
 // not a setting.
 bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& reporter) noexcept {
@@ -723,6 +738,15 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
             points.end = frame;
             settings.loop_points = points;
         }
+    } else if (key.key == "loop_exit") {
+        constexpr std::array<NamedValue<LoopExit>, 2> names = {
+            NamedValue<LoopExit>{.name = "pass_end", .value = LoopExit::pass_end},
+            NamedValue<LoopExit>{.name = "now", .value = LoopExit::now},
+        };
+        read_name(key, names, "'pass_end' or 'now'", settings.loop_exit, reporter);
+    } else if (key.key == "loop_exit_fade") {
+        read_number_in(key, 0.0, max_loop_exit_fade_seconds, "0 to 1",
+                       settings.loop_exit_fade_seconds, reporter);
     } else if (key.key == "priority") {
         std::uint32_t priority = 0;
         if (read_whole_number(key, max_priority, "0 to 255", priority, reporter)) {
@@ -745,21 +769,6 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         return false;
     }
     return true;
-}
-
-// Reads a number from `lowest` to `highest` into `out`, or gives an error.
-void read_number_in(const TomlValue& value, double lowest, double highest,
-                    std::string_view range_text, double& out, Reporter& reporter) noexcept {
-    double number = 0.0;
-    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
-        reporter.error(value.position, MessageBuilder()
-                                           .append("'")
-                                           .append(value.key)
-                                           .append("' must be a number from ")
-                                           .append(range_text));
-        return;
-    }
-    out = number;
 }
 
 // Reads a distance, more than 0, into `out`, or gives an error.
@@ -967,6 +976,30 @@ void check_loop_points(const TomlValue& table, const EventSettings& settings,
     }
 }
 
+// Warns about a key for the end of the loop that does nothing in `table`.
+void check_loop_exit(const TomlValue& table, const EventSettings& settings,
+                     const Reporter& reporter) noexcept {
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        const bool fade = key->key == "loop_exit_fade";
+        if (key->key != "loop_exit" && !fade) {
+            continue;
+        }
+        std::string_view missing;
+        if (!settings.loop) {
+            missing = "'loop = true'";
+        } else if (fade && settings.loop_exit != LoopExit::now) {
+            missing = "\"loop_exit = 'now'\"";
+        }
+        if (!missing.empty()) {
+            reporter.warning(key->key_position, MessageBuilder()
+                                                    .append("'")
+                                                    .append(key->key)
+                                                    .append("' does nothing with no ")
+                                                    .append(missing));
+        }
+    }
+}
+
 // Reads one [events.NAME] table into `event`.
 std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& event,
                                       EventFileDefinition& file, Reporter& reporter) noexcept {
@@ -1012,6 +1045,7 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
         }
     }
     check_loop_points(table, event.settings, reporter);
+    check_loop_exit(table, event.settings, reporter);
     // The curves name parameters, which can come later in the table.
     if (const std::expected<void, Error> read =
             read_param_tables(curves, sound_sets, event, file, reporter);

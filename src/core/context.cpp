@@ -378,6 +378,8 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .decoder_memory_size = decoder_slot_size(settings),
                   .plugins = &plugins_,
                   .plugin_slot_size = reader_slot_size(settings),
+                  .stream_ring_size =
+                      std::size_t{settings.stream_ring_blocks} * settings.stream_block_size,
               }),
       random_(settings.random_seed) {
     measure_pools();
@@ -673,6 +675,8 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
                     .loop = event_settings.loop,
                     .points = event_settings.loop_points,
                 },
+            .loop_exit = event_settings.loop_exit,
+            .loop_exit_fade_seconds = event_settings.loop_exit_fade_seconds,
             .bus = found_event.bus,
             // A new 3D instance is at 0,0,0 until set_instance_place().
             .spatial = found_event.spatial.enabled,
@@ -969,6 +973,13 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     return find_stop_fade(fade_seconds).and_then([&](StopRequest stop) noexcept {
         return instances_.stop(instance, stop.fade_frames, stop.event_fade);
     });
+}
+
+std::expected<void, Error> Context::end_instance_loop(std::uint64_t instance) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return instances_.end_loop(instance);
 }
 
 std::expected<void, Error> Context::set_instance_paused(std::uint64_t instance,

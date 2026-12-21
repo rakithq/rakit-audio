@@ -26,6 +26,16 @@ float ramp_value(float start, float end, std::uint32_t left, std::uint32_t frame
     return end + ((start - end) * static_cast<float>(left) / static_cast<float>(frames));
 }
 
+// The index of the first of `points` that a voice at `frame` still reaches. A
+// region that ends at `frame` is over.
+std::size_t first_marker_point(std::span<const MarkerPoint> points, std::uint64_t frame) noexcept {
+    const auto found =
+        std::ranges::partition_point(points, [frame](const MarkerPoint& point) noexcept {
+            return point.frame < frame || (point.frame == frame && point.end);
+        });
+    return static_cast<std::size_t>(found - points.begin());
+}
+
 } // namespace
 
 void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
@@ -113,6 +123,12 @@ void Mixer::play(VoiceSlot& slot) noexcept {
     }
     // A paused voice, and one on a paused bus, keeps its position.
     if (pause.frames > 0) {
+        if (voice.leaves_loop) {
+            leave_loop(slot);
+            if (!voice.active) {
+                return;
+            }
+        }
         VoiceTarget target = graph_->target(voice.bus);
         target.frames = pause.frames;
         target.voice_pause_start = pause.voice_pause_start;
@@ -131,6 +147,65 @@ void Mixer::play(VoiceSlot& slot) noexcept {
     } else if (voice.moves && (silent || voice.presence_level == 0)) {
         finish_move(slot);
     }
+}
+
+void Mixer::leave_loop(VoiceSlot& slot) noexcept {
+    Voice& voice = slot.voice;
+    voice.leaves_loop = false;
+    // A virtual voice gets a new source when it is real again.
+    const bool real = voice.presence != Presence::is_virtual;
+    const std::uint64_t loop_end = voice.sound_frames;
+    if (voice.exits_now && !voice.has_ending) {
+        if (!real || voice.exit_fade_frames == 0) {
+            finish(slot);
+        } else if (!voice.stopping) {
+            fade_out(voice, voice.exit_fade_frames);
+        }
+        return;
+    }
+    if (voice.sound != nullptr) {
+        // The source can go from the loop to the ending, and the loop of the
+        // mix over decoded samples stays short.
+        voice.frame = voice.position >> position_fraction_bits;
+        voice.position &= position_fraction_mask;
+        SourceStart source;
+        source.decoded = voice.sound;
+        source.loop_start = voice.loop_start;
+        source.loop_end = loop_end;
+        source.pass_end = loop_end;
+        voice.source.start(source, true, voice.frame, voice.later_pass);
+        voice.sound = nullptr;
+    }
+    // The points up to the loop end are the same, so the next one stays.
+    voice.markers = voice.all_markers;
+    voice.marker_passes = 0;
+    set_next_marker(voice, voice.next_marker);
+    if (voice.exits_now) {
+        if (real) {
+            voice.source.cross_to_ending(loop_end,
+                                         static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                                             voice.cross_frames, voice.frame_count - loop_end)));
+        }
+        skip_markers(voice, loop_end);
+        voice.frame = loop_end + voice.behind;
+    } else if (real) {
+        // The frame of a stream of an unknown length went on over the loops.
+        voice.frame = play_position(voice) >> position_fraction_bits;
+        const std::uint64_t length = voice.source.sound_length();
+        voice.source.leave_loop(voice.frame,
+                                loop_end == Voice::unknown_length && length > 0 ? length : loop_end,
+                                voice.behind);
+    }
+    voice.loop = false;
+    voice.sound_frames = voice.frame_count;
+}
+
+void Mixer::fade_out(Voice& voice, std::uint32_t frames) noexcept {
+    voice.ramp_start = voice.fade;
+    voice.ramp_end = 0.0F;
+    voice.ramp_frames = frames;
+    voice.ramp_left = frames;
+    voice.stopping = true;
 }
 
 void Mixer::step_pause(Voice& voice, VoiceTarget& target) const noexcept {
@@ -197,6 +272,12 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
         return;
     }
     Voice& voice = slot.voice;
+    if (voice.leaves_loop) {
+        leave_loop(slot);
+        if (!voice.active) {
+            return;
+        }
+    }
     voice.played = true;
     voice.in_place = false;
     if (voice.ramp_left > 0) {
@@ -272,6 +353,11 @@ void Mixer::apply(const Command& command) noexcept {
     }
     if (command.type == CommandType::stop) {
         stop(slot, command);
+    } else if (command.type == CommandType::end_loop) {
+        voice.leaves_loop = voice.loop;
+        voice.exits_now = command.exits_now;
+        voice.cross_frames = command.cross_frames;
+        voice.exit_fade_frames = command.fade_frames;
     } else if (command.type == CommandType::set_values) {
         set_values(slot, command.start);
     } else if (command.type == CommandType::set_voice_paused) {
@@ -312,7 +398,9 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .stopping = false,
         .waits = start.paused || graph_->is_paused(start.bus),
         .paused = start.paused,
-        .loop = start.loop,
+        .loop = source.loop,
+        .leaves_loop = false,
+        .exits_now = false,
         .active = true,
         .presence = start.real ? Presence::real : Presence::is_virtual,
         .late = false,
@@ -321,6 +409,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .bus = start.bus,
         .source = VoiceSource(),
         .markers = start.markers,
+        .all_markers = start.markers,
         .next_marker = 0,
         .next_marker_frame = Voice::no_marker,
         .loop_marker = 0,
@@ -330,6 +419,12 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
                             ? Voice::unknown_length
                             : source.pass_end,
         .loop_start = source.loop_start,
+        .frame_count = source.frame_count == 0 && source.kind == SourceKind::stream
+                           ? Voice::unknown_length
+                           : source.frame_count,
+        .has_ending = has_ending(source),
+        .cross_frames = 0,
+        .exit_fade_frames = 0,
         .first_frame = source.first_frame,
         .marker_passes = 0,
         .later_pass = false,
@@ -349,7 +444,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
     if (start.real) {
         voice.filter.start(static_cast<double>(start.low_pass_hz),
                            static_cast<double>(start.high_pass_hz), sample_rate_, ramp_frames_);
-        voice.source.start(source, start.loop, source.first_frame, false);
+        voice.source.start(source, source.loop, source.first_frame, false);
     }
     if (!voice.markers.empty()) {
         start_markers(voice, source.loop_end > 0);
@@ -368,11 +463,7 @@ void Mixer::stop(VoiceSlot& slot, const Command& command) noexcept {
     if (command.keeps_shorter_fade && voice.stopping && voice.ramp_left <= fade_frames) {
         return;
     }
-    voice.ramp_start = voice.fade;
-    voice.ramp_end = 0.0F;
-    voice.ramp_frames = fade_frames;
-    voice.ramp_left = fade_frames;
-    voice.stopping = true;
+    fade_out(voice, fade_frames);
 }
 
 void Mixer::set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept {
@@ -701,7 +792,7 @@ std::uint64_t Mixer::play_position(const Voice& voice) noexcept {
         const std::uint64_t length = voice.source.sound_length();
         if (frame == Voice::unknown_length) {
             frame = voice.source.next_frame();
-        } else if (length > voice.loop_start && frame >= length) {
+        } else if (voice.loop && length > voice.loop_start && frame >= length) {
             frame = voice.loop_start + ((frame - voice.loop_start) % (length - voice.loop_start));
         }
     }
@@ -880,14 +971,8 @@ void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
 }
 
 void Mixer::start_markers(Voice& voice, bool loop_is_cut) noexcept {
-    // The points of a pass from `frame` on start at this index. A region that
-    // ends at `frame` is over.
     const auto first_point = [&voice](std::uint64_t frame) noexcept {
-        const auto found =
-            std::ranges::partition_point(voice.markers, [frame](const MarkerPoint& point) noexcept {
-                return point.frame < frame || (point.frame == frame && point.end);
-            });
-        return static_cast<std::size_t>(found - voice.markers.begin());
+        return first_marker_point(voice.markers, frame);
     };
     if (loop_is_cut) {
         // The loop goes back at its end, so it reaches no marker there. A
@@ -942,6 +1027,23 @@ void Mixer::send_jump(const Voice& voice) noexcept {
     });
     send_regions(voice, false, [&](std::uint64_t start, std::uint64_t end) noexcept {
         return start < target && end > target && end <= from;
+    });
+}
+
+void Mixer::skip_markers(Voice& voice, std::uint64_t ending) noexcept {
+    set_next_marker(voice, first_marker_point(voice.markers, ending));
+    if (!voice.played) {
+        // It starts in its ending.
+        voice.enters_regions = true;
+        voice.first_frame = ending;
+        return;
+    }
+    const std::uint64_t from = voice.frame;
+    send_regions(voice, true, [&](std::uint64_t start, std::uint64_t end) noexcept {
+        return start <= from && end > from && end <= ending;
+    });
+    send_regions(voice, false, [&](std::uint64_t start, std::uint64_t end) noexcept {
+        return start > from && start < ending && end > ending;
     });
 }
 

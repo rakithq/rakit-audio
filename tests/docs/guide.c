@@ -386,6 +386,11 @@ int main(int argc, char** argv) {
     check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
     /* doc-part-end */
 
+    /* doc-part: end-loop */
+    /* The level is done: the music plays its last bars, and ends. */
+    check(rkau_instance_end_loop(context, music_sound), "end loop");
+    /* doc-part-end */
+
     print_debug(context, master);
 
     /* The settings of the player: a little quieter, and mono. */

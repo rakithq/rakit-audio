@@ -199,7 +199,9 @@ German file. The loop goes on, so "bye" changes to French.
   place of a missing one.
 - With the load mode `stream`, the stream interface of the game opens the
   files, so it adds the folder of the language too. Each play opens its file
-  again, so a stream needs no call of `rkau_file_changed`.
+  again, so a stream needs no call of `rkau_file_changed`. Only a stream with
+  a part after its loop needs it, because the start of that part stays in
+  memory.
 - The markers of a WAV file come from the file of the language, so
   subtitles from markers follow the language too
   ([event files](event-files.md#markers)).

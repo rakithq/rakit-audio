@@ -51,6 +51,10 @@ class VorbisSearch {
     [[nodiscard]] std::expected<VorbisPlace, Prepare>
     find(const StreamFile& file, std::uint64_t frame, std::span<std::byte> out_state) noexcept;
 
+    // The ring has other bytes now: the search reads the ones that it needs
+    // again.
+    void forget_ring() noexcept { window_.start(0); }
+
   private:
     enum class Step : std::uint8_t { first_page, last_page, begin, near, walk };
 
@@ -65,6 +69,9 @@ class VorbisSearch {
     // Moves low_ near the last page that ends at or before `frame`.
     [[nodiscard]] std::expected<void, Prepare> go_near(const StreamFile& file,
                                                        std::uint64_t frame) noexcept;
+    // find(), up to its result.
+    [[nodiscard]] std::expected<VorbisPlace, Prepare>
+    walk_to(const StreamFile& file, std::uint64_t frame, std::span<std::byte> out_state) noexcept;
     // Puts the decoder at low_offset_, for the walk to the frame.
     [[nodiscard]] std::expected<void, Prepare> start_walk(const StreamFile& file) noexcept;
     // count_first_page(): adds the packet, which ended.

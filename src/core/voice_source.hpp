@@ -1,7 +1,7 @@
 // The voice source: where a voice gets its frames from. The mixer reads
-// decoded samples directly; a voice that decodes while it plays pulls its
-// frames in order from a voice source: a Vorbis or IMA ADPCM file in memory
-// (compressed) or a stream ring.
+// decoded samples directly, until their loop ends; each other voice pulls its
+// frames in order from a voice source: decoded samples, a Vorbis or IMA ADPCM
+// file in memory (compressed) or a stream ring.
 #pragma once
 
 #include "codec/ima_adpcm.hpp"
@@ -11,9 +11,11 @@
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/plugins.hpp"
+#include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -76,6 +78,8 @@ struct SoundData {
     std::span<const MarkerPoint> markers;
     // The loop points of the sound file. A stream reads them when it opens.
     LoopPoints loop;
+    // For stream: the endings of its loops.
+    StreamEnding* endings = nullptr;
 };
 
 // What the game thread gives to the audio thread to start a voice.
@@ -101,6 +105,10 @@ struct SourceStart {
     // before the end of the sound, else 0.
     std::uint64_t loop_start = 0;
     std::uint64_t loop_end = 0;
+    // The frames of the whole sound, or 0 when they are not known.
+    std::uint64_t frame_count = 0;
+    // False also for a play of a loop that starts in the ending of its sound.
+    bool loop = false;
 };
 
 // The sample rate of the frames of a source.
@@ -137,6 +145,17 @@ struct SourceStart {
         return source.plugin->info.frame_count;
     }
     return 0;
+}
+
+// Whether the sound of `source` goes on after the end of its loop. A stream
+// knows it from the kept frames of its ending, also when its file does not
+// tell its length.
+[[nodiscard]] inline bool has_ending(const SourceStart& source) noexcept {
+    if (source.kind != SourceKind::stream) {
+        return source.loop_end > 0;
+    }
+    const StreamEnding* const kept = source.stream->ending;
+    return source.stream->ending_goes_on || (kept != nullptr && kept->frames > 0);
 }
 
 // The sample rate and the frames of a sound that is not a stream.
@@ -178,6 +197,9 @@ struct SourceBuffer {
 
     std::array<float, 1 + max_advance + frames_ahead> left{};
     std::array<float, 1 + max_advance + frames_ahead> right{};
+    // The frames of the ending during a crossfade.
+    std::array<float, max_advance + frames_ahead> ending_left{};
+    std::array<float, max_advance + frames_ahead> ending_right{};
 };
 
 // What VoiceSource::read() put into the buffer.
@@ -211,6 +233,16 @@ class VoiceSource {
     // `buffer` that gave at least these frames.
     void advance(const SourceBuffer& buffer, std::uint32_t frames) noexcept;
 
+    // Lets the source leave its loop, whose pass ends at `loop_end`: it goes on
+    // to the end of its sound. `frame` is the play position, which is `behind`
+    // frames after the last advance(). The frames of the next pass that the
+    // source read already do not play, unless the play position is there.
+    void leave_loop(std::uint64_t frame, std::uint64_t loop_end, std::uint32_t behind) noexcept;
+    // Lets the source leave its loop at once: from the play position
+    // on, the loop crosses over in `cross_frames` frames to the ending, the
+    // frames from `ending` on.
+    void cross_to_ending(std::uint64_t ending, std::uint32_t cross_frames) noexcept;
+
     // The channels of the sound: 1 or 2, or 0 before the start.
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return channel_count_; }
 
@@ -241,6 +273,31 @@ class VoiceSource {
     // Reads up to `count` frames that follow each other into `left` and
     // `right`, and gives their count in `count`.
     [[nodiscard]] Read read_run(float* left, float* right, std::uint32_t& count) noexcept;
+    // Reads the next `count` frames of the crossfade, or its last ones, into
+    // `buffer` from the index `first` on. Gives their count in `count`.
+    [[nodiscard]] Read read_crossfade(SourceBuffer& buffer, std::uint32_t first,
+                                      std::uint32_t& count) noexcept;
+    // Reads `count` frames, with silence for the ones that the source does not
+    // have. Gives the count of the ones that it has.
+    std::uint32_t read_all(float* left, float* right, std::uint32_t count) noexcept;
+    // Reads `count` frames of the ending from the one of the crossfade on,
+    // and leaves the source after them. Gives the count of the ones that the
+    // ending has.
+    std::uint32_t read_ending(float* left, float* right, std::uint32_t count) noexcept;
+    // Goes on with the loop at `frame`, after read_ending().
+    void return_to_loop(std::uint64_t frame) noexcept;
+    // Lets a stream go to the frame `index` of its ending. It does not use the
+    // blocks of its loop any more.
+    void enter_ending(std::uint32_t index) noexcept;
+    // read_run() for the ending of a stream.
+    [[nodiscard]] Read read_stream_ending(float* left, float* right, std::uint32_t& count) noexcept;
+    void copy_ending(std::uint32_t index, std::uint32_t count, float* left,
+                     float* right) const noexcept;
+    // The share of the ending in the frame `index` of the crossfade.
+    [[nodiscard]] float ending_share(std::uint32_t index) const noexcept {
+        return std::min(static_cast<float>(index + 1) / static_cast<float>(cross_frames_ + 1),
+                        1.0F);
+    }
     // Drops the frames to skip of a source that gives single frames.
     [[nodiscard]] Read drop_frames() noexcept;
     // read_run() with no loop end before the end of the sound.
@@ -256,6 +313,8 @@ class VoiceSource {
     // left.
     [[nodiscard]] Read next_packet() noexcept;
     [[nodiscard]] Read next_file_packet() noexcept;
+    // Copies decoded samples.
+    [[nodiscard]] Read read_decoded(float* left, float* right, std::uint32_t& count) noexcept;
     [[nodiscard]] Read next_stream_packet() noexcept;
     [[nodiscard]] Read read_ima(Frame& out) noexcept;
     // Moves the reader of IMA ADPCM to `frame`.
@@ -285,6 +344,11 @@ class VoiceSource {
     // At the end of a pass: goes to the next pass when the source loops.
     // Gives Read::end when it does not, and Read::frame when it does.
     [[nodiscard]] Read next_pass() noexcept;
+    // Makes the decoder of a stream ready for the frame `frame`, which comes
+    // after `skip` frames of the bytes at the cursor. `state` is the state of
+    // a Vorbis decoder there, empty for the start of the audio.
+    void start_part(std::uint64_t frame, std::uint64_t skip,
+                    std::span<const std::byte> state) noexcept;
     // Moves the cursor to the end of the pass (for WAV bytes after the
     // samples). Gives Read::frame when it is there.
     [[nodiscard]] Read skip_to_pass_end() noexcept;
@@ -318,6 +382,20 @@ class VoiceSource {
     // The frame at which the first pass ended in a loop, or 0.
     std::uint64_t sound_length_ = 0;
 
+    // A stream leaves its loop at the end of the pass.
+    bool leaves_loop_ = false;
+    // The same, for the pass after the one that ends now.
+    bool leaves_next_pass_ = false;
+    // A stream plays the start of its ending from memory: its next frame.
+    bool plays_ending_ = false;
+    std::uint32_t ending_index_ = 0;
+
+    // The crossfade from the loop to the ending: its length (0 for none), its
+    // next frame, and the first frame of the ending.
+    std::uint32_t cross_frames_ = 0;
+    std::uint32_t cross_index_ = 0;
+    std::uint64_t ending_ = 0;
+
     // The frames that the source still drops after a seek.
     std::uint64_t skip_ = 0;
 
@@ -325,6 +403,9 @@ class VoiceSource {
     const float* const* packet_ = nullptr;
     std::uint32_t packet_frames_ = 0;
     std::uint32_t packet_index_ = 0;
+
+    // decoded
+    const codec::DecodedSound* decoded_ = nullptr;
 
     // vorbis
     codec::VorbisReader reader_;

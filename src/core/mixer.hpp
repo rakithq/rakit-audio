@@ -35,7 +35,7 @@ enum class Presence : std::uint8_t {
 // The state of one voice. Only the audio thread reads or writes it.
 struct Voice {
     // The decoded samples of the voice, or null for a voice that decodes
-    // while it plays: `source` then gives its frames.
+    // while it plays or that left its loop: `source` then gives its frames.
     const codec::DecodedSound* sound = nullptr;
     // The play position in frames of the sound, as a 32.32 fixed-point
     // number, and the step for each output frame.
@@ -71,6 +71,10 @@ struct Voice {
     // The game paused this voice itself, apart from its bus.
     bool paused = false;
     bool loop = false;
+    // The voice leaves its loop when it plays its next frame, as the last
+    // end_loop command told.
+    bool leaves_loop = false;
+    bool exits_now = false;
     bool active = false;
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
@@ -87,6 +91,8 @@ struct Voice {
     // The marker points of the sound, the index of the next one and its
     // frame (no_marker when there is none).
     std::span<const MarkerPoint> markers;
+    // The same with the points of the ending, which a loop does not reach.
+    std::span<const MarkerPoint> all_markers;
     std::uint32_t next_marker = 0;
     std::uint64_t next_marker_frame = no_marker;
     // The index of the first marker point of a later pass of a loop.
@@ -100,6 +106,14 @@ struct Voice {
     // plays the whole file.
     std::uint64_t sound_frames = 0;
     std::uint64_t loop_start = 0;
+    // The frames of the whole sound, or unknown_length.
+    std::uint64_t frame_count = 0;
+    // The sound has frames after the end of its loop.
+    bool has_ending = false;
+    // The lengths of an exit with exits_now: the crossfade in frames of the
+    // sound, and the fade out of a sound with no ending.
+    std::uint32_t cross_frames = 0;
+    std::uint32_t exit_fade_frames = 0;
     // The frame where the voice started.
     std::uint64_t first_frame = 0;
     // The passes of a loop that ended since the markers were last sent.
@@ -251,6 +265,11 @@ class Mixer {
     [[nodiscard]] bool is_stopped(const Voice& voice) const noexcept {
         return voice.waits || voice.pause_level == 0 || graph_->is_stopped(voice.bus);
     }
+    // Lets a voice leave its loop, before it plays its next frame. It ends a
+    // virtual voice that has no ending to go to.
+    void leave_loop(VoiceSlot& slot) noexcept;
+    // Starts a fade out of `frames` frames, 1 or more, which ends the voice.
+    static void fade_out(Voice& voice, std::uint32_t frames) noexcept;
     // Plays the block of an active voice, or moves a virtual one on.
     void play(VoiceSlot& slot) noexcept;
     // Moves a virtual voice `frames` frames on, as if it played them.
@@ -270,6 +289,10 @@ class Mixer {
     // Sends the ends of the regions that the jump of the loop leaves, then the
     // starts of the ones that it goes into.
     void send_jump(const Voice& voice) noexcept;
+    // Moves the markers of a voice that goes from its frame to its ending at
+    // `ending`: the ones between the two do not fire. The regions that it
+    // leaves end, and the ones that it goes into start.
+    void skip_markers(Voice& voice, std::uint64_t ending) noexcept;
     // Makes the marker point with the index `index` the next one.
     static void set_next_marker(Voice& voice, std::size_t index) noexcept;
     // Sends each marker point of `voice` up to `frame` to the marker queue.
