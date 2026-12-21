@@ -196,6 +196,10 @@ std::expected<void, Error> InstancePool::end_loop(std::uint64_t handle) noexcept
     if (!instance) {
         return std::unexpected(instance.error());
     }
+    if ((*instance)->phase == InstancePhase::stopping) {
+        // The fade out ends the instance in its loop.
+        return {};
+    }
     (*instance)->loop_end_requested = true;
     add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
     return {};

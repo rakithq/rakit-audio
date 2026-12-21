@@ -691,3 +691,58 @@ TEST_CASE("loop ending: an Ogg Vorbis file has no gap and no click at the end of
     check_golden("music.ogg", bytes, "now", 100000, 100000 - 2400,
                  "event_vorbis_loop_ending_now.wav", 2e-5F);
 }
+
+TEST_CASE("loop ending: an instance that fades out after a stop stays in its loop") {
+    const PlayedLoop loop{.start = 1000, .end = 3000};
+    for (const bool updates : {false, true}) {
+        const RangeContext range("ramp.wav", ramp_wav(9600), now_settings("decoded", loop, "0.01"));
+        REQUIRE(range.ok());
+        const std::vector<float> whole = range.whole(9600);
+        const rkau_instance instance = range.play_at(0.0);
+        static_cast<void>(range.render(1536));
+        REQUIRE(rkau_instance_stop(range.context, instance, 0.02F) == RKAU_OK);
+        if (updates) {
+            range.update();
+        }
+        CHECK(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        std::vector<float> wanted = played_part(whole, 1536, 960, loop);
+        for (std::size_t sample = 0; sample < wanted.size(); ++sample) {
+            // With the fade in of played_part() for a start in the middle.
+            const std::size_t frame = sample / 2;
+            const float in = std::min(static_cast<float>(frame + 1) / 240.0F, 1.0F);
+            wanted[sample] *= static_cast<float>(959 - frame) / 960.0F / in;
+        }
+        CHECK(max_difference(range.render(960), wanted) < 1e-5F);
+        static_cast<void>(range.render(1));
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+    }
+}
+
+TEST_CASE("loop ending: a paused instance crosses over to its ending after the resume") {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                                 now_settings(mode, loop, "0.01"));
+        REQUIRE(range.ok());
+        const std::vector<float> whole = range.whole(6000);
+        const rkau_instance instance = range.play_at(0.0);
+        static_cast<void>(range.render(2048));
+        REQUIRE(rkau_instance_set_paused(range.context, instance, 1) == RKAU_OK);
+        range.update();
+        static_cast<void>(range.render(1024));
+        const double paused_at = range.position(instance);
+        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        static_cast<void>(range.render(1024));
+        CHECK(range.position(instance) == paused_at);
+        REQUIRE(rkau_instance_set_paused(range.context, instance, 0) == RKAU_OK);
+        range.update();
+        const std::vector<float> played = range.render(6000 - 4321);
+        // The ending, after the crossfade and the ramp of the resume.
+        const std::vector<float> rest(played.begin() + 1024, played.end());
+        const std::vector<float> wanted(whole.begin() + ((4321 + 512) * 2), whole.end());
+        CHECK(max_difference(rest, wanted) < range_tolerance);
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+    }
+}
