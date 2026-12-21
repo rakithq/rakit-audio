@@ -852,7 +852,7 @@ void InstancePool::find_playing_buses(std::span<bool> playing,
     for (const Instance& instance : instances_) {
         if (instance.phase == InstancePhase::playing && instance.start_sent &&
             instance.voice == VoiceState::real && !is_paused(instance) &&
-            bus_gains[instance.start.voice.bus] > 0.0F) {
+            bus_gains[instance.start.voice.bus] >= quietest_gain) {
             playing[instance.start.voice.bus] = true;
         }
     }

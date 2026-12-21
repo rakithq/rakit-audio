@@ -314,13 +314,17 @@ TEST_CASE("player volume of a bus that a reload removes is back with the bus") {
     REQUIRE(set_volume(context, "sfx", 0.25F) == RKAU_OK);
     context.update();
     REQUIRE(change_file(context, "mix.toml", "[bus.other]\n") == RKAU_OK);
-    REQUIRE(context.play("one") != 0);
+    const rkau_instance one = context.play("one");
     CHECK(near(settled_level(context), 1.0));
     // A change while the bus is away counts too.
     REQUIRE(rkau_bus_set_volume(context.get(), sfx, 0.5F) == RKAU_OK);
     CHECK(near(settled_level(context), 1.0));
     REQUIRE(change_file(context, "mix.toml", "[bus.other]\n[bus.sfx]\n") == RKAU_OK);
-    CHECK(near(settled_level(context), 0.5));
+    // The bus starts at its player volume, with no ramp.
+    REQUIRE(rkau_instance_stop(context.get(), one, 0.0F) == RKAU_OK);
+    REQUIRE(context.play("one") != 0);
+    context.update();
+    CHECK(context.render_left(1000) == std::vector<float>(1000, 0.5F));
 }
 
 TEST_CASE("player volume rejects bad arguments and changes nothing") {
@@ -346,6 +350,52 @@ TEST_CASE("player volume rejects bad arguments and changes nothing") {
     CHECK(rkau_bus_set_volume(empty.get(), 2, 0.5F) == RKAU_ERROR_INVALID_ARGUMENT);
 }
 
+TEST_CASE("player volume works on what the bus sends to another bus") {
+    MixContext context;
+    load(context, "[bus.hall]\n[bus.sfx]\n[bus.sfx.sends]\nhall = -6\n");
+    REQUIRE(context.play("one") != 0);
+    CHECK(near(settled_level(context), 1.0 + gain_of(-6.0)));
+    REQUIRE(set_volume(context, "sfx", 0.5F) == RKAU_OK);
+    CHECK(near(settled_level(context), 0.5 * (1.0 + gain_of(-6.0))));
+}
+
+TEST_CASE("player volume of a parent works on what its children send past it") {
+    MixContext context;
+    load(context, "[bus.hall]\n[bus.dialog]\n[bus.sfx]\n[bus.steps]\nparent = 'sfx'\n"
+                  "[bus.steps.sends]\nhall = -6\n[bus.other]\n"
+                  "[[ducking]]\nwhen = 'sfx'\ntarget = 'other'\namount_db = 20\n"
+                  "attack_ms = 0\nrelease_ms = 0\n");
+    REQUIRE(context.load_events("[events.quiet]\nsounds = ['one.wav']\nvolume_db = -20\n"
+                                "bus = 'other'\n",
+                                "other.toml") == RKAU_OK);
+    const rkau_instance deep = context.play("deep");
+    context.update();
+    context.skip(1000);
+    REQUIRE(set_volume(context, "sfx", 0.5F) == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render_left(1200);
+    const float top = 1.0F + static_cast<float>(gain_of(-6.0));
+    CHECK(largest_step(top, samples) <= top / static_cast<float>(volume_ramp_frames));
+    CHECK(near(static_cast<double>(samples.back()), 0.5 * static_cast<double>(top)));
+    // At 0 the bus is silent, so its sounds are virtual and duck no bus.
+    REQUIRE(set_volume(context, "sfx", 0.0F) == RKAU_OK);
+    REQUIRE(context.play("quiet") != 0);
+    static_cast<void>(settled_level(context));
+    CHECK(near(settled_level(context), gain_of(-20.0)));
+    CHECK(state_of(context, deep) == RKAU_INSTANCE_STATE_VIRTUAL);
+}
+
+TEST_CASE("player volume works one time on a send to a bus with the same parent") {
+    MixContext context;
+    load(context, "[bus.sfx]\n[bus.hall]\nparent = 'sfx'\n[bus.steps]\nparent = 'sfx'\n"
+                  "[bus.steps.sends]\nhall = -6\n");
+    REQUIRE(context.play("deep") != 0);
+    REQUIRE(set_volume(context, "sfx", 0.5F) == RKAU_OK);
+    REQUIRE(set_volume(context, "master", 0.5F) == RKAU_OK);
+    REQUIRE(set_volume(context, "hall", 0.5F) == RKAU_OK);
+    CHECK(near(settled_level(context), 0.25 * (1.0 + (0.5 * gain_of(-6.0)))));
+}
+
 TEST_CASE("player volumes that find a full command queue go at a later update") {
     MixContext context(2, 2);
     load(context, "[bus.sfx]\n[bus.a]\n[bus.b]\n[bus.c]\n");
@@ -364,7 +414,7 @@ TEST_CASE("player volumes that find a full command queue go at a later update") 
     CHECK(near(settled_level(context), 0.25));
 }
 
-TEST_CASE("a muted stream ducks no other bus") {
+TEST_CASE("a stream on a bus with the player volume 0 ducks no other bus") {
     MixContext context;
     context.host.streams.add("talk.wav", constant_wav(0.5, 480000));
     load(context, "[bus.sfx]\n[bus.voices]\n[bus.dialog]\nparent = 'voices'\n"
@@ -380,6 +430,10 @@ TEST_CASE("a muted stream ducks no other bus") {
     REQUIRE(set_volume(context, "voices", 0.0F) == RKAU_OK);
     static_cast<void>(settled_level(context));
     CHECK(near(settled_level(context), 1.0));
+    // Under -80 dB no one hears it, as for a sound that becomes virtual.
+    REQUIRE(set_volume(context, "voices", 0.00005F) == RKAU_OK);
+    static_cast<void>(settled_level(context));
+    CHECK(near(settled_level(context), 1.0 + 0.000025));
     REQUIRE(set_volume(context, "voices", 1.0F) == RKAU_OK);
     static_cast<void>(settled_level(context));
     CHECK(near(settled_level(context), gain_of(-20.0) + 0.5));
@@ -561,6 +615,28 @@ TEST_CASE("bus stop never makes a fade longer while the game time stands") {
     CHECK(near(static_cast<double>(samples.back()), 0.0));
 }
 
+TEST_CASE(
+    "bus stop with a longer fade keeps the loudness of the running fade for the voice choice") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance slow = context.play("one");
+    context.update();
+    context.skip(480);
+    REQUIRE(rkau_instance_stop(context.get(), slow, 0.1F) == RKAU_OK);
+    context.update();
+    context.skip(3840);
+    REQUIRE(stop_all(context, "sfx", 2.0F) == RKAU_OK);
+    context.update(0.08F);
+    context.skip(480);
+    context.update(0.01F);
+    rkau_debug_voice voice{};
+    voice.struct_size = sizeof(voice);
+    std::uint32_t count = 0;
+    REQUIRE(rkau_debug_get_voices(context.get(), &voice, 1, &count) == RKAU_OK);
+    REQUIRE(count == 1);
+    CHECK(near(static_cast<double>(voice.loudness_db), -20.0));
+}
+
 TEST_CASE("bus stop makes the last stop of an instance shorter, but not longer, in one update") {
     MixContext context;
     load(context, "[bus.sfx]\n");
@@ -668,6 +744,7 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
         rkau_instance instance = 0;
         rkau_result stopped = RKAU_OK;
         rkau_result paused = RKAU_OK;
+        rkau_result volume_set = RKAU_ERROR_INVALID_ARGUMENT;
 
         static rkau_result open(void* user_data, const char* path, std::size_t path_length,
                                 void** out_stream, std::uint64_t* out_size) noexcept {
@@ -675,6 +752,7 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
             if (self.context != nullptr) {
                 self.stopped = rkau_bus_stop_all(self.context, 1, 0.0F);
                 self.paused = rkau_instance_set_paused(self.context, self.instance, 1);
+                self.volume_set = rkau_bus_set_volume(self.context, 1, 0.5F);
             }
             return self.inner.open(self.inner.user_data, path, path_length, out_stream, out_size);
         }
@@ -711,6 +789,7 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
     REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
     CHECK(streams.stopped == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.paused == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.volume_set == RKAU_OK);
     streams.context = nullptr;
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
     CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);

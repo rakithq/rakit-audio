@@ -1444,7 +1444,7 @@ RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus,
  * the snapshots, the ducking and a reload of the mix file change the volume
  * of the bus as before, and the player volume stays. It works on the output
  * of the bus: on all sounds of the bus and of the buses below it, and on
- * what the bus sends to other buses. It starts at 1.
+ * what all these buses send to other buses. It starts at 1.
  *
  * With the player volume 0, the bus is silent: its instances are virtual
  * (RKAU_INSTANCE_STATE_VIRTUAL) and play on with no sound, and they duck no

@@ -55,6 +55,9 @@ class RampedGain {
 
     [[nodiscard]] bool is_moving() const noexcept { return left_ > 0; }
 
+    // The gain after the next `frames` frames.
+    [[nodiscard]] float gain_after(std::uint32_t frames) const noexcept;
+
     // Moves to `target` over the next `frames` frames, 1 or more, from the
     // gain of now.
     void move_to(float target, std::uint32_t frames) noexcept;
@@ -63,6 +66,10 @@ class RampedGain {
     // forward.
     void add(const float* frames, float* sum, std::uint32_t frame_count,
              std::uint32_t channel_count) noexcept;
+    // The same, with a second gain that goes from `start` to `end` in these
+    // frames.
+    void add(const float* frames, float* sum, std::uint32_t frame_count,
+             std::uint32_t channel_count, float start, float end) noexcept;
 
     // Multiplies interleaved frames by the gain, and moves the ramp forward.
     void apply(float* frames, std::uint32_t frame_count, std::uint32_t channel_count) noexcept;
@@ -86,6 +93,10 @@ class RampedGain {
 // `gain`.
 struct BusSend {
     std::uint32_t target = 0;
+    // The first bus on the way of the sending bus to the output that is also
+    // the target or on the way of the target. The send goes past the parents
+    // before it, so it takes their player volumes itself.
+    std::uint32_t joins = 0;
     float gain = 1.0F;
     // The gain of now, which the audio thread moves to `gain`.
     RampedGain level;
@@ -253,6 +264,8 @@ class BusGraph {
     // The parts of take_state() for one bus.
     void take_bus_state(const BusGraph& old, BusState& bus) const noexcept;
     void take_send_levels(std::span<const BusSend> old, std::span<BusSend> sends) const noexcept;
+    // Adds `buffer`, the output of `bus`, to the targets of its sends.
+    void add_to_sends(BusState& bus, const float* buffer, std::uint32_t frame_count) noexcept;
     // Filters the buffer of a bus, plays it through its reverb and applies
     // its volumes.
     void process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept;

@@ -27,6 +27,10 @@ void RampedGain::take_over(const RampedGain& old, std::uint32_t frames) noexcept
     }
 }
 
+float RampedGain::gain_after(std::uint32_t frames) const noexcept {
+    return left_ <= frames ? target_ : target_ - (step_ * static_cast<float>(left_ - frames));
+}
+
 void RampedGain::step() noexcept {
     --left_;
     // From the target, so that the rounding errors of a long ramp do not add
@@ -48,6 +52,21 @@ void RampedGain::add(const float* frames, float* sum, std::uint32_t frame_count,
     const float gain = gain_;
     for (; sample < samples; ++sample) {
         sum[sample] += frames[sample] * gain;
+    }
+}
+
+void RampedGain::add(const float* frames, float* sum, std::uint32_t frame_count,
+                     std::uint32_t channel_count, float start, float end) noexcept {
+    const float change = (end - start) / static_cast<float>(frame_count);
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        if (left_ > 0) {
+            step();
+        }
+        const float gain = gain_ * (start + (change * static_cast<float>(frame + 1)));
+        const std::size_t first = std::size_t{frame} * channel_count;
+        for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
+            sum[first + channel] += frames[first + channel] * gain;
+        }
     }
 }
 
@@ -290,6 +309,28 @@ void BusGraph::add(const float* buffer, std::uint32_t target) noexcept {
     }
 }
 
+void BusGraph::add_to_sends(BusState& bus, const float* buffer,
+                            std::uint32_t frame_count) noexcept {
+    for (BusSend& send : bus.sends) {
+        // The parents come later in the block, so their ramps are still at its
+        // start.
+        float start = 1.0F;
+        float end = 1.0F;
+        for (std::uint32_t parent = bus.parent; parent != send.joins;
+             parent = buses_[parent].parent) {
+            start *= buses_[parent].player_volume.gain_after(0);
+            end *= buses_[parent].player_volume.gain_after(frame_count);
+        }
+        prepare(send.target);
+        float* sum = buffer_of(send.target);
+        if (start == 1.0F && end == 1.0F) {
+            send.level.add(buffer, sum, frame_count, channel_count_);
+        } else {
+            send.level.add(buffer, sum, frame_count, channel_count_, start, end);
+        }
+    }
+}
+
 void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept {
     out_ = out;
     // The children and the buses that send have higher indexes than the bus
@@ -307,10 +348,7 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter)
             meter->measure(bus_index, buffer, frame_count);
         }
         add(buffer, bus.parent);
-        for (BusSend& send : bus.sends) {
-            prepare(send.target);
-            send.level.add(buffer, buffer_of(send.target), frame_count, channel_count_);
-        }
+        add_to_sends(bus, buffer, frame_count);
     }
     process(buses_[0], out, frame_count);
     if (limiter_ != nullptr) {

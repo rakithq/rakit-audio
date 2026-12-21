@@ -163,7 +163,7 @@ std::expected<std::uint32_t, Error> Mix::find(std::string_view name) const noexc
 }
 
 std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) noexcept {
-    if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
+    if (!is_bus_id(bus_id)) {
         return std::unexpected(Error::invalid_argument);
     }
     (loaded() ? bus_names_[bus_id - 1].paused_or_active : master_paused_) = paused;
@@ -173,7 +173,7 @@ std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) no
 }
 
 std::expected<void, Error> Mix::set_player_volume(std::uint32_t bus_id, float gain) noexcept {
-    if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
+    if (!is_bus_id(bus_id)) {
         return std::unexpected(Error::invalid_argument);
     }
     (loaded() ? bus_names_[bus_id - 1].player_volume : master_player_volume_) = gain;
@@ -182,7 +182,7 @@ std::expected<void, Error> Mix::set_player_volume(std::uint32_t bus_id, float ga
 }
 
 std::expected<float, Error> Mix::player_volume_of_id(std::uint32_t bus_id) const noexcept {
-    if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
+    if (!is_bus_id(bus_id)) {
         return std::unexpected(Error::invalid_argument);
     }
     return loaded() ? bus_names_[bus_id - 1].player_volume : master_player_volume_;
@@ -225,7 +225,7 @@ std::span<const float> Mix::find_bus_gains() noexcept {
 }
 
 std::expected<std::uint32_t, Error> Mix::index_of_id(std::uint32_t bus_id) const noexcept {
-    if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
+    if (!is_bus_id(bus_id)) {
         return std::unexpected(Error::invalid_argument);
     }
     return loaded() ? bus_names_[bus_id - 1].index : 0;
@@ -269,7 +269,12 @@ void Mix::compute_bus_gains(std::span<float> gains) const noexcept {
     for (std::uint32_t bus = 1; bus < gains.size(); ++bus) {
         float loudest = gains[data_->parents()[bus]];
         for (const BusSend& send : data_->sends(bus)) {
-            loudest = std::max(loudest, send.gain * gains[send.target]);
+            float gain = send.gain * gains[send.target];
+            for (std::uint32_t parent = data_->parents()[bus]; parent != send.joins;
+                 parent = data_->parents()[parent]) {
+                gain *= player_volume(parent);
+            }
+            loudest = std::max(loudest, gain);
         }
         gains[bus] *= loudest;
     }
