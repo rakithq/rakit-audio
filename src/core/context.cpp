@@ -378,6 +378,8 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .decoder_memory_size = decoder_slot_size(settings),
                   .plugins = &plugins_,
                   .plugin_slot_size = reader_slot_size(settings),
+                  .stream_ring_size =
+                      std::size_t{settings.stream_ring_blocks} * settings.stream_block_size,
               }),
       random_(settings.random_seed) {
     measure_pools();

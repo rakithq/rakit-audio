@@ -7,11 +7,13 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "range_context.hpp"
+#include "test_host.hpp"
 #include "wav_chunks.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,15 +24,25 @@ using rakit::test::ByteDecoder;
 using rakit::test::golden_bytes;
 using rakit::test::loop_settings;
 using rakit::test::max_difference;
+using rakit::test::MemoryStreams;
+using rakit::test::no_change;
 using rakit::test::played_part;
 using rakit::test::PlayedLoop;
 using rakit::test::ramp_wav;
 using rakit::test::range_tolerance;
 using rakit::test::RangeContext;
+using rakit::test::small_blocks;
 
 namespace {
 
 constexpr double rate = 48000.0;
+
+bool has_vorbis() {
+    return (rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) != 0;
+}
+
+// The loop of input_vorbis_intro_loop.ogg.
+constexpr PlayedLoop vorbis_loop{.start = 24000, .end = 96000};
 
 // The frames of the file that a play from its start gives, when the game ends
 // the loop after `ended` frames and the pass that plays then is the last one:
@@ -139,6 +151,32 @@ void check_crossing(const RangeContext& range, const PlayedLoop& loop, std::size
     }
 }
 
+// Checks both exits of a stream, with large blocks whose reads are done at
+// once and with small ones whose reads take an update. `opened` can use the
+// context before it loads the file, and `loaded` after it.
+void check_stream(
+    const std::string& name, const std::string& bytes, const PlayedLoop& loop,
+    std::size_t file_frames, const std::function<void(rkau_context*)>& opened = no_change,
+    const std::function<void()>& loaded = [] {}) {
+    for (const bool small : {false, true}) {
+        const auto prepare = [small](rkau_context_desc& desc) {
+            if (small) {
+                small_blocks(desc);
+            }
+        };
+        const std::string settings = loop_settings("stream", loop);
+        RangeContext last_pass(name, bytes, settings, prepare, opened);
+        RangeContext at_once(name, bytes, settings + "\nloop_exit = 'now'", prepare, opened);
+        if (small) {
+            last_pass.host.streams.set_mode(MemoryStreams::Mode::deferred);
+            at_once.host.streams.set_mode(MemoryStreams::Mode::deferred);
+        }
+        loaded();
+        check_ending(last_pass, loop, file_frames);
+        check_crossing(at_once, loop, file_frames, 480);
+    }
+}
+
 } // namespace
 
 TEST_CASE("loop ending: a sound in memory plays its last pass, then its ending, and ends") {
@@ -187,8 +225,8 @@ TEST_CASE("loop ending: a decoded loop of a few frames ends in its pass") {
 }
 
 TEST_CASE("loop ending: an Ogg Vorbis file in memory plays its ending") {
-    const PlayedLoop loop{.start = 24000, .end = 96000};
-    if ((rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) == 0) {
+    const PlayedLoop& loop = vorbis_loop;
+    if (!has_vorbis()) {
         return;
     }
     const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
@@ -444,5 +482,167 @@ TEST_CASE("loop ending: a pitched sound ends the same in each memory mode") {
             CHECK(max_difference(play("compressed", exit, ended), play("decoded", exit, ended)) <
                   range_tolerance);
         }
+    }
+}
+
+TEST_CASE("loop ending: a WAV stream ends its loop as a sound in memory") {
+    check_stream("ramp.wav", ramp_wav(48000), {.start = 6000, .end = 30000}, 48000);
+    check_stream("ramp.wav", ramp_wav(48000), {.start = 0, .end = 12001}, 48000);
+    check_stream("line.wav", adpcm_wav(48000), {.start = 12000, .end = 30001}, 48000);
+    // The whole ending is in memory.
+    check_stream("ramp.wav", ramp_wav(48000), {.start = 6000, .end = 47500}, 48000);
+}
+
+TEST_CASE("loop ending: a Vorbis stream ends its loop as a sound in memory") {
+    if (!has_vorbis()) {
+        return;
+    }
+    check_stream("music.ogg", golden_bytes("input_vorbis_intro_loop.ogg"), vorbis_loop, 120000);
+}
+
+TEST_CASE("loop ending: a stream of a decoder plug-in ends its loop as a sound in memory") {
+    for (const bool hides_frame_count : {false, true}) {
+        ByteDecoder decoder;
+        decoder.unit = 64;
+        decoder.priming = 100;
+        // The decoded file needs the frame count.
+        check_stream(
+            "sound.tst", byte_file(48100), {.start = 2001, .end = 27777}, 48000,
+            [&decoder](rkau_context* context) {
+                decoder.hides_frame_count = false;
+                decoder.add_to(context);
+            },
+            [&] { decoder.hides_frame_count = hides_frame_count; });
+    }
+}
+
+TEST_CASE("loop ending: a stream up to the end of its sound ends after its last pass") {
+    const std::string load = "loop = true\nload = 'stream'";
+    check_ending(RangeContext("ramp.wav", ramp_wav(24000), load), {.start = 0, .end = 24000},
+                 24000);
+    check_ending(RangeContext("line.wav", adpcm_wav(24000), load + "\nloop_start = 6000"),
+                 {.start = 6000, .end = 24000}, 24000);
+    for (const bool hides_frame_count : {false, true}) {
+        ByteDecoder decoder;
+        const RangeContext range(
+            "sound.tst", byte_file(24000), load, [](rkau_context_desc&) {},
+            [&decoder](rkau_context* context) { decoder.add_to(context); });
+        decoder.hides_frame_count = hides_frame_count;
+        check_ending(range, {.start = 0, .end = 24000}, 24000);
+    }
+    if (has_vorbis()) {
+        check_ending(RangeContext("music.ogg", golden_bytes("input_vorbis_loop_stereo.ogg"), load),
+                     {.start = 0, .end = 12000}, 12000);
+    }
+}
+
+TEST_CASE("loop ending: the plays of a stream share the start of its ending") {
+    const PlayedLoop loop{.start = 6000, .end = 30000};
+    const RangeContext range("ramp.wav", ramp_wav(96000), loop_settings("stream", loop));
+    REQUIRE(range.ok());
+    const auto reads_of_play = [&range] {
+        const std::size_t before = range.host.streams.total_reads();
+        const rkau_instance instance = range.play_at(0.0);
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+        return range.host.streams.total_reads() - before;
+    };
+    const std::size_t first = reads_of_play();
+    const std::size_t second = reads_of_play();
+    CHECK(second < first);
+    CHECK(reads_of_play() == second);
+}
+
+TEST_CASE("loop ending: a stream plays the start of its ending while the host is slow") {
+    const PlayedLoop loop{.start = 6000, .end = 30000};
+    RangeContext range("ramp.wav", ramp_wav(96000), now_settings("stream", loop, "0"));
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(96000);
+    const rkau_instance instance = range.play_at(0.0);
+    static_cast<void>(range.render(8000));
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    // The host completes no read. The default ring has 5 blocks of 32 KiB.
+    constexpr std::size_t kept = std::size_t{5} * 32768 / sizeof(float) / 2;
+    std::vector<float> played(kept * 2);
+    for (std::size_t frame = 0; frame < kept; frame += 256) {
+        rkau_context_update(range.context, 0.0F);
+        rkau_context_render(range.context, played.data() + (frame * 2), 256);
+    }
+    const auto ending = whole.begin() + (30000 * 2);
+    // The last block needs 2 frames that the ring did not get.
+    CHECK(max_difference({played.begin(), played.end() - 512},
+                         {ending, ending + (kept * 2) - 512}) < range_tolerance);
+    // It waits, and then it goes on to the end.
+    static_cast<void>(range.render(96000 - 30000));
+    range.settle();
+    static_cast<void>(range.render(4096));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+TEST_CASE("loop ending: a stop or a failed read while a stream reads its ending") {
+    const PlayedLoop loop{.start = 6000, .end = 30000};
+    for (int updates = 0; updates < 16; ++updates) {
+        for (const bool stops : {true, false}) {
+            RangeContext range("ramp.wav", ramp_wav(48000), loop_settings("stream", loop),
+                               small_blocks, no_change);
+            REQUIRE(range.ok());
+            range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+            const rkau_event_id event = range.event();
+            rkau_instance first = 0;
+            REQUIRE(rkau_event_play(range.context, event, &first) == RKAU_OK);
+            for (int count = 0; count < updates; ++count) {
+                range.update();
+            }
+            if (stops) {
+                CHECK(rkau_instance_stop(range.context, first, 0.0F) == RKAU_OK);
+            } else {
+                range.host.streams.fail_reads(true);
+                range.update();
+                range.host.streams.fail_reads(false);
+                range.settle();
+                static_cast<void>(rkau_instance_end_loop(range.context, first));
+                static_cast<void>(range.render(3 * 48000));
+                CHECK(range.state(first) == RKAU_INSTANCE_STATE_ENDED);
+            }
+            check_ending(range, loop, 48000);
+        }
+    }
+}
+
+TEST_CASE("loop ending: a stream file that changed has another ending") {
+    const PlayedLoop loop{.start = 6000, .end = 30000};
+    const RangeContext range("line.wav", ramp_wav(48000), loop_settings("stream", loop));
+    check_ending(range, loop, 48000);
+    const rkau_instance old = range.play_at(0.0);
+    const std::string bytes = adpcm_wav(48000);
+    range.host.files.add("line.wav", bytes);
+    range.host.streams.add("line.wav", bytes);
+    REQUIRE(rkau_file_changed(range.context, "line.wav", 8) == RKAU_OK);
+    range.update();
+    CHECK(range.state(old) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(rkau_instance_stop(range.context, old, 0.0F) == RKAU_OK);
+    check_ending(range, loop, 48000);
+}
+
+TEST_CASE("loop ending: a reload of the event file gives the endings of old loop points back") {
+    const auto file = [](std::size_t end) {
+        return "[events.sound]\nsounds = ['ramp.wav']\n" +
+               loop_settings("stream", {.start = 6000, .end = end});
+    };
+    const RangeContext range("ramp.wav", ramp_wav(48000),
+                             loop_settings("stream", {.start = 6000, .end = 30000}));
+    REQUIRE(range.ok());
+    std::size_t blocks = 0;
+    for (std::size_t end = 30001; end < 30009; ++end) {
+        const rkau_instance instance = range.play_at(0.0);
+        range.host.files.add("events.toml", file(end));
+        REQUIRE(rkau_file_changed(range.context, "events.toml", 11) == RKAU_OK);
+        range.update();
+        CHECK(rkau_instance_stop(range.context, instance, 0.0F) == RKAU_OK);
+        range.update();
+        static_cast<void>(range.render(512));
+        const std::size_t now = range.host.allocator.live_allocations();
+        CHECK((blocks == 0 || now == blocks));
+        blocks = now;
     }
 }

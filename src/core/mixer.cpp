@@ -411,7 +411,9 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
                             ? Voice::unknown_length
                             : source.pass_end,
         .loop_start = source.loop_start,
-        .frame_count = source.frame_count,
+        .frame_count = source.frame_count == 0 && source.kind == SourceKind::stream
+                           ? Voice::unknown_length
+                           : source.frame_count,
         .has_ending = source.loop_end > 0 && source.loop_end != source.frame_count,
         .cross_frames = 0,
         .exit_fade_frames = 0,

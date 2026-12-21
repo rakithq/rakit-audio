@@ -4,6 +4,7 @@
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/plugins.hpp"
+#include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
 
 #include <algorithm>
@@ -128,16 +129,41 @@ void VoiceSource::seek_ima(std::uint64_t frame) noexcept {
 }
 
 void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept {
-    loop_ = false;
-    if (frame + ahead_ > loop_end) {
-        ahead_ = static_cast<std::uint32_t>(loop_end - frame);
-        seek(loop_end);
+    if (kind_ != SourceKind::stream) {
+        loop_ = false;
+        if (frame + ahead_ > loop_end) {
+            ahead_ = static_cast<std::uint32_t>(loop_end - frame);
+            seek(loop_end);
+        }
+        return;
+    }
+    // Only a source that ended a pass has a sound length. The mixer does not
+    // know each stream length, so the frame of the source tells the pass.
+    const bool in_next_pass = sound_length_ > 0 && frame_ < loop_start_ + ahead_;
+    if (!in_next_pass) {
+        // The end of the bytes ends a pass with no known end.
+        leaves_loop_ = true;
+        loop_ = loop_end_ > 0;
+        return;
+    }
+    ahead_ -= static_cast<std::uint32_t>(frame_ - std::min(frame_, loop_start_));
+    if (stream_->ending_frame > 0) {
+        enter_ending(0);
+    } else {
+        loop_ = false;
+        exhausted_ = true;
     }
 }
 
 void VoiceSource::cross_to_ending(std::uint64_t ending, std::uint32_t cross_frames) noexcept {
     ending_ = ending;
     cross_frames_ = cross_frames;
+    if (const StreamEnding* kept = kind_ == SourceKind::stream ? stream_->ending : nullptr;
+        kept != nullptr) {
+        // The ring needs time after the crossfade.
+        const auto rest = static_cast<std::uint32_t>(kept->rest_samples / channel_count_);
+        cross_frames_ = std::min(cross_frames_, kept->whole ? kept->frames : kept->frames - rest);
+    }
     if (reads_before_) {
         reads_before_ = false;
         read_all(&window_.front().left, &window_.front().right, 1);
@@ -145,36 +171,116 @@ void VoiceSource::cross_to_ending(std::uint64_t ending, std::uint32_t cross_fram
     // The frames that the source read already are the first ones of the
     // crossfade.
     const std::uint64_t loop_frame = frame_;
-    const bool loop = std::exchange(loop_, false);
-    seek(ending_);
-    for (cross_index_ = 0; cross_index_ < ahead_; ++cross_index_) {
-        Frame next;
-        read_all(&next.left, &next.right, 1);
-        const float share = ending_share(cross_index_);
-        Frame& frame = std::span(window_)[cross_index_ + 1];
-        frame.left += (next.left - frame.left) * share;
-        frame.right += (next.right - frame.right) * share;
+    std::array<float, SourceBuffer::frames_ahead> left{};
+    std::array<float, SourceBuffer::frames_ahead> right{};
+    const std::uint32_t count = read_ending(left.data(), right.data(), ahead_);
+    for (std::uint32_t index = 0; index < ahead_; ++index) {
+        const float share = ending_share(index);
+        Frame& frame = std::span(window_)[index + 1];
+        frame.left += (std::span(left)[index] - frame.left) * share;
+        frame.right += (std::span(right)[index] - frame.right) * share;
     }
+    cross_index_ = ahead_;
     if (cross_index_ < cross_frames_) {
-        loop_ = loop;
-        seek(loop_frame);
-    } else {
-        cross_frames_ = 0;
+        return_to_loop(loop_frame);
+        return;
+    }
+    cross_frames_ = 0;
+    // An ending of 1 or 2 frames ends in the window.
+    ahead_ = count;
+}
+
+std::uint32_t VoiceSource::read_ending(float* left, float* right, std::uint32_t count) noexcept {
+    if (kind_ != SourceKind::stream) {
+        loop_ = false;
+        seek(ending_ + cross_index_);
+        return read_all(left, right, count);
+    }
+    if (cross_index_ + count >= cross_frames_) {
+        // The last frames of the crossfade: the stream stays in its ending.
+        enter_ending(cross_index_);
+        return read_all(left, right, count);
+    }
+    std::fill_n(left, count, 0.0F);
+    std::fill_n(right, count, 0.0F);
+    const std::uint32_t kept = stream_->ending != nullptr ? stream_->ending->frames : 0;
+    const std::uint32_t copied = std::min(count, kept - std::min(kept, cross_index_));
+    copy_ending(cross_index_, copied, left, right);
+    return copied;
+}
+
+void VoiceSource::return_to_loop(std::uint64_t frame) noexcept {
+    if (kind_ != SourceKind::stream) {
+        loop_ = true;
+        seek(frame);
     }
 }
 
-void VoiceSource::read_all(float* left, float* right, std::uint32_t count) noexcept {
-    while (count > 0) {
-        std::uint32_t read = count;
-        if (read_run(left, right, read) != Read::frame) {
-            std::fill_n(left, count, 0.0F);
-            std::fill_n(right, count, 0.0F);
-            return;
-        }
-        left += read;
-        right += read;
-        count -= read;
+void VoiceSource::enter_ending(std::uint32_t index) noexcept {
+    loop_ = false;
+    leaves_loop_ = false;
+    plays_ending_ = true;
+    ending_index_ = index;
+    frame_ = loop_end_ + index;
+    sound_length_ = 0;
+    skip_ = 0;
+    packet_frames_ = 0;
+    packet_index_ = 0;
+    ima_frames_left_ = 0;
+    // The host may still write into the blocks: the game thread waits for it.
+    stream_->ring_use.store(RingUse::left, std::memory_order_release);
+}
+
+void VoiceSource::copy_ending(std::uint32_t index, std::uint32_t count, float* left,
+                              float* right) const noexcept {
+    if (count == 0) {
+        return;
     }
+    const float* from =
+        stream_->ending->samples.subspan(std::size_t{index} * channel_count_).data();
+    for (std::uint32_t frame = 0; frame < count; ++frame) {
+        left[frame] = from[0];
+        right[frame] = from[channel_count_ - 1];
+        from += channel_count_;
+    }
+}
+
+VoiceSource::Read VoiceSource::read_stream_ending(float* left, float* right,
+                                                  std::uint32_t& count) noexcept {
+    const std::uint32_t kept = stream_->ending != nullptr ? stream_->ending->frames : 0;
+    if (ending_index_ < kept) {
+        count = std::min(count, kept - ending_index_);
+        copy_ending(ending_index_, count, left, right);
+        ending_index_ += count;
+        frame_ += count;
+        return Read::frame;
+    }
+    if (!stream_->ending_goes_on) {
+        return Read::end;
+    }
+    if (stream_->ring_use.load(std::memory_order_acquire) != RingUse::ending) {
+        return Read::late;
+    }
+    plays_ending_ = false;
+    block_ = 0;
+    offset_ = 0;
+    mirror_valid_ = false;
+    start_part(stream_->ending_frame, stream_->ending_skip, stream_->ending_state);
+    return read_on(left, right, count);
+}
+
+std::uint32_t VoiceSource::read_all(float* left, float* right, std::uint32_t count) noexcept {
+    std::uint32_t done = 0;
+    while (done < count) {
+        std::uint32_t read = count - done;
+        if (read_run(left + done, right + done, read) != Read::frame) {
+            std::fill_n(left + done, count - done, 0.0F);
+            std::fill_n(right + done, count - done, 0.0F);
+            break;
+        }
+        done += read;
+    }
+    return done;
 }
 
 VoiceSource::Read VoiceSource::read_crossfade(SourceBuffer& buffer, std::uint32_t first,
@@ -183,14 +289,12 @@ VoiceSource::Read VoiceSource::read_crossfade(SourceBuffer& buffer, std::uint32_
     float* const left = buffer.left.data() + first;
     float* const right = buffer.right.data() + first;
     read_all(left, right, count);
-    // The decoder of the voice plays both parts in turns: a jump costs what
-    // the jump of a loop costs.
+    // The decoder of a sound in memory plays both parts in turns: a jump costs
+    // what the jump of a loop costs.
     const std::uint64_t loop_frame = frame_;
-    loop_ = false;
-    seek(ending_ + cross_index_);
     float* const ending_left = buffer.ending_left.data();
     float* const ending_right = buffer.ending_right.data();
-    read_all(ending_left, ending_right, count);
+    read_ending(ending_left, ending_right, count);
     for (std::uint32_t frame = 0; frame < count; ++frame) {
         const float share = ending_share(cross_index_ + frame);
         left[frame] += (ending_left[frame] - left[frame]) * share;
@@ -198,8 +302,7 @@ VoiceSource::Read VoiceSource::read_crossfade(SourceBuffer& buffer, std::uint32_
     }
     cross_index_ += count;
     if (cross_index_ < cross_frames_) {
-        loop_ = true;
-        seek(loop_frame);
+        return_to_loop(loop_frame);
     } else {
         cross_frames_ = 0;
     }
@@ -258,11 +361,16 @@ void VoiceSource::advance(const SourceBuffer& buffer, std::uint32_t frames) noex
 
 VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t& count) noexcept {
     if (loop_ && loop_end_ > 0 && frame_ >= loop_end_) {
-        if (const Read result = jump(); result != Read::frame) {
+        if (leaves_loop_) {
+            if (stream_->ending_frame == 0) {
+                return Read::end;
+            }
+            enter_ending(0);
+        } else if (const Read result = jump(); result != Read::frame) {
             return result;
         }
     }
-    return read_on(left, right, count);
+    return plays_ending_ ? read_stream_ending(left, right, count) : read_on(left, right, count);
 }
 
 std::uint32_t VoiceSource::frames_left(std::uint32_t count) const noexcept {
@@ -534,7 +642,7 @@ bool VoiceSource::at_pass_end() const noexcept {
 }
 
 VoiceSource::Read VoiceSource::next_pass() noexcept {
-    if (!loop_ || pass_frames_ == 0) {
+    if (!loop_ || leaves_loop_ || pass_frames_ == 0) {
         return Read::end;
     }
     stream_->blocks[block_].state.store(block_state::empty, std::memory_order_release);
@@ -546,9 +654,15 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
     if (sound_length_ == 0) {
         sound_length_ = frame_;
     }
+    start_part(loop_start_, stream_->loop_skip, stream_->loop_state);
+    return Read::frame;
+}
+
+void VoiceSource::start_part(std::uint64_t frame, std::uint64_t skip,
+                             std::span<const std::byte> state) noexcept {
     pass_frames_ = 0;
-    frame_ = loop_start_;
-    skip_ = stream_->loop_skip;
+    frame_ = frame;
+    skip_ = skip;
     packet_frames_ = 0;
     packet_index_ = 0;
     switch (stream_->format) {
@@ -556,17 +670,16 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
         frame_ -= skip_;
         break;
     case StreamFormat::vorbis:
-        if (stream_->loop_state.empty()) {
+        if (state.empty()) {
             decoder_.restart();
         } else {
-            decoder_.restore(stream_->loop_state);
+            decoder_.restore(state);
         }
         break;
     case StreamFormat::plugin:
-        seek_plugin(loop_start_);
+        seek_plugin(frame);
         break;
     }
-    return Read::frame;
 }
 
 VoiceSource::Read VoiceSource::skip_to_pass_end() noexcept {

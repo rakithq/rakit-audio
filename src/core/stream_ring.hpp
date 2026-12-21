@@ -8,6 +8,7 @@
 #include "core/error.hpp"
 #include "core/markers.hpp"
 #include "core/plugins.hpp"
+#include "core/stream_ending.hpp"
 #include "rakit_audio.h"
 
 #include <algorithm>
@@ -74,6 +75,18 @@ enum class StreamFormat : std::uint8_t {
     plugin,
 };
 
+// Who uses the ring of a stream that goes from its loop to its ending.
+enum class RingUse : std::uint8_t {
+    // The voice plays its loop from the ring.
+    loop,
+    // The voice left the loop, and does not use the ring: the game thread can
+    // fill it again.
+    left,
+    // The ring starts with the frames after StreamEnding.
+    ending,
+};
+static_assert(std::atomic<RingUse>::is_always_lock_free);
+
 // One stream: its ring and the state of its reads. The memory is fixed at
 // context create.
 struct StreamSlot {
@@ -110,6 +123,15 @@ struct StreamSlot {
     // The state of the Vorbis decoder at the start of a later pass. Empty when
     // that is the start of the audio.
     std::span<const std::byte> loop_state;
+    // The ending after the loop: its start in memory (null when it is not
+    // there), whether the ring has frames after that, and the first of them,
+    // with the frames to drop and the decoder state as for a later pass.
+    const StreamEnding* ending = nullptr;
+    bool ending_goes_on = false;
+    std::uint64_t ending_frame = 0;
+    std::uint64_t ending_skip = 0;
+    std::span<const std::byte> ending_state;
+    std::atomic<RingUse> ring_use{RingUse::loop};
     std::uint32_t channel_count = 0;
     std::uint32_t sample_rate = 0;
 

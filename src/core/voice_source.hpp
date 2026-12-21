@@ -11,6 +11,7 @@
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/plugins.hpp"
+#include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
@@ -77,6 +78,8 @@ struct SoundData {
     std::span<const MarkerPoint> markers;
     // The loop points of the sound file. A stream reads them when it opens.
     LoopPoints loop;
+    // For stream: the endings of its loops.
+    StreamEnding* endings = nullptr;
 };
 
 // What the game thread gives to the audio thread to start a voice.
@@ -219,11 +222,11 @@ class VoiceSource {
     // `buffer` that gave at least these frames.
     void advance(const SourceBuffer& buffer, std::uint32_t frames) noexcept;
 
-    // Lets a source in memory leave its loop, whose pass ends at `loop_end`: it
-    // goes on to the end of its sound. `frame` is the play position. The
-    // frames of the next pass that the source read already do not play.
+    // Lets the source leave its loop, whose pass ends at `loop_end`: it goes on
+    // to the end of its sound. `frame` is the play position. The frames of the
+    // next pass that the source read already do not play.
     void leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept;
-    // Lets a source in memory leave its loop at once: from the play position
+    // Lets the source leave its loop at once: from the play position
     // on, the loop crosses over in `cross_frames` frames to the ending, the
     // frames from `ending` on.
     void cross_to_ending(std::uint64_t ending, std::uint32_t cross_frames) noexcept;
@@ -262,8 +265,22 @@ class VoiceSource {
     // `buffer` from the index `first` on. Gives their count in `count`.
     [[nodiscard]] Read read_crossfade(SourceBuffer& buffer, std::uint32_t first,
                                       std::uint32_t& count) noexcept;
-    // Reads `count` frames, with silence after the end of the sound.
-    void read_all(float* left, float* right, std::uint32_t count) noexcept;
+    // Reads `count` frames, with silence for the ones that the source does not
+    // have. Gives the count of the ones that it has.
+    std::uint32_t read_all(float* left, float* right, std::uint32_t count) noexcept;
+    // Reads `count` frames of the ending from the one of the crossfade on,
+    // and leaves the source after them. Gives the count of the ones that the
+    // ending has.
+    std::uint32_t read_ending(float* left, float* right, std::uint32_t count) noexcept;
+    // Goes on with the loop at `frame`, after read_ending().
+    void return_to_loop(std::uint64_t frame) noexcept;
+    // Lets a stream go to the frame `index` of its ending. It does not use the
+    // blocks of its loop any more.
+    void enter_ending(std::uint32_t index) noexcept;
+    // read_run() for the ending of a stream.
+    [[nodiscard]] Read read_stream_ending(float* left, float* right, std::uint32_t& count) noexcept;
+    void copy_ending(std::uint32_t index, std::uint32_t count, float* left,
+                     float* right) const noexcept;
     // The share of the ending in the frame `index` of the crossfade.
     [[nodiscard]] float ending_share(std::uint32_t index) const noexcept {
         return std::min(static_cast<float>(index + 1) / static_cast<float>(cross_frames_ + 1),
@@ -315,6 +332,11 @@ class VoiceSource {
     // At the end of a pass: goes to the next pass when the source loops.
     // Gives Read::end when it does not, and Read::frame when it does.
     [[nodiscard]] Read next_pass() noexcept;
+    // Makes the decoder of a stream ready for the frame `frame`, which comes
+    // after `skip` frames of the bytes at the cursor. `state` is the state of
+    // a Vorbis decoder there, empty for the start of the audio.
+    void start_part(std::uint64_t frame, std::uint64_t skip,
+                    std::span<const std::byte> state) noexcept;
     // Moves the cursor to the end of the pass (for WAV bytes after the
     // samples). Gives Read::frame when it is there.
     [[nodiscard]] Read skip_to_pass_end() noexcept;
@@ -347,6 +369,12 @@ class VoiceSource {
     std::uint64_t pass_frames_ = 0;
     // The frame at which the first pass ended in a loop, or 0.
     std::uint64_t sound_length_ = 0;
+
+    // A stream leaves its loop at the end of the pass.
+    bool leaves_loop_ = false;
+    // A stream plays the start of its ending from memory: its next frame.
+    bool plays_ending_ = false;
+    std::uint32_t ending_index_ = 0;
 
     // The crossfade from the loop to the ending: its length (0 for none), its
     // next frame, and the first frame of the ending.

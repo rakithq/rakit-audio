@@ -51,6 +51,10 @@ class VorbisSearch {
     [[nodiscard]] std::expected<VorbisPlace, Prepare>
     find(const StreamFile& file, std::uint64_t frame, std::span<std::byte> out_state) noexcept;
 
+    // The ring has other bytes now: the search reads the ones that it needs
+    // again.
+    void forget_ring() noexcept { window_.start(0); }
+
   private:
     enum class Step : std::uint8_t { first_page, last_page, begin, near, walk };
 

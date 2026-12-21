@@ -75,7 +75,7 @@ void check_notes(const std::vector<CuePoint>& points, std::string_view settings,
 // `ended` frames.
 void check_ending_notes(const std::vector<CuePoint>& points, std::string_view settings,
                         std::size_t ended, std::string_view wanted) {
-    for (const std::string_view mode : {"decoded", "compressed"}) {
+    for (const std::string_view mode : {"decoded", "compressed", "stream"}) {
         const std::string all = std::string(settings) + "\nload = '" + std::string(mode) + "'";
         for (const std::string& wav : {ramp_wav(file_frames), adpcm_wav(file_frames)}) {
             std::string notes;
@@ -140,10 +140,10 @@ TEST_CASE("a marker at the end of the file fires when the loop ends there") {
 }
 
 TEST_CASE("the markers of the ending fire once, before the end of the instance") {
-    const std::string_view settings = "loop = true\nloop_start = 3000\nloop_end = 13000";
+    const std::string_view settings = "loop = true\nloop_start = 500\nloop_end = 13000";
     // In the first and in the second pass.
     check_ending_notes(line, settings, 6400, "1 2 3 -2 4 -4 5 ended ");
-    check_ending_notes(line, settings, 16000, "1 2 3 -2 2 3 -2 4 -4 5 ended ");
+    check_ending_notes(line, settings, 16000, "1 2 3 -2 1 2 3 -2 4 -4 5 ended ");
 }
 
 TEST_CASE("a marker at the loop end fires in the last pass, and a region goes on into the ending") {
@@ -189,7 +189,8 @@ TEST_CASE("an exit at once before the first frame plays only the ending") {
     };
     // Also a virtual instance.
     for (const std::string_view mode :
-         {"decoded'", "compressed'", "decoded'\nvolume_db = -96", "compressed'\nvolume_db = -96"}) {
+         {"decoded'", "compressed'", "stream'", "decoded'\nvolume_db = -96",
+          "compressed'\nvolume_db = -96"}) {
         std::string notes;
         const RangeContext range(
             "line.wav", with_chunks(adpcm_wav(file_frames), marker_chunks(points)),
