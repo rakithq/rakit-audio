@@ -37,6 +37,9 @@ struct VoiceStart {
     // False for a voice that starts virtual: it moves its position on and
     // makes no sound, until make_real.
     bool real = true;
+    // For start: the game paused the instance, so the voice waits at its first
+    // frame.
+    bool paused = false;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     // The marker points that the voice gives notifications for, and the
@@ -79,6 +82,8 @@ enum class CommandType : std::uint8_t {
     // all values of `start`. A voice that still fades out for a make_virtual
     // fades in again.
     make_real,
+    // Pause or resume `voice`, apart from the pause of its bus.
+    set_voice_paused,
     // Use the debug settings `debug` from now on.
     set_debug,
 };
@@ -99,7 +104,8 @@ struct Command {
     // Set bus graph: the new graph. The audio thread owns it until it took
     // the next one (Mixer::graphs_taken()).
     BusGraph* graph = nullptr;
-    // Set bus paused: the bus and its new pause.
+    // Set bus paused: the bus and its new pause. Set voice paused: the new
+    // pause.
     std::uint32_t bus = 0;
     bool paused = false;
     // Set bus ducking: the new volume from the ducking rules.

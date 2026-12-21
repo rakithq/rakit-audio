@@ -160,6 +160,8 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.voice = VoiceState::is_virtual;
     instance.chosen = false;
     instance.replaced = false;
+    instance.paused = false;
+    instance.sent_paused = false;
     instance.start = start;
     instance.params = params;
     instance.curve = start.curve;
@@ -184,6 +186,16 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
     }
     request_stop(static_cast<std::uint32_t>(*instance - instances_.data()),
                  event_fade ? (*instance)->start.fade_out_frames : fade_frames);
+    return {};
+}
+
+std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool paused) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
+    }
+    (*instance)->paused = paused;
+    add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
     return {};
 }
 
@@ -442,6 +454,12 @@ void InstancePool::choose_voices(std::span<const float> bus_gains) noexcept {
 bool InstancePool::send_losers() noexcept {
     for (std::size_t index = 0; index < instances_.size(); ++index) {
         Instance& instance = instances_[index];
+        // A pause comes before the change to virtual: the voice then ramps out
+        // for the pause and keeps its position.
+        if (is_live(instance) && instance.start_sent && instance.paused &&
+            !send_pause(static_cast<std::uint32_t>(index))) {
+            return false;
+        }
         if (instance.chosen || !instance.start_sent || !can_lose_voice(instance)) {
             continue;
         }
@@ -591,6 +609,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start.fade_in_frames = plan.fade_in_frames;
     start.loop = plan.loop;
     start.real = real;
+    start.paused = instance.paused;
     // A stream reads its markers when it opens.
     start.markers = source->kind == SourceKind::stream ? source->stream->markers : plan.markers;
     start.instance = handle_of(index);
@@ -611,6 +630,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start_count_ = start_number;
     instance.start_number = start_number;
     instance.start_sent = true;
+    instance.sent_paused = instance.paused;
     instance.start_time = time_;
     instance.sent_bus = plan.bus;
     instance.voice = real ? VoiceState::real : VoiceState::is_virtual;
@@ -677,6 +697,28 @@ InstancePool::PendingStep InstancePool::send_voice_values(std::uint32_t index) n
     return PendingStep::done;
 }
 
+bool InstancePool::send_pause(std::uint32_t index) noexcept {
+    Instance& instance = instances_[index];
+    if (instance.paused == instance.sent_paused) {
+        return true;
+    }
+    if (!commands_->push(Command{
+            .type = CommandType::set_voice_paused,
+            .voice = index,
+            .start_number = 0,
+            .leave_number = 0,
+            .start = VoiceStart(),
+            .fade_frames = 0,
+            .graph = nullptr,
+            .bus = 0,
+            .paused = instance.paused,
+        })) {
+        return false;
+    }
+    instance.sent_paused = instance.paused;
+    return true;
+}
+
 InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     if (!is_live(instance)) {
@@ -711,6 +753,11 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         // While it waits for reader memory, its position still moves on.
         const PendingStep sent = send_voice_values(index);
         step = sent == PendingStep::done ? step : sent;
+    }
+    // A resume comes last: the voice is real again before it moves on, and a
+    // stop still finds a paused voice, which it ends at once.
+    if (step != PendingStep::queue_full && !send_pause(index)) {
+        step = PendingStep::queue_full;
     }
     return step;
 }
@@ -795,7 +842,7 @@ float InstancePool::loudness(const Instance& instance) const noexcept {
 
 bool InstancePool::is_paused(const Instance& instance) const noexcept {
     const std::uint32_t bus = instance.start.voice.bus;
-    return bus < paused_buses_.size() && paused_buses_[bus];
+    return instance.paused || (bus < paused_buses_.size() && paused_buses_[bus]);
 }
 
 void InstancePool::find_playing_buses(std::span<bool> playing,

@@ -153,6 +153,10 @@ struct Instance {
     // The instance limit stopped the instance for a new one: the new one
     // comes first in the voice choice.
     bool replaced = false;
+    // The game paused the instance itself, apart from its bus, and the pause
+    // that the mixer knows.
+    bool paused = false;
+    bool sent_paused = false;
     // The number of the last command that made its voice virtual.
     std::uint32_t leave_number = 0;
     // The number of the start command of the voice.
@@ -330,6 +334,9 @@ class InstancePool {
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle, std::uint32_t fade_frames,
                                                   bool event_fade) noexcept;
+    // Pauses or resumes an instance at the next update. Gives the errors of
+    // stop().
+    [[nodiscard]] std::expected<void, Error> set_paused(std::uint64_t handle, bool paused) noexcept;
     // Stops the instances on the buses that are true in `buses`, by bus index,
     // as stop() does. An instance that fades out already keeps its fade when
     // that one ends first.
@@ -397,9 +404,9 @@ class InstancePool {
         std::size_t all = 0;
     };
     [[nodiscard]] RankCounts rank_instances(std::span<const float> bus_gains) noexcept;
-    // Makes the voices virtual that lost the choice, and takes back the reader
-    // memory that they kept in a pause. Gives false when the
-    // command queue is full.
+    // Sends the new pauses of the instances, makes the voices virtual that lost
+    // the choice, and takes back the reader memory that they kept in a pause.
+    // Gives false when the command queue is full.
     [[nodiscard]] bool send_losers() noexcept;
     // The step and the values that the voice of a started instance plays.
     [[nodiscard]] std::uint64_t step_of(const Instance& instance) const noexcept;
@@ -407,7 +414,7 @@ class InstancePool {
     // The volume of an instance as the game thread knows it: its gain and
     // its fade at the game time.
     [[nodiscard]] float loudness(const Instance& instance) const noexcept;
-    // True when the game paused the bus of the instance or a parent of it.
+    // True when the game paused the instance, its bus or a parent of the bus.
     [[nodiscard]] bool is_paused(const Instance& instance) const noexcept;
     // The fade volume of an instance that the game thread expects: the one
     // of the mixer, or 0 for a stop with no fade that waits for the next
@@ -432,6 +439,9 @@ class InstancePool {
     // Sends the start of a pending instance, or ends one that never started
     // or whose sound cannot play.
     [[nodiscard]] PendingStep send_start(std::uint32_t index) noexcept;
+    // Sends the pause of an instance when the mixer has another one. Gives
+    // false when the command queue is full.
+    [[nodiscard]] bool send_pause(std::uint32_t index) noexcept;
     // Sends the command that gives a virtual instance a real voice.
     [[nodiscard]] PendingStep send_make_real(std::uint32_t index) noexcept;
     // Takes reader memory for an instance that needs it and has none: free

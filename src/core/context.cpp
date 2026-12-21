@@ -952,6 +952,14 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     });
 }
 
+std::expected<void, Error> Context::set_instance_paused(std::uint64_t instance,
+                                                        bool paused) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return instances_.set_paused(instance, paused);
+}
+
 std::expected<void, Error> Context::stop_bus(std::uint32_t bus, float fade_seconds) noexcept {
     const std::expected<StopRequest, Error> stop = find_stop_fade(fade_seconds);
     if (!stop) {

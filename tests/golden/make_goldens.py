@@ -354,6 +354,19 @@ write_float_wav("control_bus_stop", 2,
                 [(sine(0.5, 1000.0, i) * stop_gain(i),) * 2 for i in range(6000)])
 
 
+# A pause of the instance after 3000 frames and a resume after 5000 frames,
+# each with a straight ramp of 5 ms (240 frames). The sound plays on from the
+# frame after the last one that it played: each frame has a volume above 0.
+RAMP = 240
+paused_tone = [sine(0.5, 1000.0, i) for i in range(3000)]
+paused_tone += [sine(0.5, 1000.0, 3000 + k) * (RAMP - k) / RAMP for k in range(RAMP)]
+paused_tone += [0.0] * (2000 - RAMP)
+paused_tone += [
+    sine(0.5, 1000.0, 3000 + RAMP + k) * min((k + 1) / RAMP, 1.0) for k in range(3000)
+]
+write_float_wav("control_instance_pause", 2, [(value, value) for value in paused_tone])
+
+
 # ---------------------------------------------------------------------------
 # The limiter of the master bus (docs/adr/0010). It delays the output by its
 # look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that

@@ -1097,6 +1097,33 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
 RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
                                         float fade_seconds);
 
+/**
+ * @brief Pauses or resumes one event instance at the next
+ * rkau_context_update, with a ramp of 5 ms so that it does not click. The
+ * other sounds of its bus play on.
+ *
+ * A paused instance makes no sound and keeps its play position, and it plays
+ * on from there after the resume. An instance that did not start waits at its
+ * first frame. The pause of the instance and the pause of its bus
+ * (rkau_bus_set_paused) are apart: it plays only when both are off.
+ *
+ * As on a paused bus, a paused instance is virtual
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and gives its voice to other sounds, it
+ * counts for `max_instances` of its event, and it ducks no bus. A stop ends
+ * it at once with no fade, and a pause ends an instance that fades out after
+ * a stop.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param paused 1 to pause, 0 to resume. A pause of a paused instance changes
+ * nothing.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0, for
+ * a handle that rkau_event_play never gave, for `paused` other than 0 and 1,
+ * and from a stream callback) or RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_set_paused(rkau_context* context, rkau_instance instance,
+                                              uint32_t paused);
+
 /** @brief The state of an event instance. */
 typedef uint32_t rkau_instance_state;
 enum {
@@ -1114,7 +1141,8 @@ enum {
      * @brief The instance plays with no real voice, so it makes no sound: there
      * are more instances than voices, or the player cannot hear it
      * (rkau_context_update). Its play position, loops and parameters move
-     * on (on a paused bus, the position waits for the resume), it gives
+     * on (for a paused instance and on a paused bus, the position waits for
+     * the resume), it gives
      * its markers and its "ended" notification, and it counts for
      * `max_instances` of its event. It ducks no bus. It gets a voice again
      * with no call of the host. A stop ends it at once. An instance with
@@ -1128,7 +1156,8 @@ enum {
 /**
  * @brief Gives the state of an event instance, as the game thread knows it.
  * The function does no work with the audio thread: the state changes only at
- * rkau_event_play, rkau_instance_stop and rkau_context_update, and at
+ * rkau_event_play, rkau_instance_stop, rkau_bus_stop_all and
+ * rkau_context_update, and at rkau_instance_set_paused and
  * rkau_bus_set_paused for an instance that did not start.
  *
  * @param context The context.

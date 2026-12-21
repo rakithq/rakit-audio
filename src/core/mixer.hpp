@@ -48,6 +48,9 @@ struct Voice {
     // The volume of a change between real and virtual and of a move, in
     // frames of the ramp of the mixer: all of them for the full volume.
     std::uint32_t presence_level = 0;
+    // The volume of the voice for its own pause, in frames of the ramp of the
+    // mixer: all of them when it plays, 0 when it makes no sound.
+    std::uint32_t pause_level = 0;
     // The number of the last make_virtual command.
     std::uint32_t leave_number = 0;
     // The volume of the fades, from 0 to 1, and a straight ramp of it: the
@@ -59,9 +62,12 @@ struct Voice {
     std::uint32_t ramp_left = 0;
     // The voice stops at the end of its ramp.
     bool stopping = false;
-    // The voice started while its bus was paused: it waits at its first
-    // frame for the resume, also while the bus ramps out.
+    // The voice started while its bus was paused, or it was paused before its
+    // first frame: it waits there for the resume, also while the bus ramps
+    // out.
     bool waits = false;
+    // The game paused this voice itself, apart from its bus.
+    bool paused = false;
     bool loop = false;
     bool active = false;
     Presence presence = Presence::real;
@@ -223,6 +229,15 @@ class Mixer {
     // Gives a voice that makes no sound now the values of its move, so that
     // it fades in with them.
     void finish_move(VoiceSlot& slot) const noexcept;
+    void set_paused(Voice& voice, bool paused) const noexcept;
+    // Sets the frames that `voice` plays in this block in `target`, and the
+    // volume of its own pause for them, and moves the ramp of that pause on.
+    void step_pause(Voice& voice, VoiceTarget& target) const noexcept;
+    // True when `voice` made no sound at the end of the last block for a pause
+    // of its own or of its bus.
+    [[nodiscard]] bool is_stopped(const Voice& voice) const noexcept {
+        return voice.waits || voice.pause_level == 0 || graph_->is_stopped(voice.bus);
+    }
     // Plays the block of an active voice, or moves a virtual one on.
     void play(VoiceSlot& slot) noexcept;
     // Moves a virtual voice `frames` frames on, as if it played them.
@@ -283,13 +298,14 @@ class Mixer {
     // Moves the play position in the sound `frames` frames on, over the end
     // of each pass of a loop.
     static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
-    // Whether the presence of `voice` or the pause volume of `target` ramps in
+    // Whether the presence of `voice` or a pause volume of `target` ramps in
     // the block.
     [[nodiscard]] bool fades(const Voice& voice, const VoiceTarget& target) const noexcept {
-        return target.pause_step != 0.0F || voice.presence == Presence::fading || voice.moves ||
+        return target.pause_step != 0.0F || target.voice_pause_step != 0.0F ||
+               voice.presence == Presence::fading || voice.moves ||
                voice.presence_level < ramp_frames_;
     }
-    // The presence of `voice` times the pause volume of `target` at `frame` of
+    // The presence of `voice` times the pause volumes of `target` at `frame` of
     // a block in which one of them ramps. It moves the presence on.
     float ramp_fades(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
     // The gain of `voice` at `frame` of a block in which it ramps, with the

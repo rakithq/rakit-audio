@@ -42,6 +42,9 @@ struct VoiceTarget {
     std::uint32_t frames = 0;
     float pause_start = 1.0F;
     float pause_step = 0.0F;
+    // The same for the pause of one voice (Mixer::step_pause()).
+    float voice_pause_start = 1.0F;
+    float voice_pause_step = 0.0F;
 };
 
 // A volume as a gain, with a straight ramp to a new value.
