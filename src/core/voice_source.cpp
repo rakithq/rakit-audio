@@ -153,20 +153,22 @@ void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end,
     }
     // Only a source that ended a pass has a sound length. The mixer does not
     // know each stream length, so the frame of the source tells the pass.
-    const bool in_next_pass = sound_length_ > 0 && frame_ + behind < loop_start_ + ahead_;
-    if (frame_ >= loop_end && ahead_ <= behind) {
+    const bool has_next_pass = sound_length_ > 0 && frame_ < loop_start_ + ahead_;
+    if (!has_next_pass && loop_end <= frame_ + behind && loop_end + ahead_ <= frame_ + behind) {
         // The host is late: the play position is in the next pass already, and
         // the source has no frame of it.
         leaves_next_pass_ = true;
         return;
     }
-    if (!in_next_pass) {
+    // The frames of the next pass. A block can start before the loop start.
+    const std::uint64_t next_frames = frame_ - std::min(frame_, loop_start_);
+    if (!has_next_pass || next_frames + behind >= ahead_) {
         // The end of the bytes ends a pass with no known end.
         leaves_loop_ = true;
         loop_ = loop_end_ > 0;
         return;
     }
-    ahead_ -= static_cast<std::uint32_t>(frame_ - std::min(frame_, loop_start_));
+    ahead_ -= static_cast<std::uint32_t>(next_frames);
     if (loop_end_ > 0) {
         enter_ending(0);
     } else {

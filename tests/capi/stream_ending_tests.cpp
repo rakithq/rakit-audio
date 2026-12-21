@@ -530,3 +530,92 @@ TEST_CASE("stream ending: a stream of an unknown length tells its position at it
     CHECK(rkau_context_render(range.context, rest.data(), 2) == RKAU_OK);
     CHECK(range.position(instance) == 1.0);
 }
+
+namespace {
+
+// A play at four times the speed whose host is late near a loop end.
+struct LatePlay {
+    PlayedLoop loop;
+    std::size_t first = 0;
+    // The frames of one render, and the renders until the host is late.
+    std::uint32_t size = 64;
+    int renders = 0;
+};
+
+// Ends the loop of a play that waits for the host, and checks that the frames
+// from its position to the end play.
+void check_dry_exit(const std::string& bytes, const LatePlay& play) {
+    RangeContext range("line.wav", bytes,
+                       loop_settings("stream", play.loop) + "\npitch_semitones = 24", small_blocks,
+                       no_change);
+    REQUIRE(range.ok());
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    const rkau_instance instance = range.play_at(static_cast<double>(play.first) / 48000.0);
+    std::vector<float> block(std::size_t{play.size} * 2);
+    for (int count = 0; count < play.renders + 80; ++count) {
+        rkau_context_render(range.context, block.data(), play.size);
+        rkau_context_update(range.context, 0.0F);
+        if (count < play.renders) {
+            range.host.streams.complete_reads();
+        }
+    }
+    const auto place = static_cast<std::size_t>(std::lround(range.position(instance) * 48000));
+    CHECK(place == play.loop.start);
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.settle();
+    static_cast<void>(range.render(((48000 - place) / 4) - 2));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+    static_cast<void>(range.render(4));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+} // namespace
+
+TEST_CASE("stream ending: a voice that waits just before the loop end keeps its pass") {
+    // The source stops some frames before the loop end, and one step of the
+    // voice goes over it.
+    for (const std::size_t more : {1U, 2U, 3U}) {
+        check_dry_exit(
+            ramp_wav(48000),
+            {.loop = {.start = 6000, .end = 22528 + more}, .first = more, .renders = 78});
+    }
+    // The next pass of an IMA ADPCM file starts before the loop start.
+    check_dry_exit(rakit::test::adpcm_wav(48000),
+                   {.loop = {.start = 3858, .end = 17750}, .first = 2, .size = 61, .renders = 72});
+}
+
+TEST_CASE("stream ending: a stream of an unknown length tells its position in a crossfade") {
+    ByteDecoder decoder;
+    decoder.hides_frame_count = true;
+    const RangeContext range(
+        "sound.tst", byte_file(80000), now_settings("stream", {.start = 6000, .end = 30000}, "0.5"),
+        [](rkau_context_desc&) {}, [&decoder](rkau_context* context) { decoder.add_to(context); });
+    const rkau_instance instance = range.play_at(0.0);
+    // One pass and a part of the next one.
+    static_cast<void>(range.render(40000));
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.update();
+    for (const std::size_t played : {4800U, 9600U, 14400U, 19200U, 24000U, 28800U}) {
+        static_cast<void>(range.render(4800));
+        CHECK(std::abs((range.position(instance) * 48000) - static_cast<double>(30000 + played)) <
+              0.5);
+    }
+}
+
+TEST_CASE("stream ending: a whole file of an unknown length tells its position in its last pass") {
+    ByteDecoder decoder;
+    decoder.hides_frame_count = true;
+    const RangeContext range(
+        "sound.tst", byte_file(30000), "load = 'stream'\nloop = true", [](rkau_context_desc&) {},
+        [&decoder](rkau_context* context) { decoder.add_to(context); });
+    const rkau_instance instance = range.play_at(0.0);
+    static_cast<void>(range.render(70000));
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.update();
+    static_cast<void>(range.render(5000));
+    CHECK(range.position(instance) == 15000.0 / 48000.0);
+    static_cast<void>(range.render(14999));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+    static_cast<void>(range.render(1));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}

@@ -189,7 +189,12 @@ void Mixer::leave_loop(VoiceSlot& slot) noexcept {
         skip_markers(voice, loop_end);
         voice.frame = loop_end + voice.behind;
     } else if (real) {
-        voice.source.leave_loop(voice.frame, loop_end, voice.behind);
+        // The frame of a stream of an unknown length went on over the loops.
+        voice.frame = play_position(voice) >> position_fraction_bits;
+        const std::uint64_t length = voice.source.sound_length();
+        voice.source.leave_loop(voice.frame,
+                                loop_end == Voice::unknown_length && length > 0 ? length : loop_end,
+                                voice.behind);
     }
     voice.loop = false;
     voice.sound_frames = voice.frame_count;
@@ -787,7 +792,7 @@ std::uint64_t Mixer::play_position(const Voice& voice) noexcept {
         const std::uint64_t length = voice.source.sound_length();
         if (frame == Voice::unknown_length) {
             frame = voice.source.next_frame();
-        } else if (length > voice.loop_start && frame >= length) {
+        } else if (voice.loop && length > voice.loop_start && frame >= length) {
             frame = voice.loop_start + ((frame - voice.loop_start) % (length - voice.loop_start));
         }
     }
