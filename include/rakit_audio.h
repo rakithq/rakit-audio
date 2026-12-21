@@ -266,10 +266,12 @@ typedef struct rkau_stream_request rkau_stream_request;
  * The library calls these functions only on the game thread, during
  * rkau_event_file_load, rkau_file_changed, rkau_context_update and
  * rkau_context_destroy. They can call the game thread functions of the
- * context that only read, such as rkau_event_find and rkau_instance_get_state, and
- * rkau_bus_set_paused and rkau_snapshot_set_active (the change goes to the audio thread at the next
- * rkau_context_update). rkau_context_destroy, rkau_context_update, rkau_event_file_load,
- * rkau_mix_load, rkau_file_changed, rkau_event_play and rkau_instance_stop give
+ * context that only read, such as rkau_event_find and rkau_instance_get_state,
+ * and rkau_bus_set_paused, rkau_bus_set_volume and rkau_snapshot_set_active
+ * (the change goes to the audio thread at the next rkau_context_update).
+ * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
+ * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_instance_stop,
+ * rkau_instance_set_paused and rkau_bus_stop_all give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
  * of a change of the instances and their streams.
  * The host does each read on

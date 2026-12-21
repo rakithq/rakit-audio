@@ -34,6 +34,10 @@ _Avoid_: Importance, weight
 The most playing instances of one sound event (`max_instances`), and what a play does at it: skip the new one, or stop the oldest or the quietest.
 _Avoid_: Max voices, polyphony, cap
 
+**Instance pause**:
+A pause of one event instance, apart from the pause of its bus. The instance plays only when neither of the two is paused.
+_Avoid_: Mute, freeze
+
 **Instance state**:
 What the game thread knows of an event instance: playing, virtual, stopping or ended.
 _Avoid_: Status, voice state
@@ -65,7 +69,7 @@ One sound file that the mixer plays now. An event instance can have more than on
 _Avoid_: Channel, source
 
 **Virtual voice**:
-A voice that moves its play position on but makes no sound, because it is too quiet or has a low priority. On a paused bus, its position waits for the resume.
+A voice that moves its play position on but makes no sound, because it is too quiet or has a low priority. In a pause of its bus or its instance, its position waits for the resume.
 _Avoid_: Muted voice, culled voice
 
 **Bus**:
@@ -87,6 +91,14 @@ _Avoid_: Compressor, clipper
 **Bus pause**:
 A pause of a bus and all buses below it: their voices fade out, keep their play position, and play on from it after the resume.
 _Avoid_: Mute, bus stop
+
+**Player volume**:
+The volume that the game sets on a bus for the player, from 0 (silence) to 1 (the volume of the mix). It multiplies the volume of the mix file, the snapshots and the ducking, and stays over a reload.
+_Avoid_: User volume, bus gain, volume setting
+
+**Bus stop**:
+A stop of all event instances on a bus and the buses below it at one time, with a fade out. The effects of the bus play on.
+_Avoid_: Kill, flush
 
 **Send**:
 A part of a bus signal that also goes to another bus, for example to a bus with a reverb. It takes the signal after the filters and the volume of its bus.
