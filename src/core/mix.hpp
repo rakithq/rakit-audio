@@ -125,6 +125,11 @@ class Mix {
     // for an id that find() never gave.
     [[nodiscard]] std::expected<std::uint32_t, Error>
     index_of_id(std::uint32_t bus_id) const noexcept;
+    // Sets `inside` for each bus index: true for the bus with `bus_id` and the
+    // buses below it, and for no bus when the mix of now does not have it.
+    // Gives Error::invalid_argument for an id that find() never gave.
+    [[nodiscard]] std::expected<void, Error>
+    find_buses_below(std::uint32_t bus_id, std::span<bool> inside) const noexcept;
     // The number of the graph of the mix of now, as Mixer::graphs_taken()
     // counts it, or Error::not_found when it did not go to the mixer yet.
     [[nodiscard]] std::expected<std::uint32_t, Error> graph_number() const noexcept {

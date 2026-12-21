@@ -187,6 +187,20 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
     return {};
 }
 
+void InstancePool::stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
+                              bool event_fade) noexcept {
+    for (std::uint32_t index = 0; index < instances_.size(); ++index) {
+        const Instance& instance = instances_[index];
+        if (!is_live(instance) || !buses[instance.start.voice.bus]) {
+            continue;
+        }
+        const std::uint32_t frames = event_fade ? instance.start.fade_out_frames : fade_frames;
+        if (frames < fade_frames_left(instance)) {
+            request_stop(index, frames);
+        }
+    }
+}
+
 std::expected<std::uint32_t, Error> InstancePool::event_of(std::uint64_t handle) noexcept {
     const std::expected<Instance*, Error> instance = find(handle);
     if (!instance) {
@@ -831,6 +845,17 @@ void InstancePool::request_stop(std::uint32_t index, std::uint32_t fade_frames) 
     instance.stop_requested = true;
     instance.fade_frames = fade_frames;
     add_pending(index);
+}
+
+double InstancePool::fade_frames_left(const Instance& instance) const noexcept {
+    if (instance.stop_requested) {
+        return instance.fade_frames;
+    }
+    if (!instance.stop_fade.sent) {
+        return std::numeric_limits<double>::max();
+    }
+    const StopFade& stop = instance.stop_fade;
+    return std::max((stop.time + stop.seconds - time_) * sample_rate_, 0.0);
 }
 
 void InstancePool::add_pending(std::uint32_t index) noexcept {

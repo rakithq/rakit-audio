@@ -231,6 +231,20 @@ std::expected<std::uint32_t, Error> Mix::index_of_id(std::uint32_t bus_id) const
     return loaded() ? bus_names_[bus_id - 1].index : 0;
 }
 
+std::expected<void, Error> Mix::find_buses_below(std::uint32_t bus_id,
+                                                 std::span<bool> inside) const noexcept {
+    const std::expected<std::uint32_t, Error> top = index_of_id(bus_id);
+    if (!top) {
+        return std::unexpected(top.error());
+    }
+    std::ranges::fill(inside, false);
+    // Each parent comes before its children.
+    for (std::uint32_t bus = 0; bus < bus_count(); ++bus) {
+        inside[bus] = bus == *top || (bus > 0 && inside[data_->parents()[bus]]);
+    }
+    return {};
+}
+
 std::uint32_t Mix::bus_id(std::uint32_t bus) const noexcept {
     return loaded() ? data_->bus_numbers()[bus] + 1 : 1;
 }

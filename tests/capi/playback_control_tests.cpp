@@ -1,5 +1,5 @@
 // Tests of the playback control through the C API: the player volume of a
-// bus.
+// bus, and the stop of a bus.
 #include "global_new_counter.hpp"
 #include "golden_wav.hpp"
 #include "mix_context.hpp"
@@ -7,6 +7,7 @@
 #include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
+#include "test_host.hpp"
 #include "wav_bytes.hpp"
 
 #include <algorithm>
@@ -27,6 +28,7 @@ using rakit::test::matches_golden_wav;
 using rakit::test::MixContext;
 using rakit::test::near;
 using rakit::test::ramp_at;
+using rakit::test::TestHost;
 using rakit::test::WavAudio;
 
 namespace {
@@ -54,6 +56,10 @@ rkau_result set_volume(const MixContext& context, std::string_view bus, float vo
     return rkau_bus_set_volume(context.get(), context.bus(bus), volume);
 }
 
+rkau_result stop_all(const MixContext& context, std::string_view bus, float fade_seconds) {
+    return rkau_bus_stop_all(context.get(), context.bus(bus), fade_seconds);
+}
+
 // The level of the output after an update and 40 ms, which is longer than
 // each ramp.
 double settled_level(const MixContext& context) {
@@ -72,6 +78,10 @@ rkau_instance_state state_of(const MixContext& context, rkau_instance instance) 
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
     CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);
     return state;
+}
+
+bool has_ended(const MixContext& context, rkau_instance instance) {
+    return state_of(context, instance) == RKAU_INSTANCE_STATE_ENDED;
 }
 
 } // namespace
@@ -316,4 +326,247 @@ TEST_CASE("debug bus levels write only the fields of a host with the older struc
     CHECK(rkau_debug_get_bus_levels(context.get(), 1, &levels) == RKAU_OK);
     CHECK(levels.channel_count == 2);
     CHECK(levels.player_volume == 7.0F);
+}
+
+TEST_CASE("bus stop fades a tone out (golden)") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    REQUIRE(context.load_events("[events.tone]\nsounds = ['tone.wav']\nbus = 'sfx'\n",
+                                "tone.toml") == RKAU_OK);
+    REQUIRE(context.play("tone") != 0);
+    context.update();
+    WavAudio audio{.sample_rate = 48000, .channel_count = 2, .samples = context.render(3000)};
+    REQUIRE(stop_all(context, "sfx", 0.05F) == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render(3000);
+    audio.samples.insert(audio.samples.end(), samples.begin(), samples.end());
+    CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "control_bus_stop", audio));
+}
+
+TEST_CASE("bus stop ends the sounds of the bus and the buses below it, and no other") {
+    MixContext context;
+    load(context, "[bus.sfx]\n[bus.steps]\nparent = 'sfx'\n[bus.dialog]\n");
+    REQUIRE(context.load_events("[events.top]\nsounds = ['one.wav']\n", "top.toml") == RKAU_OK);
+    const rkau_instance one = context.play("one");
+    const rkau_instance deep = context.play("deep");
+    const rkau_instance line = context.play("line");
+    const rkau_instance top = context.play("top");
+    context.update();
+    context.skip(100);
+    REQUIRE(stop_all(context, "sfx", 0.0F) == RKAU_OK);
+    // The call itself changes the state, as rkau_instance_stop does.
+    CHECK(state_of(context, one) == RKAU_INSTANCE_STATE_STOPPING);
+    CHECK(state_of(context, deep) == RKAU_INSTANCE_STATE_STOPPING);
+    CHECK(near(settled_level(context), 1.0));
+    context.update();
+    CHECK(has_ended(context, one));
+    CHECK(has_ended(context, deep));
+    CHECK(state_of(context, line) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(state_of(context, top) == RKAU_INSTANCE_STATE_PLAYING);
+    // The master bus has all sounds.
+    REQUIRE(stop_all(context, "master", 0.0F) == RKAU_OK);
+    CHECK(near(settled_level(context), 0.0));
+    context.update();
+    CHECK(has_ended(context, line));
+    CHECK(has_ended(context, top));
+}
+
+TEST_CASE("bus stop of master works without a mix") {
+    MixContext context;
+    load(context, "");
+    const rkau_instance one = context.play("one");
+    context.update();
+    REQUIRE(rkau_bus_stop_all(context.get(), 1, 0.0F) == RKAU_OK);
+    CHECK(near(settled_level(context), 0.0));
+    context.update();
+    CHECK(has_ended(context, one));
+}
+
+TEST_CASE("bus stop with the event fade uses the fade_out of each event") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    REQUIRE(context.load_events("[events.slow]\nsounds = ['one.wav']\nbus = 'sfx'\nfade_out = 0.1\n"
+                                "[events.fast]\nsounds = ['one.wav']\nbus = 'sfx'\n",
+                                "fades.toml") == RKAU_OK);
+    REQUIRE(context.play("slow") != 0);
+    REQUIRE(context.play("fast") != 0);
+    context.update();
+    context.skip(100);
+    REQUIRE(stop_all(context, "sfx", RKAU_FADE_EVENT) == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render_left(4900);
+    // "fast" ends at once, and "slow" goes down over 4800 frames.
+    CHECK(near(static_cast<double>(samples[2399]), 0.5));
+    CHECK(near(static_cast<double>(samples[4799]), 0.0));
+}
+
+TEST_CASE("bus stop does not stop a sound that plays after it") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance old = context.play("one");
+    // This one did not start yet: it ends with no sound.
+    REQUIRE(stop_all(context, "sfx", 1.0F) == RKAU_OK);
+    const rkau_instance next = context.play("one");
+    CHECK(near(settled_level(context), 1.0));
+    CHECK(has_ended(context, old));
+    CHECK(state_of(context, next) == RKAU_INSTANCE_STATE_PLAYING);
+}
+
+TEST_CASE("bus stop never makes a fade longer") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance quick = context.play("one");
+    const rkau_instance slow = context.play("one");
+    context.update();
+    context.skip(480);
+    // One stop waits for the update, and the other one fades already.
+    REQUIRE(rkau_instance_stop(context.get(), slow, 1.0F) == RKAU_OK);
+    context.update();
+    context.skip(4800);
+    REQUIRE(rkau_instance_stop(context.get(), quick, 0.0F) == RKAU_OK);
+    REQUIRE(stop_all(context, "sfx", 2.0F) == RKAU_OK);
+    context.update(0.1F);
+    const std::vector<float> samples = context.render_left(4800);
+    // Only "slow" plays, and it goes on in its line of 1 s.
+    CHECK(near(static_cast<double>(samples.front()), 1.0 - (4801.0 / 48000.0)));
+    CHECK(near(static_cast<double>(samples.back()), 0.8));
+    // A shorter one counts, from the volume of now.
+    REQUIRE(stop_all(context, "sfx", 0.01F) == RKAU_OK);
+    context.update(0.1F);
+    const std::vector<float> end = context.render_left(480);
+    CHECK(near(static_cast<double>(end[239]), 0.4));
+    CHECK(near(static_cast<double>(end[479]), 0.0));
+}
+
+TEST_CASE("bus stop ends the sounds of a paused bus at once, also a new one") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance one = context.play("one");
+    context.update();
+    context.skip(100);
+    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("sfx"), 1) == RKAU_OK);
+    context.update();
+    context.skip(1000);
+    const rkau_instance next = context.play("one");
+    context.update();
+    REQUIRE(stop_all(context, "sfx", 5.0F) == RKAU_OK);
+    context.update();
+    context.skip(100);
+    context.update();
+    CHECK(has_ended(context, one));
+    CHECK(has_ended(context, next));
+}
+
+TEST_CASE("bus stop lets the echoes of the bus die away") {
+    MixContext context;
+    load(context, "[bus.room]\n[bus.room.reverb]\ndecay_seconds = 1\n"
+                  "[bus.sfx]\n[bus.sfx.sends]\nroom = 0\n");
+    REQUIRE(context.load_events("[events.tone]\nsounds = ['tone.wav']\nbus = 'sfx'\n",
+                                "tone.toml") == RKAU_OK);
+    const rkau_instance tone = context.play("tone");
+    context.update();
+    context.skip(9600);
+    REQUIRE(stop_all(context, "sfx", 0.0F) == RKAU_OK);
+    REQUIRE(stop_all(context, "room", 0.0F) == RKAU_OK);
+    context.update();
+    context.skip(480);
+    context.update();
+    CHECK(has_ended(context, tone));
+    const std::vector<float> echo = context.render_left(4800);
+    CHECK(std::ranges::max(echo) > 0.01F);
+    context.skip(96000);
+    CHECK(std::ranges::max(context.render_left(4800)) < 0.001F);
+}
+
+TEST_CASE("bus stop finds the sounds of a changed mix") {
+    MixContext context;
+    load(context, "[bus.sfx]\n[bus.steps]\n");
+    const rkau_instance deep = context.play("deep");
+    context.update();
+    const rkau_bus_id sfx = context.bus("sfx");
+    const rkau_bus_id steps = context.bus("steps");
+    // steps moves below sfx, and sfx has another index.
+    REQUIRE(change_file(context, "mix.toml",
+                        "[bus.first]\n[bus.sfx]\n[bus.steps]\nparent = 'sfx'\n") == RKAU_OK);
+    REQUIRE(rkau_bus_stop_all(context.get(), context.bus("first"), 0.0F) == RKAU_OK);
+    CHECK(state_of(context, deep) == RKAU_INSTANCE_STATE_PLAYING);
+    // A bus that is gone has no sounds: they play on master.
+    REQUIRE(change_file(context, "mix.toml", "[bus.sfx]\n") == RKAU_OK);
+    REQUIRE(rkau_bus_stop_all(context.get(), steps, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_bus_stop_all(context.get(), sfx, 0.0F) == RKAU_OK);
+    CHECK(state_of(context, deep) == RKAU_INSTANCE_STATE_PLAYING);
+    REQUIRE(change_file(context, "mix.toml", "[bus.sfx]\n[bus.steps]\nparent = 'sfx'\n") ==
+            RKAU_OK);
+    REQUIRE(rkau_bus_stop_all(context.get(), sfx, 0.0F) == RKAU_OK);
+    CHECK(state_of(context, deep) == RKAU_INSTANCE_STATE_STOPPING);
+}
+
+TEST_CASE("bus stop rejects bad arguments and stops nothing") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance one = context.play("one");
+    const rkau_bus_id sfx = context.bus("sfx");
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    for (const float fade : {-0.5F, -2.0F, nan, infinity, -infinity}) {
+        CHECK(rkau_bus_stop_all(context.get(), sfx, fade) == RKAU_ERROR_INVALID_ARGUMENT);
+    }
+    for (const rkau_bus_id bus : {rkau_bus_id{0}, rkau_bus_id{3}, UINT32_MAX}) {
+        CHECK(rkau_bus_stop_all(context.get(), bus, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    }
+    CHECK(rkau_bus_stop_all(nullptr, sfx, 0.0F) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(state_of(context, one) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(near(settled_level(context), 1.0));
+}
+
+TEST_CASE("bus stop from a stream callback gives an error and stops nothing") {
+    // The host calls the library while it opens a stream, in the update.
+    struct StoppingStreams {
+        rkau_stream_interface inner;
+        rkau_context* context = nullptr;
+        rkau_result result = RKAU_OK;
+
+        static rkau_result open(void* user_data, const char* path, std::size_t path_length,
+                                void** out_stream, std::uint64_t* out_size) noexcept {
+            auto& self = *static_cast<StoppingStreams*>(user_data);
+            if (self.context != nullptr) {
+                self.result = rkau_bus_stop_all(self.context, 1, 0.0F);
+            }
+            return self.inner.open(self.inner.user_data, path, path_length, out_stream, out_size);
+        }
+        static rkau_result read(void* user_data, void* stream, std::uint64_t offset, void* buffer,
+                                std::size_t size, rkau_stream_request* request) noexcept {
+            auto& self = *static_cast<StoppingStreams*>(user_data);
+            return self.inner.read(self.inner.user_data, stream, offset, buffer, size, request);
+        }
+        static void close(void* user_data, void* stream) noexcept {
+            auto& self = *static_cast<StoppingStreams*>(user_data);
+            self.inner.close(self.inner.user_data, stream);
+        }
+    };
+    TestHost host;
+    host.files.add("events.toml", "[events.talk]\nsounds = ['talk.wav']\nload = 'stream'\n");
+    host.streams.add("talk.wav", constant_wav(0.5, 48000));
+    StoppingStreams streams{.inner = host.streams.interface()};
+    rkau_context_desc desc = host.context_desc();
+    desc.streams = rkau_stream_interface{
+        .user_data = &streams,
+        .open = &StoppingStreams::open,
+        .read = &StoppingStreams::read,
+        .close = &StoppingStreams::close,
+    };
+    const rakit::test::TestContext context(desc);
+    constexpr std::string_view path = "events.toml";
+    REQUIRE(rkau_event_file_load(context.get(), path.data(), path.size()) == RKAU_OK);
+    rkau_event_id talk = 0;
+    REQUIRE(rkau_event_find(context.get(), "talk", 4, &talk) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(context.get(), talk, &instance) == RKAU_OK);
+    streams.context = context.get();
+    REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
+    CHECK(streams.result == RKAU_ERROR_INVALID_ARGUMENT);
+    streams.context = nullptr;
+    rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
+    CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_PLAYING);
 }

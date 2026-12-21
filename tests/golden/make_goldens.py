@@ -344,6 +344,16 @@ write_float_wav("control_player_volume", 2,
                 [(sine(0.5, 1000.0, i) * player_gain(i),) * 2 for i in range(9600)])
 
 
+# A stop of its bus after 3000 frames with a fade of 0.05 seconds (2400
+# frames), as a stop of the instance: the volume is 0 at the last frame.
+def stop_gain(frame):
+    return min(max((5399 - frame) / 2400.0, 0.0), 1.0)
+
+
+write_float_wav("control_bus_stop", 2,
+                [(sine(0.5, 1000.0, i) * stop_gain(i),) * 2 for i in range(6000)])
+
+
 # ---------------------------------------------------------------------------
 # The limiter of the master bus (docs/adr/0010). It delays the output by its
 # look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that

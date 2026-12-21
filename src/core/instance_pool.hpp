@@ -330,6 +330,11 @@ class InstancePool {
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle, std::uint32_t fade_frames,
                                                   bool event_fade) noexcept;
+    // Stops the instances on the buses that are true in `buses`, by bus index,
+    // as stop() does. An instance that fades out already keeps its fade when
+    // that one ends first.
+    void stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
+                    bool event_fade) noexcept;
 
     // The state of the instance of `handle`. Gives Error::invalid_argument
     // for a handle that was never given.
@@ -458,6 +463,9 @@ class InstancePool {
     void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
+    // The frames until the fade out of a stop of the instance ends, or the
+    // largest count for an instance that no one stopped.
+    [[nodiscard]] double fade_frames_left(const Instance& instance) const noexcept;
     void add_pending(std::uint32_t index) noexcept;
     // Ends an instance whose voice the mixer does not play (any more). Its
     // notification waits.

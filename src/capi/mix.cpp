@@ -58,6 +58,15 @@ extern "C" rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bu
     return set ? RKAU_OK : to_result(set.error());
 }
 
+extern "C" rkau_result rkau_bus_stop_all(rkau_context* context, rkau_bus_id bus,
+                                         float fade_seconds) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> stopped = from_handle(context)->stop_bus(bus, fade_seconds);
+    return stopped ? RKAU_OK : to_result(stopped.error());
+}
+
 extern "C" rkau_result rkau_snapshot_find(rkau_context* context, const char* name,
                                           std::size_t name_length, rkau_snapshot_id* out_snapshot) {
     if (out_snapshot == nullptr) {

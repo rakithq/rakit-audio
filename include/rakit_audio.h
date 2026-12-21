@@ -1074,8 +1074,8 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief A fade time for rkau_instance_stop: the `fade_out` of the event of
- * the instance.
+ * @brief A fade time for rkau_instance_stop and rkau_bus_stop_all: the
+ * `fade_out` of the event of the instance.
  */
 #define RKAU_FADE_EVENT (-1.0f)
 
@@ -1432,6 +1432,29 @@ RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus,
  * rkau_bus_find never gave, and for a volume outside 0 to 1).
  */
 RKAU_API rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume);
+
+/**
+ * @brief Stops all event instances on a bus and on the buses below it with a
+ * fade out, for example the sounds of a level at its end. The master bus
+ * stops all sounds. The fades start at the next rkau_context_update.
+ *
+ * It stops the instances of now, as rkau_instance_stop does for each one. An
+ * instance that plays after this call is not stopped, also when it plays
+ * before the next update. An instance that fades out already never gets a
+ * longer fade. An instance on a paused bus ends at once with no fade.
+ *
+ * It stops no effect of a bus: the echoes of a reverb die away.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find. For a bus that a reload removed, it
+ * does nothing: the instances of the bus play on another one now.
+ * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
+ * the `fade_out` of the event of each instance. 0 stops at once.
+ * @return RKAU_OK (also with no instance on the bus), or
+ * RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that rkau_bus_find never
+ * gave, and from a stream callback).
+ */
+RKAU_API rkau_result rkau_bus_stop_all(rkau_context* context, rkau_bus_id bus, float fade_seconds);
 
 /**
  * @brief Finds a snapshot of the mix (rkau_mix_load) by its name. Call it
