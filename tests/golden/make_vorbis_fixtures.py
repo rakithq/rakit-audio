@@ -14,8 +14,8 @@ Outputs, for each fixture NAME:
 - NAME_decoded.wav: its samples from libvorbis, as a 32-bit float WAV file
   at the sample rate of the file.
 
-It also makes event_vorbis_loop_point.wav: what a looped event must play
-around its loop point.
+It also makes event_vorbis_loop_point.wav and event_vorbis_intro_loop.wav: what
+a looped event must play around its loop point.
 """
 
 import math
@@ -44,8 +44,9 @@ def run(arguments, stdin=None):
                           input=stdin, stdout=subprocess.PIPE, check=True).stdout
 
 
-def encode(name, channels, sample_rate, samples, quality):
-    """Encodes interleaved float samples to input_NAME.ogg."""
+def encode(name, channels, sample_rate, samples, quality, comments=(), options=()):
+    """Encodes interleaved float samples to input_NAME.ogg, with `comments`
+    ("NAME=VALUE") and more `options` of ffmpeg."""
     raw = struct.pack("<%df" % len(samples), *samples)
     with tempfile.TemporaryDirectory() as folder:
         out = pathlib.Path(folder) / "out.ogg"
@@ -53,7 +54,10 @@ def encode(name, channels, sample_rate, samples, quality):
         layout = {1: "mono", 2: "stereo", 3: "3.0"}[channels]
         run(["-f", "f32le", "-ar", str(sample_rate), "-ch_layout", layout, "-i", "pipe:0",
              "-c:a", "libvorbis", "-q:a", str(quality), "-map_metadata", "-1",
-             "-fflags", "+bitexact", "-flags:a", "+bitexact", str(out)], stdin=raw)
+             "-fflags", "+bitexact", "-flags:a", "+bitexact"] +
+            [argument for comment in comments for argument in ("-metadata", comment)] +
+            list(options) +
+            [str(out)], stdin=raw)
         (FOLDER / ("input_" + name + ".ogg")).write_bytes(out.read_bytes())
 
 
@@ -64,7 +68,7 @@ def last_granule_position(data):
     return struct.unpack("<q", data[position + 6:position + 14])[0]
 
 
-def decode(name, channels, sample_rate):
+def decode(name, channels, sample_rate, write=True):
     """Decodes input_NAME.ogg with libvorbis and writes NAME_decoded.wav."""
     path = FOLDER / ("input_" + name + ".ogg")
     # ffmpeg cuts the last packet shorter than the granule position says, so
@@ -75,7 +79,8 @@ def decode(name, channels, sample_rate):
     frames = last_granule_position(path.read_bytes())
     samples = list(struct.unpack("<%df" % (len(raw) // 4), raw))[:frames * channels]
     assert len(samples) == frames * channels, "libvorbis gave fewer frames than the file has"
-    write_float_wav(FOLDER / (name + "_decoded.wav"), channels, sample_rate, samples)
+    if write:
+        write_float_wav(FOLDER / (name + "_decoded.wav"), channels, sample_rate, samples)
     return samples
 
 
@@ -166,3 +171,31 @@ for i in range(FRAMES):
     machine.append(0.4 * hiss * math.exp(-60.0 * beat) +
                    0.1 * ring * math.exp(-9.0 * beat) + 0.02 * hiss)
 encode("vorbis_machine_mono", 1, RATE, machine, 5)
+
+# Music with an intro, for loop points: 2.5 seconds in stereo at 48,000 Hz with
+# quiet noise, so that the file has more pages than a small ring, and with
+# short loud bursts, so that the encoder changes between long and short blocks.
+# A page that ends between a long and a short block gives a position that is
+# before the last frame that a decoder gives (448 frames here). The intro has
+# 0.5 seconds, the loop has 1.5 seconds, and the last 0.5 seconds never play in
+# a loop. The comments have the loop, as music tools write them.
+RATE = 48000
+INTRO = 24000
+LOOP = 72000
+music = []
+noise = 1
+for i in range(INTRO + LOOP + 24000):
+    noise = (noise * 1103515245 + 12345) % 2147483648
+    hiss = (0.3 if i % 3500 < 300 else 0.05) * (noise / 1073741824.0 - 1.0)
+    # Whole periods in the loop, so that its end fits its start.
+    base = 220.0 if i < INTRO else 330.0 if i < INTRO + LOOP else 550.0
+    music += [0.3 * tone(base, RATE, i) + hiss, 0.3 * tone(base * 2.0, RATE, i) - hiss]
+encode("vorbis_intro_loop", 2, RATE, music, 6,
+       ["LOOPSTART=%d" % INTRO, "LOOPLENGTH=%d" % LOOP],
+       # Pages of 0.1 seconds.
+       ["-page_duration", "100000"])
+played = decode("vorbis_intro_loop", 2, RATE, write=False)
+# The golden holds the 2400 frames before and after the jump.
+write_float_wav(FOLDER / "event_vorbis_intro_loop.wav", 2, RATE,
+                played[2 * (INTRO + LOOP - WINDOW):2 * (INTRO + LOOP)] +
+                played[2 * INTRO:2 * (INTRO + WINDOW)])

@@ -4,6 +4,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/loop_points.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/reader_support.hpp"
@@ -705,6 +706,23 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         } else {
             settings.loop = key.boolean;
         }
+    } else if (key.key == "loop_start") {
+        std::uint32_t frame = 0;
+        if (read_whole_number(key, max_loop_frame, "0 to 4294967295", frame, reporter)) {
+            LoopPoints points = settings.loop_points.value_or(LoopPoints());
+            points.start = frame;
+            settings.loop_points = points;
+        }
+    } else if (key.key == "loop_end") {
+        std::uint32_t frame = 0;
+        if (key.type == TomlType::integer && key.integer == 0) {
+            reporter.error(key.position,
+                           MessageBuilder().append("'loop_end' must be after the first frame"));
+        } else if (read_whole_number(key, max_loop_frame, "1 to 4294967295", frame, reporter)) {
+            LoopPoints points = settings.loop_points.value_or(LoopPoints());
+            points.end = frame;
+            settings.loop_points = points;
+        }
     } else if (key.key == "priority") {
         std::uint32_t priority = 0;
         if (read_whole_number(key, max_priority, "0 to 255", priority, reporter)) {
@@ -923,6 +941,32 @@ std::expected<void, Error> read_param_tables(const TomlValue* curves, const Toml
     return {};
 }
 
+// Checks the loop points of the event in `table`, after all its keys.
+void check_loop_points(const TomlValue& table, const EventSettings& settings,
+                       Reporter& reporter) noexcept {
+    if (!settings.loop_points) {
+        return;
+    }
+    const TomlValue* first = nullptr;
+    const TomlValue* end = nullptr;
+    for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
+        if (key->key == "loop_start" || key->key == "loop_end") {
+            first = first == nullptr ? key : first;
+            end = key->key == "loop_end" ? key : end;
+        }
+    }
+    const LoopPoints& points = *settings.loop_points;
+    if (points.end > 0 && points.start >= points.end && end != nullptr) {
+        reporter.error(end->position,
+                       MessageBuilder().append("'loop_end' must be after 'loop_start'"));
+    } else if (!settings.loop && first != nullptr) {
+        reporter.warning(first->key_position, MessageBuilder()
+                                                  .append("'")
+                                                  .append(first->key)
+                                                  .append("' does nothing with no 'loop = true'"));
+    }
+}
+
 // Reads one [events.NAME] table into `event`.
 std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& event,
                                       EventFileDefinition& file, Reporter& reporter) noexcept {
@@ -967,6 +1011,7 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
             reporter.unknown_key(*key);
         }
     }
+    check_loop_points(table, event.settings, reporter);
     // The curves name parameters, which can come later in the table.
     if (const std::expected<void, Error> read =
             read_param_tables(curves, sound_sets, event, file, reporter);

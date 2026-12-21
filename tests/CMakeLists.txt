@@ -135,7 +135,8 @@ if(RAKIT_AUDIO_VORBIS)
         capi/reload_sound_tests.cpp
         capi/source_rules_tests.cpp
         capi/stream_tests.cpp
-        capi/virtual_voice_tests.cpp)
+        capi/virtual_voice_tests.cpp
+        capi/vorbis_range_tests.cpp)
 endif()
 rakit_add_test(rakit_audio_capi_tests
     SOURCES
@@ -148,6 +149,8 @@ rakit_add_test(rakit_audio_capi_tests
         plugins/raw_pcm.c
         capi/event_tests.cpp
         capi/instance_tests.cpp
+        capi/loop_point_tests.cpp
+        capi/marker_range_tests.cpp
         capi/marker_tests.cpp
         capi/mix_effects_tests.cpp
         capi/mix_tests.cpp
@@ -159,6 +162,8 @@ rakit_add_test(rakit_audio_capi_tests
         capi/reload_mix_tests.cpp
         capi/render_tests.cpp
         capi/snapshot_tests.cpp
+        capi/start_position_tests.cpp
+        capi/stream_range_tests.cpp
         capi/variant_tests.cpp
         capi/version_tests.cpp
         ${_capi_vorbis_sources}
@@ -272,11 +277,13 @@ rakit_add_test(rakit_audio_module_tests
     SOURCES
         codec/adpcm_tests.cpp
         ${_module_vorbis_sources}
+        codec/file_loop_tests.cpp
         codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
         core/debug_data_tests.cpp
         core/effects_tests.cpp
         core/panner_tests.cpp
+        core/loop_points_tests.cpp
         core/resampler_tests.cpp
         core/reverb_tests.cpp
         data/event_reader_tests.cpp

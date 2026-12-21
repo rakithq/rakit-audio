@@ -45,6 +45,7 @@ endif()
 # The core: all behavior, in C++, with the data module and the decoders.
 # Internal; tests at module seams use it.
 add_library(rakit_audio_core OBJECT
+    src/codec/file_loop.cpp
     src/codec/ima_adpcm.cpp
     src/codec/vorbis.cpp
     src/codec/vorbis_file.cpp
@@ -70,7 +71,9 @@ add_library(rakit_audio_core OBJECT
     src/core/reverb.cpp
     src/core/snapshots.cpp
     src/core/source_pool.cpp
+    src/core/stream_window.cpp
     src/core/voice_source.cpp
+    src/core/vorbis_search.cpp
     src/data/event_reader.cpp
     src/data/mix_reader.cpp
     src/data/toml.cpp)

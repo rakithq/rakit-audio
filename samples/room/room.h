@@ -164,6 +164,8 @@ typedef struct room_state {
     rkau_snapshot_id pause_snapshot;
     rkau_snapshot_id hall_snapshot;
     rkau_instance music;
+    /* Where the music stopped, in seconds: it goes on from there. */
+    double music_position;
     rkau_instance drone;
     rkau_instance line;
     /* The control values that the sound has now. */

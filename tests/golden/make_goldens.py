@@ -500,3 +500,34 @@ if "--picks" in sys.argv:
     for seed, mode in ((12345, "random"), (12345, "random_no_repeat"), (0, "random"),
                        (7, "random")):
         print(seed, mode, pick_order(seed, mode, 4, 12))
+
+
+# ---------------------------------------------------------------------------
+# Loop points (docs/adr/0024). Music with an intro, in stereo with 16 bits: the
+# intro has 9000 frames, the loop has 24000 frames, and 3000 frames after the
+# loop never play. The "smpl" chunk of the file has the loop. Each part has its
+# own tone, and the loop has whole periods, so that its end fits its start.
+
+LOOP_START = 9000
+LOOP_END = 33000
+
+
+def intro_loop_frame(i):
+    frequency = 300.0 if i < LOOP_START else 440.0 if i < LOOP_END else 700.0
+    phase = i if i < LOOP_START else i - LOOP_START
+    return (sine(0.5, frequency, phase), sine(0.25, 2.0 * frequency, phase))
+
+
+music = [intro_loop_frame(i) for i in range(36000)]
+write_pcm_wav("input_intro_loop_stereo", 2, 16, music)
+loop_path = FOLDER / "input_intro_loop_stereo.wav"
+# 7 numbers before the loop count, and one forward loop with its last frame.
+smpl = struct.pack("<9I", 0, 0, 0, 60, 0, 0, 0, 1, 0)
+smpl += struct.pack("<6I", 0, 0, LOOP_START, LOOP_END - 1, 0, 0)
+wav = loop_path.read_bytes() + b"smpl" + struct.pack("<I", len(smpl)) + smpl
+loop_path.write_bytes(b"RIFF" + struct.pack("<I", len(wav) - 8) + wav[8:])
+# The intro, the loop, and the start of the second pass.
+write_float_wav("event_intro_loop", 2,
+                [tuple(quantize(value, 16) for value in
+                       music[i if i < LOOP_END else i - LOOP_END + LOOP_START])
+                 for i in range(36000)])

@@ -292,7 +292,8 @@ int main(int argc, char** argv) {
     check(rkau_listener_set(context, &listener), "rkau_listener_set");
 
     /* Music and a line of dialog, which ducks the music. */
-    check(rkau_event_play(context, music, NULL), "music");
+    rkau_instance music_sound = 0;
+    check(rkau_event_play(context, music, &music_sound), "music");
     check(rkau_event_play(context, line, NULL), "line");
 
     /* An alarm 10 m in front of the listener, which points at it. */
@@ -374,6 +375,15 @@ int main(int argc, char** argv) {
     check(rkau_instance_get_state(context, car, &state), "rkau_instance_get_state");
     printf("the car is %s\n", state == RKAU_INSTANCE_STATE_STOPPING ? "stopping" : "not stopping");
     printf("%d instances ended\n", ended);
+    /* doc-part-end */
+
+    /* doc-part: position */
+    /* A fight stops the music, which goes on from the same place after it. */
+    double music_position = 0.0;
+    check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
+    check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+    /* After the fight: */
+    check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
     /* doc-part-end */
 
     print_debug(context, master);

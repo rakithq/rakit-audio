@@ -282,7 +282,8 @@ instance starts, its place applies at once, so the sound starts there.
     check(rkau_listener_set(context, &listener), "rkau_listener_set");
 
     /* Music and a line of dialog, which ducks the music. */
-    check(rkau_event_play(context, music, NULL), "music");
+    rkau_instance music_sound = 0;
+    check(rkau_event_play(context, music, &music_sound), "music");
     check(rkau_event_play(context, line, NULL), "line");
 
     /* An alarm 10 m in front of the listener, which points at it. */
@@ -324,6 +325,29 @@ knows it:
     printf("%d instances ended\n", ended);
 ```
 
+`rkau_event_play_at` starts a sound in the middle, and
+`rkau_instance_get_play_position` tells where a sound is. Both use seconds of
+the sound file as a `double`. So music can go on where it stopped, also after
+the load of a saved game:
+
+<!-- example: tests/docs/guide.c#position -->
+```c
+    /* A fight stops the music, which goes on from the same place after it. */
+    double music_position = 0.0;
+    check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
+    check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+    /* After the fight: */
+    check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
+```
+
+Read the position before the stop: an instance that ended has none. For an
+exact frame of a file, give `frame / sample_rate` as a `double`, for example
+`529200 / 44100.0`. A saved game must keep the full `double`: as text, it needs
+17 significant digits. A position after the end of a loop goes on at the
+correct place inside the loop, and a sound with no loop ends at once. The
+loop of an event can repeat only a part of its sound
+([loop points](event-files.md#loop_start-and-loop_end)).
+
 ## Notifications
 
 The notification callback (`rkau_context_desc.notifications`) gets an
@@ -332,7 +356,8 @@ The notification callback (`rkau_context_desc.notifications`) gets an
 - `RKAU_NOTIFICATION_ENDED`: an instance ended. Each instance gives it once.
 - `RKAU_NOTIFICATION_MARKER`: an instance reached a marker of its WAV file,
   or the start of a region. The fields give its id, name, place and length.
-- `RKAU_NOTIFICATION_MARKER_END`: an instance reached the end of a region.
+- `RKAU_NOTIFICATION_MARKER_END`: an instance reached the end of a region, or
+  the jump of a loop left the region.
 
 All markers of an instance come before its "ended" notification. The
 callback can play and stop sounds.
@@ -569,6 +594,10 @@ The fields `max_streams`, `stream_block_size` and `stream_blocks_ahead` of
 complete in time plays silence until it is. [Threads](threads.md) tells
 more.
 
+A stream with a start position or with loop points can read some blocks again
+before it starts, to find the place in the file. So with slow reads it starts
+some updates later than a stream from the start of its file.
+
 ## Hot reload
 
 `rkau_file_changed` loads a changed file of the context again: an event file,
@@ -601,8 +630,9 @@ The functions of `rakit_audio_debug.h` show what the library does, for a
 debug panel of the game. They are for the game thread
 ([adr/0019-debug-data.md](adr/0019-debug-data.md)).
 
-`rkau_debug_enable` turns on the parts that cost time on the audio thread:
-the render times, the play positions and the bus levels. The render times
+`rkau_debug_enable` turns on the render times, the play positions and the bus
+levels. The render times and the levels cost time on the audio thread. The
+render times
 need a clock; `rkau_desktop_clock_get` gives the steady clock of the
 operating system.
 

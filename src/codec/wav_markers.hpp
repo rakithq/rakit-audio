@@ -72,6 +72,9 @@ struct WavMarkerChunks {
     std::string_view cue;
     // The sub-chunks of the LIST "adtl" chunk, after the list type.
     std::string_view labels;
+    // The body of the "smpl" chunk, which can have loop points
+    // (codec/file_loop.hpp).
+    std::string_view loops;
     // Markers can be lost at a chunk that went past the end of the bytes.
     bool cut = false;
 };

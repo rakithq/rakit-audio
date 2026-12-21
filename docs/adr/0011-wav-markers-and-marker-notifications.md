@@ -22,7 +22,9 @@ API that hosts build on.
    name comes from the "labl" sub-chunk of the LIST "adtl" chunk with the
    same cue id, and a region length from the "ltxt" sub-chunk. The library
    uses the first "cue " chunk and the first LIST "adtl" chunk of a file.
-   "note" and "smpl" chunks are not used.
+   "note" chunks are not used. A "smpl" chunk gives no marker; it can give
+   the loop points of the sound
+   ([ADR 0024](0024-start-position-and-loop-points.md)).
 2. A marker after the last frame is not used. A region that goes past the
    last frame ends at the last frame. A name that is not UTF-8 becomes
    empty. A "cue " chunk or LIST "adtl" chunk that the end of the bytes cuts
@@ -35,7 +37,9 @@ API that hosts build on.
 3. A marker fires when the play position reaches its frame, counted in
    frames of the sound file, so a pitch change does not move it. A marker
    at frame 0 fires at the start, and one at the last frame plus one (the
-   frame count) at the end. Each pass of a loop fires all markers again.
+   frame count) at the end. Each pass of a loop fires the markers in it
+   again. [ADR 0024](0024-start-position-and-loop-points.md) has the rules for
+   a play that starts in the middle and for a loop of a part of the sound.
    A region fires once at its start (`RKAU_NOTIFICATION_MARKER`) and once
    at its end (`RKAU_NOTIFICATION_MARKER_END`); at one frame, the ends of
    regions come before the starts. A voice fires markers while it plays,

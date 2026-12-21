@@ -71,6 +71,9 @@ the library (for example `ui`).
      `is_always_lock_free` checks each `std::atomic` type that the core
      uses. Do not use `wait` or `notify`, because they can block.
 
+   It also adds `<optional>`, for a value that can be missing with no error
+   ([ADR 0024](adr/0024-start-position-and-loop-points.md)).
+
    Do not use other headers in the core, for example `<vector>`, `<string>`,
    `<memory>`, `<functional>`, `<format>`, `<print>` or `<iostream>`.
 3. The core gets all memory from the host allocator (c-api-rules.md, rule

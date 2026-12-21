@@ -5,6 +5,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 #include "wav_bytes.hpp"
+#include "wav_chunks.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -14,7 +15,10 @@
 #include <vector>
 
 using rakit::test::append_u32;
+using rakit::test::CuePoint;
+using rakit::test::marker_chunks;
 using rakit::test::TestHost;
+using rakit::test::wav_chunk;
 
 namespace {
 
@@ -24,56 +28,6 @@ std::uint64_t dropped_markers(const rkau_context* context) {
     counters.struct_size = sizeof(counters);
     CHECK(rkau_debug_get_counters(context, &counters) == RKAU_OK);
     return counters.dropped_markers;
-}
-
-struct CuePoint {
-    std::uint32_t id = 0;
-    std::uint32_t position = 0;
-    std::string name;
-    // The frames of a region, or 0 for a point.
-    std::uint32_t length = 0;
-};
-
-std::string chunk(std::string_view chunk_id, std::string_view body) {
-    std::string bytes(chunk_id);
-    append_u32(bytes, static_cast<std::uint32_t>(body.size()));
-    bytes += body;
-    if (body.size() % 2 != 0) {
-        bytes += '\0';
-    }
-    return bytes;
-}
-
-// The bytes of a "cue " chunk and a LIST "adtl" chunk with the names and the
-// regions of `points`.
-std::string marker_chunks(const std::vector<CuePoint>& points) {
-    std::string cue;
-    append_u32(cue, static_cast<std::uint32_t>(points.size()));
-    std::string labels = "adtl";
-    for (const CuePoint& point : points) {
-        append_u32(cue, point.id);
-        append_u32(cue, point.position);
-        cue += "data";
-        append_u32(cue, 0);
-        append_u32(cue, 0);
-        append_u32(cue, point.position);
-        if (!point.name.empty()) {
-            std::string body;
-            append_u32(body, point.id);
-            body += point.name;
-            body += '\0';
-            labels += chunk("labl", body);
-        }
-        if (point.length > 0) {
-            std::string body;
-            append_u32(body, point.id);
-            append_u32(body, point.length);
-            body += "rgn ";
-            body += std::string(8, '\0');
-            labels += chunk("ltxt", body);
-        }
-    }
-    return chunk("cue ", cue) + chunk("LIST", labels);
 }
 
 // The "cue " chunk of `points` with no LIST chunk: marker_chunks() with no
@@ -935,9 +889,9 @@ TEST_CASE("stream markers that do not fit in the marker memory are a warning") {
         append_u32(body, 1);
         body += 'x';
         body += '\0';
-        labels += chunk("labl", body);
+        labels += wav_chunk("labl", body);
     }
-    bytes += chunk("LIST", labels);
+    bytes += wav_chunk("LIST", labels);
     rakit::test::set_riff_size(bytes);
     MarkerHost marked(bytes, "load = 'stream'");
     marked.desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE * 4;
@@ -1060,11 +1014,11 @@ TEST_CASE("a large tag after the samples gives no marker warning") {
     std::string with_markers =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
     with_markers += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
-    with_markers += chunk("id3 ", std::string(100000, 'x'));
+    with_markers += wav_chunk("id3 ", std::string(100000, 'x'));
     rakit::test::set_riff_size(with_markers);
     std::string no_markers =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-    no_markers += chunk("id3 ", std::string(100000, 'x'));
+    no_markers += wav_chunk("id3 ", std::string(100000, 'x'));
     rakit::test::set_riff_size(no_markers);
     for (const std::string_view mode : {"stream", "compressed"}) {
         const std::string settings = "load = '" + std::string(mode) + "'";
@@ -1133,7 +1087,7 @@ TEST_CASE("a cue chunk that goes past the bytes that the library reads is a warn
     // that the stream reads after its samples, so the cue chunk goes past it.
     std::string streamed_bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-    streamed_bytes += chunk("JUNK", std::string(32768 - 8 - 100, 'x'));
+    streamed_bytes += wav_chunk("JUNK", std::string(32768 - 8 - 100, 'x'));
     std::vector<CuePoint> points;
     for (std::uint32_t id = 1; id <= 20; ++id) {
         points.push_back(CuePoint{.id = id, .position = id * 10, .name = "", .length = 0});
@@ -1185,11 +1139,11 @@ TEST_CASE("chunks after the stream samples that hide marker chunks from its read
     const std::string markers = marker_chunks({{.id = 1, .position = 10, .name = "a"}});
     // A large chunk before the marker chunks: the read of one block ends in
     // it, and the file has more chunks after it.
-    std::string large = samples + chunk("iXML", std::string(40000, 'x')) + markers;
+    std::string large = samples + wav_chunk("iXML", std::string(40000, 'x')) + markers;
     rakit::test::set_riff_size(large);
     // A chunk that ends 4 bytes before the end of the block: the next chunk
     // header does not fit in it.
-    std::string split = samples + chunk("JUNK", std::string(32768 - 4 - 8, 'x')) + markers;
+    std::string split = samples + wav_chunk("JUNK", std::string(32768 - 4 - 8, 'x')) + markers;
     rakit::test::set_riff_size(split);
     for (const std::string* bytes : {&large, &split}) {
         MarkerHost streamed(*bytes, "load = 'stream'");
@@ -1207,12 +1161,12 @@ TEST_CASE("chunks after the stream samples that hide marker chunks from its read
 
 TEST_CASE("a large LIST INFO chunk after the stream markers gives no warning") {
     std::string info = "INFO";
-    info += chunk("ICMT", std::string(40000, 'x'));
+    info += wav_chunk("ICMT", std::string(40000, 'x'));
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
     // A cue chunk with no adtl list, so that the walk does not end early.
     bytes += cue_only({{.id = 1, .position = 10, .name = ""}});
-    bytes += chunk("LIST", info);
+    bytes += wav_chunk("LIST", info);
     rakit::test::set_riff_size(bytes);
     MarkerHost streamed(bytes, "load = 'stream'");
     REQUIRE(streamed.start());
@@ -1256,7 +1210,7 @@ TEST_CASE(
     // then the marker chunks.
     std::string bytes =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
-    bytes += chunk("JUNK", std::string(32768 - 8, 'x'));
+    bytes += wav_chunk("JUNK", std::string(32768 - 8, 'x'));
     bytes += marker_chunks({{.id = 1, .position = 10, .name = "a"}});
     rakit::test::set_riff_size(bytes);
     MarkerHost streamed(bytes, "load = 'stream'");
@@ -1291,10 +1245,11 @@ TEST_CASE("an odd tag or a few bytes at the end of a stream file give no warning
     const std::string samples =
         rakit::test::make_wav(rakit::test::WavSpec(), std::vector<double>(2000, 0.25));
     // An odd tag larger than one block, with its padding byte.
-    std::string odd = samples + chunk("id3 ", std::string(100001, 'x'));
+    std::string odd = samples + wav_chunk("id3 ", std::string(100001, 'x'));
     rakit::test::set_riff_size(odd);
     // A chunk that ends at the end of the read, then 3 bytes.
-    std::string tail = samples + chunk("JUNK", std::string(32768 - 8, 'x')) + std::string(3, '\0');
+    std::string tail =
+        samples + wav_chunk("JUNK", std::string(32768 - 8, 'x')) + std::string(3, '\0');
     rakit::test::set_riff_size(tail);
     for (const std::string* bytes : {&odd, &tail}) {
         MarkerHost streamed(*bytes, "load = 'stream'");

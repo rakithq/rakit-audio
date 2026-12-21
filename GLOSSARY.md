@@ -58,6 +58,18 @@ _Avoid_: Envelope, graph
 A cue point inside a sound file that gives a notification when playback reaches it. A marker with a length is a region: it gives one notification at its start and one at its end.
 _Avoid_: Cue point, label
 
+**Play position**:
+The place in its sound file that a voice plays now, in seconds or frames of the file. A pitch change does not change its unit, and it goes back at each pass of a loop.
+_Avoid_: Cursor, playhead
+
+**Start position**:
+The play position at which a play starts, when it is not the first frame.
+_Avoid_: Offset, seek
+
+**Loop points**:
+The first frame of a loop, and the frame after its last one. The sound before the loop is the intro, which plays once.
+_Avoid_: Loop region, loop markers
+
 **Notification**:
 A message from the library to the game, delivered on the game thread inside the update: "ended", "marker reached" or "marker end".
 _Avoid_: Callback, event

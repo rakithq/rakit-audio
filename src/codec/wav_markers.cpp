@@ -209,6 +209,8 @@ void find_wav_marker_chunks(std::string_view chunks, WavMarkerChunks& out,
                 out.cue = body;
             } else if (chunk_id == "LIST" && body.starts_with(list_type) && out.labels.empty()) {
                 out.labels = body.substr(list_type.size());
+            } else if (chunk_id == "smpl" && out.loops.empty()) {
+                out.loops = body;
             }
         });
     if (end.chunk_id == "data" || (!out.cue.empty() && !out.labels.empty())) {

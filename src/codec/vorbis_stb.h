@@ -34,8 +34,11 @@ int rakit_audio_vorbis_decode(void* decoder, const unsigned char* data, int size
 /* Moves on over the next packet as rakit_audio_vorbis_decode() does, with
    the same result for the bytes and the frames, but does not decode its
    audio. The packet after it needs the audio of this packet, so decode the
-   last packet before the one to play. */
-int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames);
+   last packet before the one to play. `out_early` gets the frames after the
+   middle of the packet: the position of an Ogg page is the middle of the last
+   packet that ends in it. */
+int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames,
+                            int* out_early);
 
 void rakit_audio_vorbis_save(const void* decoder, void* state);
 void rakit_audio_vorbis_restore(void* decoder, const void* state);

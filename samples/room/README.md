@@ -30,7 +30,7 @@ and Enter and Space press the focused control. Esc quits.
 
 | Part of the tour | Control | Key | What to hear and see |
 | --- | --- | --- | --- |
-| Streamed music | Play music / Stop music | M | An Ogg Vorbis loop that plays from its file a block at a time (`load = "stream"`). It fades in and out. |
+| Streamed music | Play music / Stop music | M | An Ogg Vorbis loop that plays from its file a block at a time (`load = "stream"`). It fades in and out, and goes on where it stopped (`rkau_event_play_at`). |
 | Pause snapshot | Pause game | P | The `pause` snapshot makes the music quieter and muffled, and `rkau_bus_set_paused` pauses the `game` bus: the steps and the drone stop where they are and go on after the pause. The debug data shows them as virtual instances while the bus is paused. |
 | Footsteps: surface | Stone, Grass | 1, 2 | The named parameter `surface` picks the sound set of the next step. |
 | Footsteps: speed | Walk ... Run range | [ and ] | The number parameter `speed` changes the time between two steps, and curves make a fast step louder and higher. |

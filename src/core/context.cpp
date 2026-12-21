@@ -14,6 +14,7 @@
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
@@ -21,7 +22,6 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
-#include "core/resampler.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -31,7 +31,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -49,6 +48,11 @@ namespace {
 std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
     return codec::vorbis_memory_units(settings.decoder_memory_size) *
            sizeof(codec::VorbisMemoryUnit);
+}
+
+// The bytes of the decoder memory of one stream, with its decoder states.
+std::size_t stream_decoder_size(const ContextSettings& settings) noexcept {
+    return decoder_slot_size(settings) + stream_state_memory_size();
 }
 
 // The bytes of the reader slot of a Vorbis file in memory, in whole memory
@@ -121,7 +125,7 @@ class PoolMaker {
             return decoders;
         }
         if (const std::expected<void, Error> decoders = make_decoders(
-                decoder_slot_size(settings), settings.max_streams, pools_.stream_decoders);
+                stream_decoder_size(settings), settings.max_streams, pools_.stream_decoders);
             !decoders) {
             return decoders;
         }
@@ -358,7 +362,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
               .decoders = std::as_writable_bytes(pools.decoders),
               .decoder_stride = reader_slot_size(settings),
               .stream_decoders = std::as_writable_bytes(pools.stream_decoders),
-              .stream_decoder_stride = decoder_slot_size(settings),
+              .stream_decoder_stride = stream_decoder_size(settings),
               .free_decoders = pools.free_decoders,
               .streams = pools.streams,
               .readers = pools.readers,
@@ -589,11 +593,12 @@ void Context::warn_missing_buses(std::uint32_t file) noexcept {
     diagnostics_file_ = load_file;
 }
 
-std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
+std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
+                                                        double start_seconds) noexcept {
     // A stream callback runs in the middle of a change of the instances: a
     // play could stop the instance that the change is about, at the limit of
     // its event.
-    if (in_host_call()) {
+    if (in_host_call() || !std::isfinite(start_seconds) || start_seconds < 0.0) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<Event*, Error> found = events_.event(event);
@@ -662,7 +667,12 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
             .volume_place = values.volume_place,
             .pitch_place = values.pitch_place,
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
-            .loop = event_settings.loop,
+            .range =
+                PlayRange{
+                    .start_seconds = start_seconds,
+                    .loop = event_settings.loop,
+                    .points = event_settings.loop_points,
+                },
             .bus = found_event.bus,
             // A new 3D instance is at 0,0,0 until set_instance_place().
             .spatial = found_event.spatial.enabled,
@@ -865,7 +875,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     values_wait_ = !values_sent && !values_first;
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.
-    sources_.report_marker_problems(&Context::report_stream, this);
+    sources_.report_stream_problems(&Context::report_stream, this);
     plugins_.report_misuse(&Context::report_plugin, this);
     // The update read the "finished" values of the voices, which the audio
     // thread writes after the markers of the voice: each marker of an
@@ -1054,13 +1064,8 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
         .play_seconds = 0.0,
         .position = instance.start.voice.spatial ? instance.place.position : Vector3(),
     };
-    if (instance.sound_rate > 0) {
-        constexpr auto fraction_scale =
-            static_cast<double>(std::uint64_t{1} << position_fraction_bits);
-        const std::uint64_t position =
-            pools_.voices[index].debug_position.load(std::memory_order_relaxed);
-        voice.play_seconds = static_cast<double>(position) / fraction_scale /
-                             static_cast<double>(instance.sound_rate);
+    if ((next_debug_.flags & RKAU_DEBUG_PLAY_POSITIONS) != 0) {
+        voice.play_seconds = instances_.play_position_at(index);
     }
     return voice;
 }

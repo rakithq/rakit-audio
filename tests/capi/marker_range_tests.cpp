@@ -1,0 +1,121 @@
+// Tests of the markers of plays that start in the middle of a sound and of
+// loops between loop points, through the C API.
+#include "mix_context.hpp"
+#include "rakit_audio.h"
+#include "rakit_test.hpp"
+#include "range_context.hpp"
+#include "wav_chunks.hpp"
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using rakit::test::adpcm_wav;
+using rakit::test::CuePoint;
+using rakit::test::marker_chunks;
+using rakit::test::ramp_wav;
+using rakit::test::RangeContext;
+using rakit::test::with_chunks;
+
+namespace {
+
+constexpr double rate = 48000.0;
+constexpr std::size_t file_frames = 48000;
+
+// The notifications as text: "2 " for the marker with the id 2 or the start of
+// its region, "-2 " for the end of its region, "ended " for the end of the
+// instance.
+void note(void* user_data, const rkau_notification* notification) {
+    auto& text = *static_cast<std::string*>(user_data);
+    if (notification->type == RKAU_NOTIFICATION_ENDED) {
+        text += "ended ";
+        return;
+    }
+    text += notification->type == RKAU_NOTIFICATION_MARKER_END ? "-" : "";
+    text += std::to_string(notification->marker_id) + " ";
+}
+
+// Plays `wav` with `points` from frame `start` for `frames` frames, and writes
+// the notifications to `notes`.
+void play_notes(const std::string& wav, const std::vector<CuePoint>& points,
+                const std::string& settings, std::size_t start, std::size_t frames,
+                std::string& notes) {
+    const RangeContext range(
+        "line.wav", with_chunks(wav, marker_chunks(points)), settings,
+        [&notes](rkau_context_desc& desc) {
+            desc.notifications = rkau_notification_callback{.user_data = &notes, .notify = &note};
+        },
+        [](rkau_context*) {});
+    REQUIRE(range.ok());
+    range.play_at(static_cast<double>(start) / rate);
+    CHECK(notes.empty());
+    static_cast<void>(range.render(frames));
+}
+
+// Checks the same play in each load mode, for a PCM and an IMA ADPCM file.
+void check_notes(const std::vector<CuePoint>& points, std::string_view settings, std::size_t start,
+                 std::size_t frames, std::string_view wanted) {
+    for (const std::string_view mode : {"decoded", "compressed", "stream"}) {
+        const std::string all = std::string(settings) + "\nload = '" + std::string(mode) + "'";
+        for (const std::string& wav : {ramp_wav(file_frames), adpcm_wav(file_frames)}) {
+            std::string notes;
+            play_notes(wav, points, all, start, frames, notes);
+            CHECK(notes == wanted);
+        }
+    }
+}
+
+const std::vector<CuePoint> line{
+    {.id = 1, .position = 1000, .name = "before"},
+    {.id = 2, .position = 2000, .name = "region", .length = 3000},
+    {.id = 3, .position = 3000, .name = "inside"},
+    {.id = 4, .position = 14000, .name = "late", .length = 6000},
+    {.id = 5, .position = 24000, .name = "after"},
+};
+
+} // namespace
+
+TEST_CASE("a start in the middle of a region gives its start, and no marker before it") {
+    check_notes(line, "", 2500, file_frames, "2 3 -2 4 -4 5 ended ");
+}
+
+TEST_CASE("a marker at the start position fires, and a region that ends there does not") {
+    check_notes(line, "", 3000, file_frames, "2 3 -2 4 -4 5 ended ");
+    check_notes(line, "", 2000, file_frames, "2 3 -2 4 -4 5 ended ");
+    check_notes(line, "", 5000, file_frames, "4 -4 5 ended ");
+    check_notes(line, "", 24001, file_frames, "ended ");
+}
+
+TEST_CASE("the jump of a loop ends the region that it leaves and starts the one that it enters") {
+    const std::string_view settings = "loop = true\nloop_start = 3000\nloop_end = 16000";
+    check_notes(line, settings, 0, 16000 + 13000 + 100, "1 2 3 -2 4 -4 2 3 -2 4 -4 2 3 ");
+    // A start inside the loop.
+    check_notes(line, settings, 15000, 1000 + 13000 + 100, "4 -4 2 3 -2 4 -4 2 3 ");
+}
+
+TEST_CASE("a region around the whole loop starts once and does not end") {
+    const std::vector<CuePoint> points{
+        {.id = 6, .position = 1000, .name = "all", .length = 20000},
+        {.id = 7, .position = 8000, .name = "beat"},
+    };
+    check_notes(points, "loop = true\nloop_start = 3000\nloop_end = 16000", 0, 45000, "6 7 7 7 ");
+}
+
+TEST_CASE("a marker at the loop end does not fire, and one at the loop start fires in each pass") {
+    const std::vector<CuePoint> points{
+        {.id = 1, .position = 3000, .name = "start"},
+        {.id = 2, .position = 16000, .name = "end"},
+        {.id = 3, .position = 12000, .name = "to the end", .length = 4000},
+    };
+    check_notes(points, "loop = true\nloop_start = 3000\nloop_end = 16000", 0, 29100,
+                "1 3 -3 1 3 -3 1 ");
+}
+
+TEST_CASE("a marker at the end of the file fires when the loop ends there") {
+    const std::vector<CuePoint> points{
+        {.id = 1, .position = 30000, .name = "start"},
+        {.id = 2, .position = 48000, .name = "end"},
+    };
+    check_notes(points, "loop = true\nloop_start = 30000", 0, 48000 + 18000 + 100, "1 2 1 2 1 ");
+}
