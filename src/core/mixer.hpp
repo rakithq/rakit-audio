@@ -223,7 +223,7 @@ class Mixer {
     void fade_output(float* block, std::uint32_t frame_count) noexcept;
     // The commands of one voice.
     void start(VoiceSlot& slot, const Command& command) noexcept;
-    void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
+    void stop(VoiceSlot& slot, const Command& command) noexcept;
     void set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept;
     void make_real(VoiceSlot& slot, const VoiceStart& values) noexcept;
     // Gives a voice that makes no sound now the values of its move, so that

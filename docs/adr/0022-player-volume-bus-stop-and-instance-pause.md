@@ -49,7 +49,8 @@ the choice of the player.
    it: a game has its own settings file.
 6. It counts for the choice of the voices (ADR 0016). So with the volume 0,
    the sounds of the bus are virtual: they need no voice, they play on, and
-   they duck no other bus. A player who turns the dialog off hears the music
+   they duck no other bus. They fade out over the 5 ms of a change to virtual,
+   before the 20 ms of the bus end. A player who turns the dialog off hears the music
    at its full level. A stream keeps its voice, so the ducking asks for the
    volume of its bus too.
 7. `rkau_debug_get_bus_levels` gives it in a new last field, `player_volume`.
@@ -63,7 +64,9 @@ the choice of the player.
    stop a level and start the next one in one frame.
 9. An instance that fades out already never gets a longer fade: the end that
    comes first counts. Else a long fade of the bus would bring back a sound
-   that the game stopped at once in the same frame.
+   that the game stopped at once in the same frame. The audio thread decides
+   which one ends first, because only it knows how much of a fade is left: the
+   game time can stand or run slower.
 10. The effects of the bus play on, so the echoes of a reverb die away. To cut
     a reverb would click, or need a fade of its own. A game that wants silence
     can turn the player volume or a snapshot of the reverb bus down.
@@ -77,9 +80,9 @@ the choice of the player.
     bus does not start a sound that the game paused itself.
 13. The pause works as the one of a bus (ADR 0010, ADR 0016): the voice ramps
     out over 5 ms and keeps its position, no frame of the sound is lost, and
-    the instance is virtual, gives its voice away and ducks no bus. It counts
-    for `max_instances`, because it is still there for the game. A stop ends
-    it at once.
+    the instance is virtual, gives its voice away (but a stream keeps it) and
+    ducks no bus. It counts for `max_instances`, because it is still there for
+    the game. A stop ends it at once.
 14. When one of the two pauses ends in the same update in which the other one
     starts, the voice makes no sound: only a voice that played ramps out.
 15. A sound that is paused before its first frame waits there, and starts with
@@ -91,6 +94,8 @@ the choice of the player.
   silence of a muted bus. The player volume next to it tells why.
 - The sends (ADR 0014) take the signal after the player volume, so a muted bus
   makes no new echoes.
+- A volume that changes in the same update as a reload of the mix moves over
+  5 ms, as each value that the new mix takes over.
 - A stop of the master bus stops all sounds, also the music.
 - A game that wants to resume a sound must keep its handle.
 - A curve for the player volume, or a volume above 1, can come later with no

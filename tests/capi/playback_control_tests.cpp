@@ -544,6 +544,41 @@ TEST_CASE("bus stop never makes a fade longer") {
     CHECK(near(static_cast<double>(end[479]), 0.0));
 }
 
+TEST_CASE("bus stop never makes a fade longer while the game time stands") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance slow = context.play("one");
+    context.update();
+    context.skip(480);
+    REQUIRE(rkau_instance_stop(context.get(), slow, 0.1F) == RKAU_OK);
+    context.update(0.0F);
+    context.skip(3840);
+    // 20 ms of the fade are left.
+    REQUIRE(stop_all(context, "sfx", 0.05F) == RKAU_OK);
+    context.update(0.0F);
+    const std::vector<float> samples = context.render_left(960);
+    CHECK(near(static_cast<double>(samples.front()), 0.2 - (1.0 / 4800.0)));
+    CHECK(near(static_cast<double>(samples.back()), 0.0));
+}
+
+TEST_CASE("bus stop makes the last stop of an instance shorter, but not longer, in one update") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_instance one = context.play("one");
+    const rkau_instance next = context.play("one");
+    context.update();
+    context.skip(480);
+    // A new stop of the game counts, also when it is a longer one.
+    REQUIRE(rkau_instance_stop(context.get(), one, 0.01F) == RKAU_OK);
+    REQUIRE(stop_all(context, "sfx", 0.02F) == RKAU_OK);
+    REQUIRE(rkau_instance_stop(context.get(), next, 0.1F) == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render_left(4800);
+    CHECK(near(static_cast<double>(samples[239]), 0.5 + 0.95));
+    CHECK(near(static_cast<double>(samples[479]), 0.9));
+    CHECK(near(static_cast<double>(samples[2399]), 0.5));
+}
+
 TEST_CASE("bus stop ends the sounds of a paused bus at once, also a new one") {
     MixContext context;
     load(context, "[bus.sfx]\n");
@@ -824,6 +859,28 @@ TEST_CASE("instance pause and bus pause: the sound plays only when both are off"
         CHECK(count_differences(context.render_left(1000),
                                 resumed_ramp(1000 + bus_ramp_frames, 1000), 1e-6F) == 0);
     }
+}
+
+TEST_CASE("instance pause during the ramp out of its bus loses no frame when the bus resumes") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    const rkau_bus_id sfx = context.bus("sfx");
+    const rkau_instance ramp = context.play("ramp");
+    context.update();
+    context.skip(1000);
+    pause_bus(context, sfx);
+    context.update();
+    context.skip(128);
+    pause(context, ramp);
+    context.update();
+    context.skip(128);
+    resume_bus(context, sfx);
+    context.update();
+    CHECK(is_silent(context.render_left(1000)));
+    resume(context, ramp);
+    context.update();
+    CHECK(count_differences(context.render_left(1000), resumed_ramp(1000 + bus_ramp_frames, 1000),
+                            1e-6F) == 0);
 }
 
 TEST_CASE("a paused instance stays silent when its pause changes places with the one of the bus") {

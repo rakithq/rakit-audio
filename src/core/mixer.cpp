@@ -146,6 +146,11 @@ void Mixer::step_pause(Voice& voice, VoiceTarget& target) const noexcept {
         target.voice_pause_start = static_cast<float>(voice.pause_level) / ramp;
         target.voice_pause_step = -1.0F / ramp;
         voice.pause_level -= target.frames;
+        if (graph_->is_stopped(voice.bus)) {
+            // The bus ended its ramp out first. The rest of this ramp would
+            // move the voice on when the bus resumes.
+            voice.pause_level = 0;
+        }
         return;
     }
     if (voice.pause_level == 0 && graph_->is_paused(voice.bus)) {
@@ -261,7 +266,7 @@ void Mixer::apply(const Command& command) noexcept {
         return;
     }
     if (command.type == CommandType::stop) {
-        stop(slot, command.fade_frames);
+        stop(slot, command);
     } else if (command.type == CommandType::set_values) {
         set_values(slot, command.start);
     } else if (command.type == CommandType::set_voice_paused) {
@@ -334,12 +339,16 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
     }
 }
 
-void Mixer::stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept {
+void Mixer::stop(VoiceSlot& slot, const Command& command) noexcept {
     Voice& voice = slot.voice;
+    const std::uint32_t fade_frames = command.fade_frames;
     // A voice that makes no sound needs no fade out: it would only keep the
     // voice, in a pause until the resume.
     if (fade_frames == 0 || voice.presence == Presence::is_virtual || is_stopped(voice)) {
         finish(slot);
+        return;
+    }
+    if (command.keeps_shorter_fade && voice.stopping && voice.ramp_left <= fade_frames) {
         return;
     }
     voice.ramp_start = voice.fade;

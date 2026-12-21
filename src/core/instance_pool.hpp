@@ -145,6 +145,8 @@ struct Instance {
     // A stop command waits for the next update, with this fade.
     bool stop_requested = false;
     std::uint32_t fade_frames = 0;
+    // The stop that waits does not make a fade out longer that runs already.
+    bool keeps_shorter_fade = false;
     bool in_pending = false;
     std::uint32_t next_pending = 0;
     VoiceState voice = VoiceState::is_virtual;
@@ -473,9 +475,9 @@ class InstancePool {
     void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
-    // The frames until the fade out of a stop of the instance ends, or the
-    // largest count for an instance that no one stopped.
-    [[nodiscard]] double fade_frames_left(const Instance& instance) const noexcept;
+    // Notes the fade out of the stop command that went now, from the volume of
+    // the mixer at this time.
+    void note_stop_fade(Instance& instance) const noexcept;
     void add_pending(std::uint32_t index) noexcept;
     // Ends an instance whose voice the mixer does not play (any more). Its
     // notification waits.

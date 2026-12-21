@@ -1110,10 +1110,10 @@ RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance ins
  * (rkau_bus_set_paused) are apart: it plays only when both are off.
  *
  * As on a paused bus, a paused instance is virtual
- * (RKAU_INSTANCE_STATE_VIRTUAL) and gives its voice to other sounds, it
- * counts for `max_instances` of its event, and it ducks no bus. A stop ends
- * it at once with no fade, and a pause ends an instance that fades out after
- * a stop.
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and gives its voice to other sounds; only a
+ * stream keeps its voice. It counts for `max_instances` of its event, and it
+ * ducks no bus. A stop ends it at once with no fade, and a pause ends an
+ * instance that fades out after a stop.
  *
  * @param context The context.
  * @param instance A handle from rkau_event_play.
@@ -1448,7 +1448,8 @@ RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus,
  *
  * With the player volume 0, the bus is silent: its instances are virtual
  * (RKAU_INSTANCE_STATE_VIRTUAL) and play on with no sound, and they duck no
- * other bus. Only streams keep their voices.
+ * other bus. Only streams keep their voices. The other instances fade out over
+ * the 5 ms of a change to virtual, before the 20 ms end.
  *
  * A volume is a gain, so 0.5 is only 6 dB quieter. For a slider, give the
  * square of its position (0 to 1): its middle is then 12 dB quieter.
@@ -1472,7 +1473,8 @@ RKAU_API rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus,
  * It stops the instances of now, as rkau_instance_stop does for each one. An
  * instance that plays after this call is not stopped, also when it plays
  * before the next update. An instance that fades out already never gets a
- * longer fade. An instance on a paused bus ends at once with no fade.
+ * longer fade. A paused instance, and one on a paused bus, ends at once with
+ * no fade.
  *
  * It stops no effect of a bus: the echoes of a reverb die away.
  *

@@ -28,13 +28,15 @@ constexpr std::uint64_t index_mask = 0xFFFFFFFFU;
 
 // The command that fades `voice` out over `fade_frames` frames, then stops
 // it.
-Command stop_command(std::uint32_t voice, std::uint32_t fade_frames) noexcept {
+Command stop_command(std::uint32_t voice, std::uint32_t fade_frames,
+                     bool keeps_shorter_fade) noexcept {
     return Command{
         .type = CommandType::stop,
         .voice = voice,
         .start_number = 0,
         .start = VoiceStart(),
         .fade_frames = fade_frames,
+        .keeps_shorter_fade = keeps_shorter_fade,
     };
 }
 
@@ -202,14 +204,19 @@ std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool p
 void InstancePool::stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
                               bool event_fade) noexcept {
     for (std::uint32_t index = 0; index < instances_.size(); ++index) {
-        const Instance& instance = instances_[index];
+        Instance& instance = instances_[index];
         if (!is_live(instance) || !buses[instance.start.voice.bus]) {
             continue;
         }
         const std::uint32_t frames = event_fade ? instance.start.fade_out_frames : fade_frames;
-        if (frames < fade_frames_left(instance)) {
-            request_stop(index, frames);
+        if (instance.stop_requested) {
+            instance.fade_frames = std::min(instance.fade_frames, frames);
+            continue;
         }
+        // Only the mixer knows how much of a fade out is left: the game time
+        // can stand or run at another speed.
+        request_stop(index, frames);
+        instance.keeps_shorter_fade = true;
     }
 }
 
@@ -732,18 +739,12 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         }
     }
     if (instance.stop_requested) {
-        if (!commands_->push(stop_command(index, instance.fade_frames))) {
+        if (!commands_->push(
+                stop_command(index, instance.fade_frames, instance.keeps_shorter_fade))) {
             return PendingStep::queue_full;
         }
         instance.stop_requested = false;
-        // The fade starts in the mixer now, from the volume of the mixer at
-        // this time, so the game thread counts it from here too.
-        instance.stop_fade = StopFade{
-            .sent = true,
-            .time = time_,
-            .volume = mixer_fade_volume(instance),
-            .seconds = instance.fade_frames / sample_rate_,
-        };
+        note_stop_fade(instance);
     }
     PendingStep step = PendingStep::done;
     if (instance.chosen && instance.voice != VoiceState::real) {
@@ -891,18 +892,24 @@ void InstancePool::request_stop(std::uint32_t index, std::uint32_t fade_frames) 
     instance.phase = InstancePhase::stopping;
     instance.stop_requested = true;
     instance.fade_frames = fade_frames;
+    instance.keeps_shorter_fade = false;
     add_pending(index);
 }
 
-double InstancePool::fade_frames_left(const Instance& instance) const noexcept {
-    if (instance.stop_requested) {
-        return instance.fade_frames;
-    }
-    if (!instance.stop_fade.sent) {
-        return std::numeric_limits<double>::max();
-    }
+void InstancePool::note_stop_fade(Instance& instance) const noexcept {
     const StopFade& stop = instance.stop_fade;
-    return std::max((stop.time + stop.seconds - time_) * sample_rate_, 0.0);
+    const double seconds = instance.fade_frames / sample_rate_;
+    if (instance.keeps_shorter_fade && stop.sent && stop.time + stop.seconds <= time_ + seconds) {
+        return;
+    }
+    // The fade starts in the mixer now, so the game thread counts it from here
+    // too.
+    instance.stop_fade = StopFade{
+        .sent = true,
+        .time = time_,
+        .volume = mixer_fade_volume(instance),
+        .seconds = seconds,
+    };
 }
 
 void InstancePool::add_pending(std::uint32_t index) noexcept {

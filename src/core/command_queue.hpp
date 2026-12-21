@@ -52,7 +52,8 @@ struct VoiceStart {
 enum class CommandType : std::uint8_t {
     // Start the sound of `start` on `voice`, which plays nothing.
     start,
-    // Fade `voice` out over `fade_frames` frames, then stop it.
+    // Fade `voice` out over `fade_frames` frames, then stop it. With
+    // `keeps_shorter_fade`, a fade out that ends first goes on.
     stop,
     // Use the buses of `graph` from now on, in place of the buses before: at
     // once, or when the output faded out for a graph with fades(). The
@@ -101,6 +102,7 @@ struct Command {
     // Stop: the frames of the fade out. Set bus ducking and set bus value:
     // the frames of the ramp.
     std::uint32_t fade_frames = 0;
+    bool keeps_shorter_fade = false;
     // Set bus graph: the new graph. The audio thread owns it until it took
     // the next one (Mixer::graphs_taken()).
     BusGraph* graph = nullptr;
