@@ -23,7 +23,7 @@ option(RAKIT_AUDIO_BUILD_SDL3 "Build the SDL3 backend adapter (needs SDL3 3.2 or
 option(RAKIT_AUDIO_BUILD_SAMPLES
     "Build the sample programs (needs SDL3 3.2 or later; builds the SDL3 backend adapter too)" OFF)
 option(RAKIT_AUDIO_BUILD_ROOM
-    "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.1.1, HarfBuzz, FreeType, Wuffs and slangc)"
+    "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.2.0, HarfBuzz, FreeType, Wuffs and slangc)"
     OFF)
 option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Clang only)" OFF)
 # The build options of the library (src/rkau_build_options.h). CMake gives each

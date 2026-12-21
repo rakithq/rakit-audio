@@ -76,3 +76,46 @@ sounds = ["sounds/dialog.wav"]
 bus = "dialog"
 priority = 240
 max_instances = 1
+
+# The sounds of the controls. room.css names them: for example,
+# -rk-sound-press: "ui_press" plays the event ui_press when a button goes
+# down. Rakit UI does not know Rakit Audio; the function room_play_ui_sound
+# in room.c links the two.
+[events.ui_hover]
+sounds = ["sounds/ui_hover.ogg"]
+bus = "ui"
+volume_db = -8.0
+priority = 220
+max_instances = 2
+at_limit = "stop_oldest"
+
+[events.ui_move]
+sounds = ["sounds/ui_move.ogg"]
+bus = "ui"
+priority = 220
+max_instances = 2
+at_limit = "stop_oldest"
+
+[events.ui_press]
+sounds = ["sounds/ui_press.ogg"]
+bus = "ui"
+priority = 220
+max_instances = 2
+at_limit = "stop_oldest"
+
+[events.ui_toggle]
+sounds = ["sounds/ui_toggle.ogg"]
+bus = "ui"
+priority = 220
+max_instances = 2
+at_limit = "stop_oldest"
+
+# A tick for each step of a range. A fast drag gives many ticks: the random
+# pitch makes them less like a machine.
+[events.ui_tick]
+sounds = ["sounds/ui_tick.ogg"]
+bus = "ui"
+pitch_semitones = [-1.0, 1.0]
+priority = 220
+max_instances = 3
+at_limit = "stop_oldest"

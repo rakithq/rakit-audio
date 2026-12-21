@@ -18,10 +18,10 @@
  *   room           opens the window; close it or press Esc to stop
  *   room --auto    runs a tour of all parts but hot reload on a timer with
  *                  no window, then stops. It fails on an error or a warning
- *                  in a file, a file that it cannot read, a failed call, or
- *                  a dialog line that does not show all of its subtitles, so
- *                  that a test can run it with the dummy audio driver of
- *                  SDL3.
+ *                  in a file, a file that it cannot read, a failed call, a
+ *                  dialog line that does not show all of its subtitles, or a
+ *                  control that does not play its sounds, so that a test can
+ *                  run it with the dummy audio driver of SDL3.
 
  *   room --screenshot FILE [STEP]...
  *                  runs the steps with no window and draws the last frame to
@@ -106,7 +106,7 @@ static void report_audio(void* user_data, const rkau_diagnostic* diagnostic) {
 
 /* The files of the UI load again together, so their problems are one row
  * of the hot reload panel. */
-static const char ui_files[] = "room.html or room.css";
+static const char ui_files[] = ROOM_UI_FILES;
 
 /* The same for a file of the UI. */
 static void report_ui(void* user_data, const rkui_diagnostic* diagnostic) {
@@ -335,6 +335,9 @@ static int start_ui(ui_host* ui, room_state* room, rkui_sdl3_gpu_renderer* rende
     desc.diagnostics.user_data = room;
     desc.diagnostics.report = report_ui;
     desc.index_size = 2;
+    /* The sounds that room.css names play as events of events.toml. */
+    desc.sounds.user_data = room;
+    desc.sounds.play = room_play_ui_sound;
     if (rkui_desktop_watch_create(&ui->watch) != RKUI_OK ||
         rkui_desktop_watch_get_file_interface(ui->watch, &desc.files) != RKUI_OK ||
         (renderer != NULL &&
@@ -781,33 +784,146 @@ done:
 
 /* ---- --auto ---- */
 
-/* A step of the tour of --auto: an action at a time from the start. */
+typedef enum auto_kind {
+    /* An action of a key of the room. */
+    AUTO_ACTION,
+    /* A click on the middle of a control. */
+    AUTO_CLICK,
+    /* The focus moves to the next control, and Enter presses it. */
+    AUTO_NEXT
+} auto_kind;
+
+/* The tour of --auto: the steps in the order of their times from the start.
+ * The clicks and the focus moves use the page as a player does, and must play
+ * the sounds that room.css gives to the control. */
 static const struct {
     Uint32 at_ms;
+    auto_kind kind;
     room_action action;
+    /* The id of the control, also for AUTO_NEXT. */
+    const char* control;
+    /* The names of the sounds of the control, in their order. */
+    const char* sounds;
 } auto_steps[] = {
-    {200, ROOM_TOGGLE_MUSIC},   {600, ROOM_TOGGLE_WALK},     {1800, ROOM_SURFACE_GRASS},
-    {2400, ROOM_WALK_FASTER},   {2500, ROOM_WALK_FASTER},    {2600, ROOM_WALK_FASTER},
-    {3000, ROOM_TOGGLE_MOVE},   {3400, ROOM_FLY_FASTER},     {3600, ROOM_PATH_SMALLER},
-    {4000, ROOM_TOGGLE_HALL},   {4400, ROOM_PLAY_LINE},      {9000, ROOM_TOGGLE_PAUSE},
-    {10000, ROOM_TOGGLE_PAUSE}, {10400, ROOM_SURFACE_STONE}, {10800, ROOM_TOGGLE_HALL},
-    {11000, ROOM_TOGGLE_MOVE},  {11200, ROOM_TOGGLE_WALK},   {11400, ROOM_TOGGLE_MUSIC},
+    {200, AUTO_NEXT, 0, "music", "ui_move ui_press"},
+    {600, AUTO_ACTION, ROOM_TOGGLE_WALK, NULL, NULL},
+    {1800, AUTO_CLICK, 0, "grass", "ui_hover ui_press"},
+    /* Enter does nothing on a range. */
+    {2100, AUTO_NEXT, 0, "walk-speed", "ui_move"},
+    {2400, AUTO_CLICK, 0, "walk-speed", "ui_tick"},
+    {2500, AUTO_ACTION, ROOM_WALK_FASTER, NULL, NULL},
+    {2600, AUTO_ACTION, ROOM_WALK_FASTER, NULL, NULL},
+    {3000, AUTO_ACTION, ROOM_TOGGLE_MOVE, NULL, NULL},
+    {3400, AUTO_ACTION, ROOM_FLY_FASTER, NULL, NULL},
+    {3600, AUTO_ACTION, ROOM_PATH_SMALLER, NULL, NULL},
+    {4000, AUTO_ACTION, ROOM_TOGGLE_HALL, NULL, NULL},
+    {4400, AUTO_ACTION, ROOM_PLAY_LINE, NULL, NULL},
+    {9000, AUTO_CLICK, 0, "pause", "ui_press ui_toggle"},
+    /* The controls sound in the pause too. */
+    {9500, AUTO_CLICK, 0, "stone", "ui_hover ui_press"},
+    {10000, AUTO_ACTION, ROOM_TOGGLE_PAUSE, NULL, NULL},
+    {10800, AUTO_ACTION, ROOM_TOGGLE_HALL, NULL, NULL},
+    {11000, AUTO_ACTION, ROOM_TOGGLE_MOVE, NULL, NULL},
+    {11200, AUTO_ACTION, ROOM_TOGGLE_WALK, NULL, NULL},
+    {11400, AUTO_ACTION, ROOM_TOGGLE_MUSIC, NULL, NULL},
 };
 #define AUTO_END_MS 13000u
 
+/* Clicks the middle of the element `id`. */
+static int click_element(ui_host* ui, const char* id) {
+    rkui_element element = 0;
+    rkui_element_layout layout;
+    SDL_zero(layout);
+    layout.struct_size = sizeof(layout);
+    return rkui_document_find_element_by_id(ui->context, ui->document, id, strlen(id), &element) ==
+               RKUI_OK &&
+           rkui_element_get_layout(ui->context, element, &layout) == RKUI_OK &&
+           rkui_pointer_move(ui->context, layout.border_box.x + layout.border_box.width / 2.0f,
+                             layout.border_box.y + layout.border_box.height / 2.0f,
+                             NULL) == RKUI_OK &&
+           rkui_pointer_button(ui->context, RKUI_POINTER_BUTTON_PRIMARY, 1, NULL) == RKUI_OK &&
+           rkui_pointer_button(ui->context, RKUI_POINTER_BUTTON_PRIMARY, 0, NULL) == RKUI_OK;
+}
+
+/* Moves the focus to the next control and presses it. */
+static int press_next_control(const ui_host* ui) {
+    return rkui_navigate(ui->context, RKUI_NAV_NEXT, NULL) == RKUI_OK &&
+           rkui_accept(ui->context, 1, NULL) == RKUI_OK &&
+           rkui_accept(ui->context, 0, NULL) == RKUI_OK;
+}
+
+/* Tells if all UI sounds that play now are on the bus "ui", and if there is
+ * one: a UI sound on a bus under "game" would wait in the pause. */
+static int ui_sounds_on_their_bus(rkau_context* audio) {
+    rkau_debug_voice voices[16];
+    uint32_t count = 0;
+    uint32_t index;
+    int found = 0;
+    SDL_zeroa(voices);
+    voices[0].struct_size = sizeof(voices[0]);
+    if (rkau_debug_get_voices(audio, voices, SDL_arraysize(voices), &count) != RKAU_OK) {
+        return 0;
+    }
+    for (index = 0; index < count && index < SDL_arraysize(voices); ++index) {
+        const rkau_debug_voice* voice = &voices[index];
+        if (voice->event_name_length < 3 || memcmp(voice->event_name, "ui_", 3) != 0) {
+            continue;
+        }
+        if (voice->bus_name_length != 2 || memcmp(voice->bus_name, "ui", 2) != 0) {
+            return 0;
+        }
+        found = 1;
+    }
+    return found;
+}
+
+/* Runs a step of the tour. Gives 0 when a control does not work or does not
+ * play its sounds. */
+static int run_auto_step(room_app* app, size_t step) {
+    const char* control = auto_steps[step].control;
+    if (auto_steps[step].kind == AUTO_ACTION) {
+        room_do(&app->room, auto_steps[step].action);
+        return 1;
+    }
+    app->room.ui_sounds[0] = '\0';
+    if (!(auto_steps[step].kind == AUTO_CLICK ? click_element(&app->ui, control)
+                                              : press_next_control(&app->ui))) {
+        SDL_Log("--auto failed: cannot use the control %s", control);
+        return 0;
+    }
+    if (strcmp(app->room.ui_sounds, auto_steps[step].sounds) != 0) {
+        SDL_Log("--auto failed: the control %s played \"%s\", not \"%s\"", control,
+                app->room.ui_sounds, auto_steps[step].sounds);
+        return 0;
+    }
+    if (!ui_sounds_on_their_bus(app->audio.context)) {
+        SDL_Log("--auto failed: the sounds of the control %s are not on the bus \"ui\"", control);
+        return 0;
+    }
+    return 1;
+}
+
 /* Runs the tour with the UI but no window: the UI loads, binds and lays out
- * the page in each frame, with no glyphs and no draw. */
+ * the page in each frame, with no glyphs and no draw. A frame runs one step
+ * at most, so that the steps keep their order and their updates on a slow
+ * machine too. */
 static int run_auto(room_app* app) {
-    const Uint64 start = SDL_GetTicksNS();
     size_t next_step = 0;
-    int ok = start_ui(&app->ui, &app->room, NULL);
+    /* The first update gives the page its styles and its boxes. */
+    int ok = start_ui(&app->ui, &app->room, NULL) &&
+             update(app, WINDOW_WIDTH, WINDOW_HEIGHT, 1.0f / 60.0f);
+    const Uint64 start = SDL_GetTicksNS();
     while (ok) {
         const Uint32 elapsed_ms = (Uint32)((SDL_GetTicksNS() - start) / SDL_NS_PER_MS);
-        while (next_step < SDL_arraysize(auto_steps) && elapsed_ms >= auto_steps[next_step].at_ms) {
-            room_do(&app->room, auto_steps[next_step].action);
-            ++next_step;
-        }
-        if (elapsed_ms >= AUTO_END_MS) {
+        if (next_step < SDL_arraysize(auto_steps)) {
+            if (elapsed_ms >= auto_steps[next_step].at_ms) {
+                if (!run_auto_step(app, next_step)) {
+                    ok = 0;
+                    break;
+                }
+                ++next_step;
+            }
+        } else if (elapsed_ms >= AUTO_END_MS) {
             break;
         }
         SDL_DelayNS(FRAME_NS);

@@ -74,7 +74,7 @@ static void test_sound_file_clears_its_warning(void) {
     EXPECT_PANEL(&room, "No problems");
 }
 
-/* The panel shows the first problem, the count of the other files, the file
+/* The panel shows the first problem, the count of the others, the file
  * name with no folder and the first line of the message. */
 static void test_panel_text(void) {
     static room_state room;
@@ -85,7 +85,7 @@ static void test_panel_text(void) {
     EXPECT_PANEL(&room, "Error: room.css:2:1: unknown property");
     report(&room, "events.toml", "events.toml", 1, "bad");
     report(&room, "mix.toml", "mix.toml", 1, "bad");
-    EXPECT_PANEL(&room, "Error: room.css:2:1: unknown property (and 2 more files)");
+    EXPECT_PANEL(&room, "Error: room.css:2:1: unknown property (and 2 more problems)");
     if (room.file_problems != 3) {
         printf("problems_test.c:%d: file_problems is %d, not 3\n", __LINE__, room.file_problems);
         ++failures;
