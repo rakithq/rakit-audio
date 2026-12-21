@@ -11,6 +11,7 @@
 #include "wav_bytes.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -94,6 +95,18 @@ std::vector<float> resumed_ramp(std::size_t first, std::size_t frames) {
 
 bool is_silent(const std::vector<float>& samples) {
     return std::ranges::all_of(samples, [](float sample) { return sample == 0.0F; });
+}
+
+// The largest change from one sample to the next, with `start` before the
+// first one.
+float largest_step(float start, const std::vector<float>& samples) {
+    float largest = 0.0F;
+    float last = start;
+    for (const float sample : samples) {
+        largest = std::max(largest, std::abs(sample - last));
+        last = sample;
+    }
+    return largest;
 }
 
 // The level of the output after an update and 40 ms, which is longer than
@@ -242,6 +255,56 @@ TEST_CASE("player volume stays over a mix reload with a new bus order and a new 
     context.update();
     CHECK(std::ranges::max(context.render_left(960)) <= 0.5F + 1e-5F);
     CHECK(near(settled_level(context), 0.5 * gain_of(-20.0)));
+}
+
+TEST_CASE("player volume that changes in the update of the mix load moves with no jump") {
+    MixContext context;
+    load(context, "");
+    REQUIRE(context.play("one") != 0);
+    context.update();
+    context.skip(1000);
+    REQUIRE(set_volume(context, "master", 0.5F) == RKAU_OK);
+    REQUIRE(context.load_mix("[bus.sfx]\n") == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render_left(1000);
+    CHECK(largest_step(1.0F, samples) <= 1.0F / static_cast<float>(bus_ramp_frames));
+    CHECK(near(static_cast<double>(samples.back()), 0.5));
+}
+
+TEST_CASE("player volume that changes in the update of a mix reload moves with no jump") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    REQUIRE(context.play("one") != 0);
+    context.update();
+    context.skip(1000);
+    REQUIRE(set_volume(context, "sfx", 0.5F) == RKAU_OK);
+    REQUIRE(change_file(context, "mix.toml", "[bus.new]\n[bus.sfx]\n") == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render_left(1000);
+    CHECK(largest_step(1.0F, samples) <= 1.0F / static_cast<float>(bus_ramp_frames));
+    CHECK(near(static_cast<double>(samples.back()), 0.5));
+}
+
+TEST_CASE("player volume after a reload with a new bus order can go back to 1") {
+    MixContext context;
+    load(context, "[bus.sfx]\n");
+    REQUIRE(context.play("one") != 0);
+    REQUIRE(set_volume(context, "sfx", 0.5F) == RKAU_OK);
+    CHECK(near(settled_level(context), 0.5));
+    REQUIRE(change_file(context, "mix.toml", "[bus.new]\n[bus.sfx]\n") == RKAU_OK);
+    CHECK(near(settled_level(context), 0.5));
+    REQUIRE(set_volume(context, "sfx", 1.0F) == RKAU_OK);
+    CHECK(near(settled_level(context), 1.0));
+}
+
+TEST_CASE("player volume 0 of master without a mix makes the sounds virtual") {
+    MixContext context;
+    load(context, "");
+    const rkau_instance one = context.play("one");
+    REQUIRE(set_volume(context, "master", 0.0F) == RKAU_OK);
+    static_cast<void>(settled_level(context));
+    CHECK(near(settled_level(context), 0.0));
+    CHECK(state_of(context, one) == RKAU_INSTANCE_STATE_VIRTUAL);
 }
 
 TEST_CASE("player volume of a bus that a reload removes is back with the bus") {
@@ -815,6 +878,24 @@ TEST_CASE("a stop ends a paused instance at once, also with a resume in the same
     }
 }
 
+TEST_CASE("a stop ends a paused stream at once, also with a resume in the same update") {
+    MixContext context;
+    context.host.streams.add("talk.wav", constant_wav(0.5, 480000));
+    load(context, "[bus.sfx]\n");
+    REQUIRE(context.load_events("[events.talk]\nsounds = ['talk.wav']\nload = 'stream'\n"
+                                "bus = 'sfx'\n",
+                                "talk.toml") == RKAU_OK);
+    const rkau_instance talk = context.play("talk");
+    static_cast<void>(settled_level(context));
+    CHECK(near(settled_level(context), 0.5));
+    pause(context, talk);
+    CHECK(near(settled_level(context), 0.0));
+    REQUIRE(rkau_instance_stop(context.get(), talk, 5.0F) == RKAU_OK);
+    resume(context, talk);
+    context.update();
+    CHECK(is_silent(context.render_left(1000)));
+}
+
 TEST_CASE("a pause ends an instance that fades out after a stop") {
     MixContext context;
     load(context, "[bus.sfx]\n");
@@ -965,6 +1046,41 @@ TEST_CASE("instance pauses that find a full command queue go at a later update")
     }
     run();
     CHECK(near(settled_level(context), 5.0));
+}
+
+TEST_CASE("instance pause that finds a full command queue loses no frame of the sound") {
+    // The sound that tells its position is at each place of the queue once.
+    for (int place = 0; place < 5; ++place) {
+        MixContext context(2, 2);
+        load(context, "[bus.sfx]\n[bus.dialog]\n");
+        std::vector<rkau_instance> instances;
+        instances.reserve(5);
+        for (int count = 0; count < 5; ++count) {
+            instances.push_back(context.play(count == place ? "ramp" : "line"));
+        }
+        std::vector<float> played;
+        const auto run = [&] {
+            for (int frame = 0; frame < 12; ++frame) {
+                context.update(0.001F);
+                const std::vector<float> samples = context.render_left(480);
+                played.insert(played.end(), samples.begin(), samples.end());
+            }
+        };
+        run();
+        std::ranges::for_each(instances, [&](rkau_instance sound) { pause(context, sound); });
+        run();
+        CHECK(played.back() == 0.0F);
+        // Each frame that played has a value above 0.
+        const auto position = static_cast<std::size_t>(
+            std::ranges::count_if(played, [](float sample) { return sample > 0.0F; }));
+        played.clear();
+        std::ranges::for_each(instances, [&](rkau_instance sound) { resume(context, sound); });
+        run();
+        const auto first = std::ranges::find_if(played, [](float sample) { return sample > 0.0F; });
+        REQUIRE(played.end() - first >= 1000);
+        CHECK(count_differences(std::vector<float>(first, first + 1000),
+                                resumed_ramp(position, 1000), 1e-6F) == 0);
+    }
 }
 
 TEST_CASE("instance pause rejects bad arguments and changes nothing") {
