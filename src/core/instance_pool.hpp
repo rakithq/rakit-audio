@@ -52,6 +52,8 @@ struct VoicePlan {
     double high_pass_hz = 0.0;
     std::uint32_t fade_in_frames = 0;
     PlayRange range;
+    LoopExit loop_exit = LoopExit::pass_end;
+    double loop_exit_fade_seconds = 0.0;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     // The voice of a 3D event, and the values of its place.

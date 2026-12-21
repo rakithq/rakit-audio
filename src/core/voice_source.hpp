@@ -14,6 +14,7 @@
 #include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -182,6 +183,9 @@ struct SourceBuffer {
 
     std::array<float, 1 + max_advance + frames_ahead> left{};
     std::array<float, 1 + max_advance + frames_ahead> right{};
+    // The frames of the ending during a crossfade.
+    std::array<float, max_advance + frames_ahead> ending_left{};
+    std::array<float, max_advance + frames_ahead> ending_right{};
 };
 
 // What VoiceSource::read() put into the buffer.
@@ -219,6 +223,10 @@ class VoiceSource {
     // goes on to the end of its sound. `frame` is the play position. The
     // frames of the next pass that the source read already do not play.
     void leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept;
+    // Lets a source in memory leave its loop at once: from the play position
+    // on, the loop crosses over in `cross_frames` frames to the ending, the
+    // frames from `ending` on.
+    void cross_to_ending(std::uint64_t ending, std::uint32_t cross_frames) noexcept;
 
     // The channels of the sound: 1 or 2, or 0 before the start.
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return channel_count_; }
@@ -250,6 +258,17 @@ class VoiceSource {
     // Reads up to `count` frames that follow each other into `left` and
     // `right`, and gives their count in `count`.
     [[nodiscard]] Read read_run(float* left, float* right, std::uint32_t& count) noexcept;
+    // Reads the next `count` frames of the crossfade, or its last ones, into
+    // `buffer` from the index `first` on. Gives their count in `count`.
+    [[nodiscard]] Read read_crossfade(SourceBuffer& buffer, std::uint32_t first,
+                                      std::uint32_t& count) noexcept;
+    // Reads `count` frames, with silence after the end of the sound.
+    void read_all(float* left, float* right, std::uint32_t count) noexcept;
+    // The share of the ending in the frame `index` of the crossfade.
+    [[nodiscard]] float ending_share(std::uint32_t index) const noexcept {
+        return std::min(static_cast<float>(index + 1) / static_cast<float>(cross_frames_ + 1),
+                        1.0F);
+    }
     // Drops the frames to skip of a source that gives single frames.
     [[nodiscard]] Read drop_frames() noexcept;
     // read_run() with no loop end before the end of the sound.
@@ -328,6 +347,12 @@ class VoiceSource {
     std::uint64_t pass_frames_ = 0;
     // The frame at which the first pass ended in a loop, or 0.
     std::uint64_t sound_length_ = 0;
+
+    // The crossfade from the loop to the ending: its length (0 for none), its
+    // next frame, and the first frame of the ending.
+    std::uint32_t cross_frames_ = 0;
+    std::uint32_t cross_index_ = 0;
+    std::uint64_t ending_ = 0;
 
     // The frames that the source still drops after a seek.
     std::uint64_t skip_ = 0;

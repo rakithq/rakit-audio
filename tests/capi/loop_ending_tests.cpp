@@ -7,18 +7,22 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "range_context.hpp"
+#include "wav_chunks.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
 
+using rakit::test::adpcm_wav;
 using rakit::test::byte_file;
 using rakit::test::ByteDecoder;
 using rakit::test::golden_bytes;
 using rakit::test::loop_settings;
 using rakit::test::max_difference;
+using rakit::test::played_part;
 using rakit::test::PlayedLoop;
 using rakit::test::ramp_wav;
 using rakit::test::range_tolerance;
@@ -87,6 +91,54 @@ void check_ending(const RangeContext& range, const PlayedLoop& loop, std::size_t
     }
 }
 
+// The keys of a loop that ends at once, with a crossfade of `fade` seconds.
+std::string now_settings(std::string_view mode, const PlayedLoop& loop, std::string_view fade) {
+    return loop_settings(mode, loop) + "\nloop_exit = 'now'\nloop_exit_fade = " + std::string(fade);
+}
+
+// The frames of a play from the start whose loop ends after `ended` frames and
+// that crosses over to the ending in `fade` frames, then silence up to
+// `frames` frames.
+std::vector<float> crossed_to_end(const std::vector<float>& whole, const PlayedLoop& loop,
+                                  std::size_t ended, std::size_t fade, std::size_t frames) {
+    std::vector<float> samples = played_part(whole, 0, frames, loop);
+    for (std::size_t frame = ended; frame < frames; ++frame) {
+        const std::size_t index = frame - ended;
+        const float share =
+            std::min(static_cast<float>(index + 1) / static_cast<float>(fade + 1), 1.0F);
+        for (std::size_t channel = 0; channel < 2; ++channel) {
+            const std::size_t from = ((loop.end + index) * 2) + channel;
+            float& sample = samples[(frame * 2) + channel];
+            sample =
+                (sample * (1.0F - share)) + ((from < whole.size() ? whole[from] : 0.0F) * share);
+        }
+    }
+    return samples;
+}
+
+// Ends the loop of "sound" at once at different places.
+void check_crossing(const RangeContext& range, const PlayedLoop& loop, std::size_t file_frames,
+                    std::size_t fade) {
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(file_frames);
+    const std::size_t length = loop.end - loop.start;
+    const std::vector<std::size_t> places{
+        0,
+        loop.start / 2,
+        loop.start + 7,
+        // The crossfade goes over the end of the pass.
+        loop.end - 100,
+        loop.end - 2,
+        loop.end,
+        loop.end + length + 1,
+    };
+    for (const std::size_t ended : places) {
+        const std::size_t frames = ended + file_frames - loop.end + 256;
+        CHECK(max_difference(play_and_end(range, ended, frames),
+                             crossed_to_end(whole, loop, ended, fade, frames)) < range_tolerance);
+    }
+}
+
 } // namespace
 
 TEST_CASE("loop ending: a sound in memory plays its last pass, then its ending, and ends") {
@@ -139,9 +191,11 @@ TEST_CASE("loop ending: an Ogg Vorbis file in memory plays its ending") {
     if ((rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) == 0) {
         return;
     }
-    check_ending(RangeContext("music.ogg", golden_bytes("input_vorbis_intro_loop.ogg"),
-                              "loop = true\nload = 'compressed'"),
-                 loop, 120000);
+    const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
+    check_ending(RangeContext("music.ogg", bytes, "loop = true\nload = 'compressed'"), loop,
+                 120000);
+    check_crossing(RangeContext("music.ogg", bytes, now_settings("compressed", loop, "0.05")), loop,
+                   120000, 2400);
 }
 
 TEST_CASE("loop ending: a virtual instance leaves its loop and ends at the same time") {
@@ -275,4 +329,120 @@ TEST_CASE("loop ending: a stop fades the ending out, and counts for the limit un
     CHECK(range.state(instance) == RKAU_INSTANCE_STATE_STOPPING);
     static_cast<void>(range.render(512));
     CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+TEST_CASE("loop ending: a sound in memory crosses over to its ending at once") {
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        const PlayedLoop pcm{.start = 1000, .end = 3000};
+        check_crossing(RangeContext("ramp.wav", ramp_wav(4800), now_settings(mode, pcm, "0.01")),
+                       pcm, 4800, 480);
+        const PlayedLoop adpcm{.start = 1500, .end = 4321};
+        check_crossing(RangeContext("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                                    now_settings(mode, adpcm, "0.02")),
+                       adpcm, 6000, 960);
+        ByteDecoder decoder;
+        decoder.unit = 64;
+        decoder.priming = 100;
+        const PlayedLoop plugin{.start = 2001, .end = 7777};
+        check_crossing(RangeContext(
+                           "sound.tst", byte_file(9700), now_settings(mode, plugin, "0.01"),
+                           [](rkau_context_desc&) {},
+                           [&decoder](rkau_context* context) { decoder.add_to(context); }),
+                       plugin, 9600, 480);
+    }
+}
+
+TEST_CASE("loop ending: a crossfade of no frames goes to the ending at once") {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        check_crossing(RangeContext("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                                    now_settings(mode, loop, "0")),
+                       loop, 6000, 0);
+    }
+}
+
+TEST_CASE("loop ending: a crossfade longer than the ending ends with the ending") {
+    // 300 frames of ending, and a crossfade of 480.
+    const PlayedLoop loop{.start = 1000, .end = 4500};
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        check_crossing(RangeContext("line.wav", adpcm_wav(4800), now_settings(mode, loop, "0.01")),
+                       loop, 4800, 300);
+    }
+}
+
+TEST_CASE("loop ending: a loop with no ending fades out at once") {
+    for (const std::string_view mode : {"decoded", "compressed", "stream"}) {
+        const RangeContext range("ramp.wav", ramp_wav(48000),
+                                 "loop = true\nloop_exit = 'now'\nloop_exit_fade = 0.01\nload = '" +
+                                     std::string(mode) + "'");
+        REQUIRE(range.ok());
+        const std::vector<float> whole = range.whole(48000);
+        const rkau_instance instance = range.play_at(0.0);
+        static_cast<void>(range.render(20000));
+        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+        const std::vector<float> played = range.render(512);
+        std::vector<float> wanted(1024);
+        for (std::size_t frame = 0; frame < 480; ++frame) {
+            const float gain = static_cast<float>(479 - frame) / 480.0F;
+            wanted[frame * 2] = whole[(20000 + frame) * 2] * gain;
+            wanted[(frame * 2) + 1] = whole[((20000 + frame) * 2) + 1] * gain;
+        }
+        CHECK(max_difference(played, wanted) < range_tolerance);
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+    }
+}
+
+TEST_CASE("loop ending: a virtual instance goes to its ending at once") {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        for (const bool has_ending : {true, false}) {
+            const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                                     has_ending ? now_settings(mode, loop, "0.01")
+                                                : "loop = true\nloop_exit = 'now'\nload = '" +
+                                                      std::string(mode) + "'");
+            REQUIRE(range.ok());
+            rkau_bus_id master = 0;
+            REQUIRE(rkau_bus_find(range.context, "master", 6, &master) == RKAU_OK);
+            REQUIRE(rkau_bus_set_volume(range.context, master, 0.0F) == RKAU_OK);
+            range.settle();
+            const rkau_instance instance = range.play_at(0.0);
+            static_cast<void>(range.render(512));
+            REQUIRE(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
+            REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+            range.update();
+            static_cast<void>(range.render(256));
+            if (has_ending) {
+                CHECK(range.position(instance) == (4321.0 + 256.0) / rate);
+                static_cast<void>(range.render(1423));
+            }
+            CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+        }
+    }
+}
+
+TEST_CASE("loop ending: a pitched sound ends the same in each memory mode") {
+    const auto play = [](std::string_view mode, std::string_view exit, std::size_t ended) {
+        const RangeContext range("line.wav", adpcm_wav(48000),
+                                 loop_settings(mode, {.start = 12000, .end = 30001}) +
+                                     "\npitch_semitones = 7\nloop_exit = '" + std::string(exit) +
+                                     "'");
+        CHECK(range.ok());
+        const rkau_instance instance = range.play_at(0.0);
+        std::vector<float> played = range.render(ended);
+        CHECK(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        const std::vector<float> rest = range.render(48000);
+        played.insert(played.end(), rest.begin(), rest.end());
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+        return played;
+    };
+    // The loop end is near output frame 20023.
+    for (const std::string_view exit : {"pass_end", "now"}) {
+        for (const std::size_t ended : {5000U, 20018U, 20020U, 20021U, 20022U, 20024U, 33000U}) {
+            CHECK(max_difference(play("compressed", exit, ended), play("decoded", exit, ended)) <
+                  range_tolerance);
+        }
+    }
 }

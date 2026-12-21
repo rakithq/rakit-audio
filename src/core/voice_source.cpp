@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string_view>
+#include <utility>
 
 namespace rakit::audio {
 
@@ -133,6 +135,77 @@ void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexce
     }
 }
 
+void VoiceSource::cross_to_ending(std::uint64_t ending, std::uint32_t cross_frames) noexcept {
+    ending_ = ending;
+    cross_frames_ = cross_frames;
+    if (reads_before_) {
+        reads_before_ = false;
+        read_all(&window_.front().left, &window_.front().right, 1);
+    }
+    // The frames that the source read already are the first ones of the
+    // crossfade.
+    const std::uint64_t loop_frame = frame_;
+    const bool loop = std::exchange(loop_, false);
+    seek(ending_);
+    for (cross_index_ = 0; cross_index_ < ahead_; ++cross_index_) {
+        Frame next;
+        read_all(&next.left, &next.right, 1);
+        const float share = ending_share(cross_index_);
+        Frame& frame = std::span(window_)[cross_index_ + 1];
+        frame.left += (next.left - frame.left) * share;
+        frame.right += (next.right - frame.right) * share;
+    }
+    if (cross_index_ < cross_frames_) {
+        loop_ = loop;
+        seek(loop_frame);
+    } else {
+        cross_frames_ = 0;
+    }
+}
+
+void VoiceSource::read_all(float* left, float* right, std::uint32_t count) noexcept {
+    while (count > 0) {
+        std::uint32_t read = count;
+        if (read_run(left, right, read) != Read::frame) {
+            std::fill_n(left, count, 0.0F);
+            std::fill_n(right, count, 0.0F);
+            return;
+        }
+        left += read;
+        right += read;
+        count -= read;
+    }
+}
+
+VoiceSource::Read VoiceSource::read_crossfade(SourceBuffer& buffer, std::uint32_t first,
+                                              std::uint32_t& count) noexcept {
+    count = std::min(count, cross_frames_ - cross_index_);
+    float* const left = buffer.left.data() + first;
+    float* const right = buffer.right.data() + first;
+    read_all(left, right, count);
+    // The decoder of the voice plays both parts in turns: a jump costs what
+    // the jump of a loop costs.
+    const std::uint64_t loop_frame = frame_;
+    loop_ = false;
+    seek(ending_ + cross_index_);
+    float* const ending_left = buffer.ending_left.data();
+    float* const ending_right = buffer.ending_right.data();
+    read_all(ending_left, ending_right, count);
+    for (std::uint32_t frame = 0; frame < count; ++frame) {
+        const float share = ending_share(cross_index_ + frame);
+        left[frame] += (ending_left[frame] - left[frame]) * share;
+        right[frame] += (ending_right[frame] - right[frame]) * share;
+    }
+    cross_index_ += count;
+    if (cross_index_ < cross_frames_) {
+        loop_ = true;
+        seek(loop_frame);
+    } else {
+        cross_frames_ = 0;
+    }
+    return Read::frame;
+}
+
 SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexcept {
     float* const left = buffer.left.data();
     float* const right = buffer.right.data();
@@ -150,7 +223,9 @@ SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexce
     const std::uint32_t wanted = advance + SourceBuffer::frames_ahead;
     while (!exhausted_ && ahead_ < wanted) {
         std::uint32_t count = wanted - ahead_;
-        const Read result = read_run(left + 1 + ahead_, right + 1 + ahead_, count);
+        const Read result = cross_frames_ > 0
+                                ? read_crossfade(buffer, 1 + ahead_, count)
+                                : read_run(left + 1 + ahead_, right + 1 + ahead_, count);
         if (result == Read::late) {
             return SourceRead{.frames = ahead_, .ended = false};
         }

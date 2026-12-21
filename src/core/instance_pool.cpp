@@ -770,8 +770,15 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
     }
     if (instance.loop_end_requested) {
         Command command;
+        const VoicePlan& plan = instance.start.voice;
+        const auto fade_frames = [&plan](double rate) noexcept {
+            return static_cast<std::uint32_t>(std::llround(plan.loop_exit_fade_seconds * rate));
+        };
         command.type = CommandType::end_loop;
         command.voice = index;
+        command.exits_now = plan.loop_exit == LoopExit::now;
+        command.cross_frames = fade_frames(instance.sound_rate);
+        command.fade_frames = fade_frames(sample_rate_);
         if (!commands_->push(command)) {
             return PendingStep::queue_full;
         }

@@ -47,6 +47,18 @@ constexpr std::uint32_t max_event_instances = 65536;
 // The largest loop point of an event: more than 24 hours at 48 kHz.
 constexpr std::uint32_t max_loop_frame = 0xFFFFFFFFU;
 
+// How a sound leaves its loop when the game ends it
+// (docs/adr/0025-loop-ending.md).
+enum class LoopExit : std::uint8_t {
+    // The pass that plays goes on to its end, and the ending follows it.
+    pass_end,
+    // The sound crosses over to its ending at once.
+    now,
+};
+
+// The longest crossfade of LoopExit::now.
+constexpr double max_loop_exit_fade_seconds = 1.0;
+
 struct EventSettings {
     PickMode pick = PickMode::random;
     // A random value from the range for each new instance.
@@ -59,6 +71,8 @@ struct EventSettings {
     bool loop = false;
     // The loop points for all variants, in place of those of the sound files.
     std::optional<LoopPoints> loop_points;
+    LoopExit loop_exit = LoopExit::pass_end;
+    double loop_exit_fade_seconds = 0.01;
     // From 0 to 255. Higher wins when all voices play.
     std::uint8_t priority = default_priority;
     // The most playing instances of the event, or 0 for no limit.

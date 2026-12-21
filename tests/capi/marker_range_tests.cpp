@@ -161,3 +161,50 @@ TEST_CASE("a loop with no marker before its end gives the markers of the ending"
     check_ending_notes(points, "loop = true\nloop_start = 3000\nloop_end = 16000", 45000,
                        "1 ended ");
 }
+
+TEST_CASE("markers that an exit at once skips do not fire") {
+    const std::string_view settings =
+        "loop = true\nloop_start = 3000\nloop_end = 16000\nloop_exit = 'now'";
+    // It leaves the region 2 and skips the marker 6 and the region 7. It goes
+    // into the region 4, and out of the region 8, which ends at the loop end.
+    const std::vector<CuePoint> points{
+        {.id = 2, .position = 2000, .name = "left", .length = 6000},
+        {.id = 8, .position = 5000, .name = "to the end", .length = 11000},
+        {.id = 6, .position = 9000, .name = "skipped"},
+        {.id = 7, .position = 10000, .name = "skipped region", .length = 1000},
+        {.id = 4, .position = 14000, .name = "entered", .length = 6000},
+        {.id = 1, .position = 16000, .name = "loop end"},
+        {.id = 5, .position = 24000, .name = "ending"},
+    };
+    check_ending_notes(points, settings, 6400, "2 8 -2 -8 4 1 -4 5 ended ");
+    // Inside a region that goes on in the ending.
+    check_ending_notes(points, settings, 15000, "2 8 -2 6 7 -7 4 -8 1 -4 5 ended ");
+}
+
+TEST_CASE("an exit at once before the first frame plays only the ending") {
+    const std::vector<CuePoint> points{
+        {.id = 1, .position = 0, .name = "start", .length = 2000},
+        {.id = 4, .position = 14000, .name = "entered", .length = 6000},
+        {.id = 5, .position = 24000, .name = "ending"},
+    };
+    // Also a virtual instance.
+    for (const std::string_view mode :
+         {"decoded'", "compressed'", "decoded'\nvolume_db = -96", "compressed'\nvolume_db = -96"}) {
+        std::string notes;
+        const RangeContext range(
+            "line.wav", with_chunks(adpcm_wav(file_frames), marker_chunks(points)),
+            "loop = true\nloop_start = 3000\nloop_end = 16000\nloop_exit = 'now'\nload = '" +
+                std::string(mode),
+            [&notes](rkau_context_desc& desc) {
+                desc.notifications =
+                    rkau_notification_callback{.user_data = &notes, .notify = &note};
+            },
+            [](rkau_context*) {});
+        REQUIRE(range.ok());
+        const rkau_instance instance = range.play_at(0.0);
+        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        static_cast<void>(range.render(file_frames));
+        CHECK(notes == "4 -4 5 ended ");
+    }
+}

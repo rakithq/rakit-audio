@@ -29,6 +29,7 @@ using rakit::audio::Error;
 using rakit::audio::EventSettings;
 using rakit::audio::HostAllocator;
 using rakit::audio::LimitBehavior;
+using rakit::audio::LoopExit;
 using rakit::audio::ParamKind;
 using rakit::audio::PickMode;
 using rakit::audio::Severity;
@@ -60,6 +61,8 @@ struct ReadResult {
     std::string loads;
     // The loop points of the events as "START-END " or "none ".
     std::string loops;
+    // How the loops of the events end, as "MODE SECONDS ".
+    std::string loop_exits;
     // The bus name of each event as "NAME@LINE:COLUMN".
     std::string buses;
     // The parameters of each event, one line each (params_text).
@@ -258,6 +261,7 @@ ReadResult read(std::string_view text) {
             .status = "toml error",
             .loads = {},
             .loops = {},
+            .loop_exits = {},
             .buses = {},
             .params = {},
             .curves = {},
@@ -285,6 +289,8 @@ ReadResult read(std::string_view text) {
         } else {
             result.loops += "none ";
         }
+        result.loop_exits += event.settings.loop_exit == LoopExit::now ? "now " : "pass_end ";
+        result.loop_exits += number_text(event.settings.loop_exit_fade_seconds) + " ";
         result.buses += std::string(event.bus) + "@" + position_text(event.bus_position) + "\n";
         result.params += params_text(file, event);
         result.curves += curves_text(file, event);
@@ -307,6 +313,12 @@ std::string settings_of(std::string_view text) {
 std::string loop_points_of(std::string_view keys) {
     const ReadResult result = read("[events.a]\n" + std::string(keys) + "\nsounds = ['a.wav']\n");
     return result.status == "ok" ? result.loops + result.diagnostics : result.diagnostics;
+}
+
+// How the loop of an event with the keys `keys` ends, and then the messages.
+std::string loop_exit_of(std::string_view keys) {
+    const ReadResult result = read("[events.a]\n" + std::string(keys) + "\nsounds = ['a.wav']\n");
+    return result.status == "ok" ? result.loop_exits + result.diagnostics : result.diagnostics;
 }
 
 constexpr std::string_view default_settings =
@@ -1088,4 +1100,25 @@ TEST_CASE("event reader gives an error for more than 64 attenuation points") {
     const ReadResult result =
         read("[events.a]\nsounds = ['a.wav']\nspatial.attenuation = " + points + "]\n");
     CHECK(result.diagnostics == "error 3:23 'attenuation' can have at most 64 points\n");
+}
+
+TEST_CASE("event reader reads how a loop ends") {
+    CHECK(loop_exit_of("loop = true") == "pass_end 0.01 ");
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'pass_end'") == "pass_end 0.01 ");
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'now'") == "now 0.01 ");
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'now'\nloop_exit_fade = 0.25") == "now 0.25 ");
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'now'\nloop_exit_fade = 0") == "now 0 ");
+}
+
+TEST_CASE("event reader checks how a loop ends") {
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'soon'") ==
+          "error 3:13 'loop_exit' must be 'pass_end' or 'now'\n");
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'now'\nloop_exit_fade = 1.5") ==
+          "error 4:18 'loop_exit_fade' must be a number from 0 to 1\n");
+    CHECK(loop_exit_of("loop = true\nloop_exit = 'now'\nloop_exit_fade = -1") ==
+          "error 4:18 'loop_exit_fade' must be a number from 0 to 1\n");
+    CHECK(loop_exit_of("loop_exit = 'now'") ==
+          "now 0.01 warning 2:1 'loop_exit' does nothing with no 'loop = true'\n");
+    CHECK(loop_exit_of("loop = true\nloop_exit_fade = 0.1") ==
+          "pass_end 0.1 warning 3:1 'loop_exit_fade' does nothing with no \"loop_exit = 'now'\"\n");
 }
