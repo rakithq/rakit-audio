@@ -17,6 +17,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/mono_mix.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
@@ -349,7 +350,8 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       commands_(pools.commands), markers_(pools.markers),
       mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
-             settings.channel_count, settings.sample_rate, mix_.ramp_frames()),
+             settings.channel_count, settings.sample_rate, mix_.ramp_frames(),
+             ramp_frames_of(mono_ramp_seconds, settings.sample_rate)),
       streams_(settings.streams),
       sources_(
           SourceMemory{
@@ -827,6 +829,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
         command.type = CommandType::set_debug;
         command.debug = next_debug_;
         debug_changed_ = !commands_.push(command);
+    }
+    if (mono_changed_) {
+        Command command;
+        command.type = CommandType::set_mono;
+        command.mono = next_mono_;
+        mono_changed_ = !commands_.push(command);
     }
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.

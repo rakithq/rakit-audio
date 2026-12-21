@@ -58,6 +58,7 @@ typedef enum room_action {
     ROOM_PATH_SMALLER,
     ROOM_PATH_LARGER,
     ROOM_TOGGLE_HALL,
+    ROOM_TOGGLE_MONO,
     ROOM_PLAY_LINE
 } room_action;
 
@@ -107,6 +108,7 @@ typedef struct room_state {
     bool walking;
     bool moving;
     bool hall;
+    bool mono;
     char surface[8];
     /* 0 is a walk, 1 a run. */
     double walk_speed;
@@ -169,6 +171,7 @@ typedef struct room_state {
     bool paused_applied;
     bool moving_applied;
     bool hall_applied;
+    bool mono_applied;
     /* The time to the next step, the angle of the source on its path, and
      * the time to the next read of the debug data, in seconds. */
     double step_wait;

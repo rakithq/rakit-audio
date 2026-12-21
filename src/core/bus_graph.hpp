@@ -12,12 +12,15 @@
 #include "core/plugins.hpp"
 #include "core/reverb.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 
 namespace rakit::audio {
 
 class BusMeter;
+class MonoMix;
 
 // The frames of one mixer block. A render call fills its frames block by
 // block, so that the work memory of each bus has a fixed size.
@@ -31,6 +34,12 @@ constexpr double bus_ramp_seconds = 0.005;
 // game with 60 frames per second, so that a slider that moves gives one
 // smooth change, and not a ramp and a stop in each frame.
 constexpr double player_volume_ramp_seconds = 0.02;
+
+// The frames of a ramp of `seconds`, at least 1.
+[[nodiscard]] inline std::uint32_t ramp_frames_of(double seconds, double sample_rate) noexcept {
+    return std::max(std::uint32_t{1},
+                    static_cast<std::uint32_t>(std::lround(seconds * sample_rate)));
+}
 
 // Where the voices of one bus go in the current block.
 struct VoiceTarget {
@@ -248,9 +257,10 @@ class BusGraph {
 
     // Ends the block: filters each bus, plays it through its reverb, applies
     // its effects and its volumes and adds it to its parent and to the targets of its sends,
-    // then filters the master bus in `out` and limits it.
+    // then filters the master bus in `out`, mixes it to mono with `mono` and
+    // limits it.
     // `meter` measures the output of each bus, or is null.
-    void end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept;
+    void end_block(float* out, std::uint32_t frame_count, MonoMix& mono, BusMeter* meter) noexcept;
 
   private:
     [[nodiscard]] float* buffer_of(std::uint32_t bus) const noexcept;

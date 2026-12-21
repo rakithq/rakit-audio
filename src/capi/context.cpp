@@ -205,6 +205,14 @@ extern "C" rkau_result rkau_context_update(rkau_context* context, float delta_se
     return updated ? RKAU_OK : to_result(updated.error());
 }
 
+extern "C" rkau_result rkau_context_set_mono(rkau_context* context, std::uint32_t mono) {
+    if (context == nullptr || mono > 1) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    from_handle(context)->set_mono(mono == 1);
+    return RKAU_OK;
+}
+
 extern "C" rkau_result rkau_stream_read_complete(rkau_stream_request* request, rkau_result result,
                                                  std::size_t size) {
     if (request == nullptr) {

@@ -459,6 +459,7 @@ static const struct {
     {SDLK_9, ROOM_PATH_SMALLER},
     {SDLK_0, ROOM_PATH_LARGER},
     {SDLK_H, ROOM_TOGGLE_HALL},
+    {SDLK_N, ROOM_TOGGLE_MONO},
     {SDLK_L, ROOM_PLAY_LINE},
 };
 
@@ -791,7 +792,9 @@ typedef enum auto_kind {
     /* A click on the middle of a control. */
     AUTO_CLICK,
     /* The focus moves to the next control, and Enter presses it. */
-    AUTO_NEXT
+    AUTO_NEXT,
+    /* The output must be mono: the same level on both sides. */
+    AUTO_CHECK_MONO
 } auto_kind;
 
 /* The tour of --auto: the steps in the order of their times from the start.
@@ -822,6 +825,11 @@ static const struct {
     {3600, AUTO_ACTION, ROOM_PATH_SMALLER, NULL, NULL},
     {4000, AUTO_ACTION, ROOM_TOGGLE_HALL, NULL, NULL},
     {4400, AUTO_ACTION, ROOM_PLAY_LINE, NULL, NULL},
+    /* The drone flies and the hall echoes, so the two sides differ without
+     * mono. */
+    {6000, AUTO_CLICK, 0, "mono", "ui_press ui_toggle"},
+    {7000, AUTO_CHECK_MONO, 0, NULL, NULL},
+    {7200, AUTO_ACTION, ROOM_TOGGLE_MONO, NULL, NULL},
     {9000, AUTO_CLICK, 0, "pause", "ui_press ui_toggle"},
     /* The controls sound in the pause too. */
     {9500, AUTO_CLICK, 0, "stone", "ui_hover ui_press"},
@@ -908,12 +916,30 @@ static int volumes_are_set(rkau_context* audio) {
     return 1;
 }
 
+/* Tells if the output plays, with the same level on the two sides. */
+static int output_is_mono(rkau_context* audio) {
+    rkau_debug_bus_levels levels;
+    rkau_bus_id master = 0;
+    SDL_zero(levels);
+    levels.struct_size = sizeof(levels);
+    return rkau_bus_find(audio, "master", 6, &master) == RKAU_OK &&
+           rkau_debug_get_bus_levels(audio, master, &levels) == RKAU_OK && levels.peak[0] > 0.0f &&
+           levels.peak[0] == levels.peak[1] && levels.rms[0] == levels.rms[1];
+}
+
 /* Runs a step of the tour. Gives 0 when a control does not work or does not
  * play its sounds. */
 static int run_auto_step(room_app* app, size_t step) {
     const char* control = auto_steps[step].control;
     if (auto_steps[step].kind == AUTO_ACTION) {
         room_do(&app->room, auto_steps[step].action);
+        return 1;
+    }
+    if (auto_steps[step].kind == AUTO_CHECK_MONO) {
+        if (!output_is_mono(app->audio.context)) {
+            SDL_Log("--auto failed: the mono output is silent, or its two sides differ");
+            return 0;
+        }
         return 1;
     }
     app->room.ui_sounds[0] = '\0';

@@ -58,6 +58,7 @@ add_library(rakit_audio_core OBJECT
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/mono_mix.cpp
     src/core/panner.cpp
     src/core/param_names.cpp
     src/core/plugins.cpp

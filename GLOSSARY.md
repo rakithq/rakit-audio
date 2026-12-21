@@ -96,6 +96,10 @@ _Avoid_: Mute, bus stop
 The volume that the game sets on a bus for the player, from 0 (silence) to 1 (the volume of the mix). It multiplies the volume of the mix file, the snapshots and the ducking, and stays over a reload.
 _Avoid_: User volume, bus gain, volume setting
 
+**Mono output**:
+The output with one signal, half of the sum of all speakers but the low frequency channel, on front left and front right. A player who hears with one ear turns it on.
+_Avoid_: Downmix, mono mode
+
 **Bus stop**:
 A stop of all event instances on a bus and the buses below it at one time, with a fade out. The effects of the bus play on.
 _Avoid_: Kill, flush

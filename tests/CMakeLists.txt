@@ -151,6 +151,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/marker_tests.cpp
         capi/mix_effects_tests.cpp
         capi/mix_tests.cpp
+        capi/mono_tests.cpp
         capi/param_tests.cpp
         capi/playback_control_tests.cpp
         capi/spatial_tests.cpp

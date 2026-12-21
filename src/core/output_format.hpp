@@ -23,6 +23,9 @@ constexpr std::array output_layouts{
     OutputLayout{.channel_count = 8, .channel_mask = 0x63F},
 };
 
+// The index of the low frequency channel in a layout that has one.
+constexpr std::uint32_t low_frequency_channel = 3;
+
 // The layout with `channel_count` channels, or null when there is none.
 [[nodiscard]] constexpr const OutputLayout*
 find_output_layout(std::uint32_t channel_count) noexcept {

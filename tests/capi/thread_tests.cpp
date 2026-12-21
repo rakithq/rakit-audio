@@ -476,9 +476,9 @@ std::size_t load_mix(rkau_context* context, std::vector<rkau_bus_id>& buses) {
 }
 
 // Changes the playback in step `step` of the mix test: the player volumes and
-// the stop of a bus, and the pause of `played`, the instance of this step, or
-// the resume of the ones in `paused`. Gives the count of results that are not
-// allowed.
+// the stop of a bus, the mono output, and the pause of `played`, the instance
+// of this step, or the resume of the ones in `paused`. Gives the count of
+// results that are not allowed.
 std::size_t control_playback(rkau_context* context, std::size_t step, rkau_instance played,
                              const std::vector<rkau_bus_id>& buses,
                              std::vector<rkau_instance>& paused) {
@@ -486,6 +486,9 @@ std::size_t control_playback(rkau_context* context, std::size_t step, rkau_insta
     const rkau_bus_id bus = buses[step % buses.size()];
     const float volume = static_cast<float>(step % 5) / 4.0F;
     if (step % 3 == 0 && rkau_bus_set_volume(context, bus, volume) != RKAU_OK) {
+        ++unexpected_results;
+    }
+    if (step % 7 == 0 && rkau_context_set_mono(context, step % 2) != RKAU_OK) {
         ++unexpected_results;
     }
     if (step % 97 == 0 &&

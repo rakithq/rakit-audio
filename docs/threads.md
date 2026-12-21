@@ -52,8 +52,8 @@ A callback must not call a function that would change what the call does:
 - The notification callback can play and stop sounds, but cannot update,
   load or destroy. A play in it starts at the next update.
 - The stream interface can call the functions that only read, and
-  `rkau_bus_set_paused`, `rkau_bus_set_volume` and
-  `rkau_snapshot_set_active`. A play, a stop, a pause of an instance, a
+  `rkau_bus_set_paused`, `rkau_bus_set_volume`, `rkau_snapshot_set_active`
+  and `rkau_context_set_mono`. A play, a stop, a pause of an instance, a
   load, an update or a destroy from it gives `RKAU_ERROR_INVALID_ARGUMENT`.
 - Plug-in callbacks get no context, and a call that loads, plays, stops,
   updates or destroys gives `RKAU_ERROR_INVALID_ARGUMENT`.

@@ -46,7 +46,7 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
             }
         }
     }
-    graph_->end_block(block, frame_count, meter_);
+    graph_->end_block(block, frame_count, mono_, meter_);
     if (meter_ != nullptr) {
         meter_->end_block(frame_count, graph_->bus_count(),
                           graphs_taken_.load(std::memory_order_relaxed));
@@ -233,6 +233,10 @@ void Mixer::apply(const Command& command) noexcept {
             meter->reset();
         }
         meter_ = meter;
+        return;
+    }
+    if (command.type == CommandType::set_mono) {
+        mono_.set(command.mono);
         return;
     }
     if (command.type == CommandType::set_bus_graph) {

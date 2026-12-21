@@ -6,6 +6,7 @@
 #include "core/debug_data.hpp"
 #include "core/effects.hpp"
 #include "core/markers.hpp"
+#include "core/mono_mix.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
 
@@ -168,14 +169,15 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps and of the voice value
-    // ramps, 1 or more. `markers` is null when the voices give no marker
+    // ramps, 1 or more, and `mono_ramp_frames` the one of the change to the
+    // mono output, 1 or more. `markers` is null when the voices give no marker
     // notifications.
     Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
-          std::uint32_t channel_count, std::uint32_t sample_rate,
-          std::uint32_t ramp_frames) noexcept
+          std::uint32_t channel_count, std::uint32_t sample_rate, std::uint32_t ramp_frames,
+          std::uint32_t mono_ramp_frames) noexcept
         : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
           sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
-          timer_(sample_rate, debug_window_frames(sample_rate)),
+          mono_(mono_ramp_frames), timer_(sample_rate, debug_window_frames(sample_rate)),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -336,6 +338,8 @@ class Mixer {
     std::uint32_t output_level_;
     // The frames that the output stays silent before it fades in.
     std::uint32_t silent_frames_ = 0;
+    // Here and not in a graph, so that a new mix does not change it.
+    MonoMix mono_;
     // The work buffer of a voice with a filter: one block of 2 channels.
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     // The frames of the voice that decodes now.
