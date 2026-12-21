@@ -50,9 +50,9 @@ the choice of the player.
 6. It counts for the choice of the voices (ADR 0016). So with the volume 0,
    the sounds of the bus are virtual: they need no voice, they play on, and
    they duck no other bus. They fade out over the 5 ms of a change to virtual,
-   before the 20 ms of the bus end. A player who turns the dialog off hears the music
-   at its full level. A stream keeps its voice, so the ducking asks for the
-   volume of its bus too.
+   before the 20 ms of the bus end. A player who turns the dialog off hears the
+   music at its full level. A stream keeps its voice, so the ducking asks for
+   the volume of its bus too.
 7. `rkau_debug_get_bus_levels` gives it in a new last field, `player_volume`.
    There is no other function that reads it: the game knows what it set.
 
