@@ -27,6 +27,13 @@ static const double pi = 3.14159265358979323846;
 static const char* const meter_bus_names[ROOM_METERS] = {"master", "music",  "game", "steps",
                                                          "world",  "dialog", "hall", "ui"};
 
+/* The buses of the Volume panel and the names of their values in room.html. */
+static const struct {
+    const char* bus;
+    const char* value;
+} volume_names[ROOM_VOLUMES] = {
+    {"music", "music_volume"}, {"game", "game_volume"}, {"ui", "ui_volume"}};
+
 static void write_log(room_state* room, const char* text) {
     if (room->log != NULL) {
         room->log(room->log_user_data, text);
@@ -210,6 +217,12 @@ int room_start(room_state* room, rkau_context* audio) {
         copy_text(room->meters[index].name, sizeof(room->meters[index].name),
                   meter_bus_names[index], strlen(meter_bus_names[index]));
     }
+    for (index = 0; ok && index < ROOM_VOLUMES; ++index) {
+        /* The start volume of a bus is the one of the mix. */
+        ok = find_bus(room, volume_names[index].bus, &room->volumes[index].bus);
+        room->volumes[index].position = 100.0;
+        room->volumes[index].applied = 100.0;
+    }
     return ok;
 }
 
@@ -303,9 +316,26 @@ void room_do(room_state* room, room_action action) {
 
 /* ---- Frame logic ---- */
 
-/* Plays or stops the music, pauses the game and turns the snapshots on or
- * off when a control changed. */
+/* Gives a bus the player volume of its range when the range moved. */
+static void apply_volume(room_state* room, room_volume* volume) {
+    const double position = clamp(volume->position / 100.0, 0.0, 1.0);
+    if (volume->position == volume->applied) {
+        return;
+    }
+    volume->applied = volume->position;
+    /* The square makes the steps of the range sound more even: the middle is
+     * 12 dB quieter. */
+    check(room, rkau_bus_set_volume(room->audio, volume->bus, (float)(position * position)),
+          "set a player volume");
+}
+
+/* Plays or stops the music, sets the volumes, pauses the game and turns the
+ * snapshots on or off when a control changed. */
 static void apply_controls(room_state* room) {
+    size_t index;
+    for (index = 0; index < ROOM_VOLUMES; ++index) {
+        apply_volume(room, &room->volumes[index]);
+    }
     if (room->music_on != room->music_applied) {
         room->music_applied = room->music_on;
         if (room->music_on) {
@@ -860,6 +890,10 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
         ok && bind_value(ui, model, "walk_speed", RKUI_BINDING_DOUBLE, &room->walk_speed, writable);
     ok = ok && bind_value(ui, model, "fly_speed", RKUI_BINDING_DOUBLE, &room->fly_speed, writable);
     ok = ok && bind_value(ui, model, "path_size", RKUI_BINDING_DOUBLE, &room->path_size, writable);
+    for (index = 0; index < ROOM_VOLUMES; ++index) {
+        ok = ok && bind_value(ui, model, volume_names[index].value, RKUI_BINDING_DOUBLE,
+                              &room->volumes[index].position, writable);
+    }
     /* What the room shows. */
     ok = ok && bind_value(ui, model, "subtitle", RKUI_BINDING_STRING, room->subtitle, 0);
     ok = ok && bind_value(ui, model, "reload_status", RKUI_BINDING_STRING, room->reload_status, 0);

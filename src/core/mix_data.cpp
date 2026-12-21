@@ -80,6 +80,11 @@ BlendedValue base_value(const data::BusDefinition& bus, std::uint32_t bus_index,
         base = bus.reverb.damping;
         start = base;
         break;
+    case BusValue::player_volume:
+        // The game sets it: no mix file or snapshot has one.
+        base = 1.0;
+        start = base;
+        break;
     }
     BlendedValue value;
     value.bus = bus_index;

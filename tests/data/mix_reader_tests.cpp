@@ -83,6 +83,8 @@ std::string_view kind_text(BusValue kind) {
         return "decay";
     case BusValue::reverb_damping:
         return "damping";
+    case BusValue::player_volume:
+        return "player";
     }
     return "?";
 }

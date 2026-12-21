@@ -58,8 +58,9 @@ rakit_audio_copy_sdl3_library(room)
 
 # The tour of --auto with the dummy audio driver of SDL3: it needs no audio
 # device, no display and no GPU. It fails on an error or a warning in a file,
-# a file that it cannot read, a failed call, a dialog line with no subtitle or
-# a control that does not play its sounds.
+# a file that it cannot read, a failed call, a dialog line with no subtitle, a
+# control that does not play its sounds or a volume range that does not set the
+# player volume of its bus.
 if(RAKIT_AUDIO_BUILD_TESTS)
     add_test(NAME room_auto COMMAND room --auto)
     set_tests_properties(room_auto PROPERTIES

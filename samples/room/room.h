@@ -40,6 +40,9 @@ extern "C" {
 #define ROOM_VIEW_PX 168.0
 #define ROOM_VIEW_METERS 48.0
 
+/* The buses with a range in the Volume panel. */
+#define ROOM_VOLUMES 3
+
 /* What a control or a key does. */
 typedef enum room_action {
     ROOM_TOGGLE_MUSIC,
@@ -88,6 +91,14 @@ typedef struct room_meter {
     char text[16];
 } room_meter;
 
+/* The player volume of a bus: the position of its range in percent, and the
+ * position that the sound has now. */
+typedef struct room_volume {
+    rkau_bus_id bus;
+    double position;
+    double applied;
+} room_volume;
+
 typedef struct room_state {
     /* The controls. The UI writes them (checkboxes and ranges), and the
      * actions change them. room_update applies them to the sound. */
@@ -102,6 +113,8 @@ typedef struct room_state {
     /* The 3D source: its speed in m/s and the size of its path in meters. */
     double fly_speed;
     double path_size;
+    /* The ranges of the Volume panel: music, game and ui. */
+    room_volume volumes[ROOM_VOLUMES];
 
     /* The values that the UI shows. */
     char subtitle[160];

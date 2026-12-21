@@ -40,6 +40,10 @@ button { font-family: inherit; color: inherit; border: 0; }
 .button:focus, .choice:focus { box-shadow: 0 0 0 2px var(--dark), 0 0 0 4px var(--ink); }
 .button:active, .choice:active { background-color: var(--orange-light); color: var(--dark); }
 input[type=range] { width: 180px; }
+.volume { min-height: 28px; }
+.volume .name { width: 52px; font-size: 14px; }
+.volume input[type=range] { width: 210px; }
+.volume .small { width: 44px; text-align: right; }
 #fly-speed, #path-size { width: 170px; margin-bottom: 4px; }
 label { font-size: 15px; }
 
