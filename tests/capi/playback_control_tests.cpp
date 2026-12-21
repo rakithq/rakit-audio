@@ -307,16 +307,23 @@ TEST_CASE("a muted stream ducks no other bus") {
     CHECK(near(settled_level(context), gain_of(-20.0) + 0.5));
 }
 
-TEST_CASE("an update and a render with a new player volume do not allocate") {
+TEST_CASE("the playback control does not allocate") {
     MixContext context;
     load(context, "[bus.sfx]\n");
-    REQUIRE(context.play("one") != 0);
+    const rkau_instance one = context.play("one");
     context.update();
     std::vector<float> samples(std::size_t{2} * game_frame);
     const std::size_t host_allocations = context.host.allocator.total_allocations();
     const std::size_t heap_allocations = rakit::test::global_new_calls();
     const rkau_bus_id sfx = context.bus("sfx");
     REQUIRE(rkau_bus_set_volume(context.get(), sfx, 0.5F) == RKAU_OK);
+    REQUIRE(rkau_instance_set_paused(context.get(), one, 1) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    rkau_context_render(context.get(), samples.data(), game_frame);
+    REQUIRE(rkau_instance_set_paused(context.get(), one, 0) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    rkau_context_render(context.get(), samples.data(), game_frame);
+    REQUIRE(rkau_bus_stop_all(context.get(), sfx, 0.005F) == RKAU_OK);
     REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
     rkau_context_render(context.get(), samples.data(), game_frame);
     CHECK(context.host.allocator.total_allocations() == host_allocations);
@@ -540,18 +547,21 @@ TEST_CASE("bus stop rejects bad arguments and stops nothing") {
     CHECK(near(settled_level(context), 1.0));
 }
 
-TEST_CASE("bus stop from a stream callback gives an error and stops nothing") {
+TEST_CASE("bus stop and instance pause from a stream callback give an error and do nothing") {
     // The host calls the library while it opens a stream, in the update.
     struct StoppingStreams {
         rkau_stream_interface inner;
         rkau_context* context = nullptr;
-        rkau_result result = RKAU_OK;
+        rkau_instance instance = 0;
+        rkau_result stopped = RKAU_OK;
+        rkau_result paused = RKAU_OK;
 
         static rkau_result open(void* user_data, const char* path, std::size_t path_length,
                                 void** out_stream, std::uint64_t* out_size) noexcept {
             auto& self = *static_cast<StoppingStreams*>(user_data);
             if (self.context != nullptr) {
-                self.result = rkau_bus_stop_all(self.context, 1, 0.0F);
+                self.stopped = rkau_bus_stop_all(self.context, 1, 0.0F);
+                self.paused = rkau_instance_set_paused(self.context, self.instance, 1);
             }
             return self.inner.open(self.inner.user_data, path, path_length, out_stream, out_size);
         }
@@ -584,8 +594,10 @@ TEST_CASE("bus stop from a stream callback gives an error and stops nothing") {
     rkau_instance instance = 0;
     REQUIRE(rkau_event_play(context.get(), talk, &instance) == RKAU_OK);
     streams.context = context.get();
+    streams.instance = instance;
     REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
-    CHECK(streams.result == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.stopped == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.paused == RKAU_ERROR_INVALID_ARGUMENT);
     streams.context = nullptr;
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
     CHECK(rkau_instance_get_state(context.get(), instance, &state) == RKAU_OK);

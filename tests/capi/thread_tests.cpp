@@ -475,11 +475,47 @@ std::size_t load_mix(rkau_context* context, std::vector<rkau_bus_id>& buses) {
     return unexpected_results;
 }
 
+// Changes the playback in step `step` of the mix test: the player volumes and
+// the stop of a bus, and the pause of `played`, the instance of this step, or
+// the resume of the ones in `paused`. Gives the count of results that are not
+// allowed.
+std::size_t control_playback(rkau_context* context, std::size_t step, rkau_instance played,
+                             const std::vector<rkau_bus_id>& buses,
+                             std::vector<rkau_instance>& paused) {
+    std::size_t unexpected_results = 0;
+    const rkau_bus_id bus = buses[step % buses.size()];
+    const float volume = static_cast<float>(step % 5) / 4.0F;
+    if (step % 3 == 0 && rkau_bus_set_volume(context, bus, volume) != RKAU_OK) {
+        ++unexpected_results;
+    }
+    if (step % 97 == 0 &&
+        rkau_bus_stop_all(context, bus, step % 2 == 0 ? 0.01F : RKAU_FADE_EVENT) != RKAU_OK) {
+        ++unexpected_results;
+    }
+    if (played != 0 && step % 5 == 0) {
+        paused.push_back(played);
+        if (rkau_instance_set_paused(context, played, 1) != RKAU_OK) {
+            ++unexpected_results;
+        }
+    }
+    if (paused.size() >= 8) {
+        for (const rkau_instance instance : paused) {
+            const rkau_result resumed = rkau_instance_set_paused(context, instance, 0);
+            // A stop of its bus ended it.
+            if (resumed != RKAU_OK && resumed != RKAU_ERROR_STALE_HANDLE) {
+                ++unexpected_results;
+            }
+        }
+        paused.clear();
+    }
+    return unexpected_results;
+}
+
 // The game thread of the mix test: loads the mix in the middle, plays on
-// three buses, pauses and resumes them, turns two snapshots on and off, and
-// updates, for at least 4000 steps
-// and until the audio thread rendered 2000 blocks. Gives the count of
-// results that are not allowed.
+// three buses, pauses and resumes them, changes the playback of the buses and
+// the instances, turns two snapshots on and off, and updates, for at least
+// 4000 steps and until the audio thread rendered 2000 blocks. Gives the count
+// of results that are not allowed.
 std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>& blocks) {
     std::size_t unexpected_results = 0;
     std::vector<rkau_event_id> events(3);
@@ -490,12 +526,14 @@ std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>
         }
     }
     std::vector<rkau_bus_id> buses;
+    std::vector<rkau_instance> paused;
     for (std::size_t step = 0; step < 4000 || blocks.load(std::memory_order_relaxed) < 2000;
          ++step) {
         if (step == 500) {
             unexpected_results += load_mix(context, buses);
         }
-        const rkau_result played = rkau_event_play(context, events[step % 3], nullptr);
+        rkau_instance instance = 0;
+        const rkau_result played = rkau_event_play(context, events[step % 3], &instance);
         if (played != RKAU_OK && played != RKAU_ERROR_POOL_FULL) {
             ++unexpected_results;
         }
@@ -505,6 +543,9 @@ std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>
                 RKAU_OK) {
                 ++unexpected_results;
             }
+        }
+        if (!buses.empty()) {
+            unexpected_results += control_playback(context, step, instance, buses, paused);
         }
         // Ids 1 and 2: the mix has two snapshots.
         if (!buses.empty() && step % 11 == 0 &&
@@ -522,6 +563,9 @@ std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>
     // Resume all, so that each instance can end.
     for (const rkau_bus_id bus : buses) {
         rkau_bus_set_paused(context, bus, 0);
+    }
+    for (const rkau_instance instance : paused) {
+        rkau_instance_set_paused(context, instance, 0);
     }
     rkau_context_update(context, 0.0F);
     return unexpected_results;

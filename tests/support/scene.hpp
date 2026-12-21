@@ -150,6 +150,10 @@ class Scene {
         rkau_bus_set_paused(context_, bus, paused ? 1 : 0);
     }
 
+    void pause(rkau_instance instance, bool paused) const {
+        rkau_instance_set_paused(context_, instance, paused ? 1 : 0);
+    }
+
     // Makes the start of the audio of loop.ogg unreadable: only a voice that
     // does not start again can play on.
     void damage_loop_start() {
