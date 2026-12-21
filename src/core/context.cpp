@@ -843,11 +843,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     }
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
-    instances_.update(game_time_, buses_sent, mix_.find_bus_gains());
+    const std::span<const float> bus_gains = mix_.find_bus_gains();
+    instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
         // moves from the first frame of a sound.
-        instances_.find_playing_buses(playing_buses_);
+        instances_.find_playing_buses(playing_buses_, bus_gains);
         mix_.step_ducking(playing_buses_, delta_seconds);
     }
     mix_.step_snapshots(delta_seconds);

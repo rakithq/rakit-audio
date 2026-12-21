@@ -88,6 +88,21 @@ class Mix {
     // Error::invalid_argument for an id that find() never gave.
     [[nodiscard]] std::expected<void, Error> set_paused(std::uint32_t bus_id, bool paused) noexcept;
 
+    // Moves the player volume of the bus with `bus_id` to `gain` at the next
+    // send_commands(). A bus that a reload removed keeps it until it is back.
+    // Gives Error::invalid_argument for an id that find() never gave.
+    [[nodiscard]] std::expected<void, Error> set_player_volume(std::uint32_t bus_id,
+                                                               float gain) noexcept;
+    // The player volume of the bus with `bus_id`, also of a bus that a reload
+    // removed, or Error::invalid_argument for an id that find() never gave.
+    [[nodiscard]] std::expected<float, Error>
+    player_volume_of_id(std::uint32_t bus_id) const noexcept;
+    // The player volume of the bus with the index `bus`.
+    [[nodiscard]] float player_volume(std::uint32_t bus) const noexcept {
+        return loaded() ? bus_names_[data_->bus_numbers()[bus]].player_volume
+                        : master_player_volume_;
+    }
+
     // For each bus index, whether the game paused the bus or a parent of
     // it, with the pauses of set_paused() that wait for the next
     // send_commands() too. The view stays valid for the life of the mix.
@@ -95,8 +110,8 @@ class Mix {
 
     // For each bus index, the gain from a voice on the bus to the output, on
     // the loudest way through the parents and the sends: the volumes of the
-    // buses, with the snapshots and the ducking of the last steps, and the
-    // levels of the sends. The view stays valid until the next call.
+    // buses, with the snapshots and the ducking of the last steps and the
+    // player volumes, and the levels of the sends. The view stays valid until the next call.
     [[nodiscard]] std::span<const float> find_bus_gains() noexcept;
     // The buses of the mix of now: 1 for the master bus with no mix.
     [[nodiscard]] std::uint32_t bus_count() const noexcept {
@@ -122,8 +137,8 @@ class Mix {
     [[nodiscard]] std::uint32_t bus_id(std::uint32_t bus) const noexcept;
     [[nodiscard]] std::string_view bus_name(std::uint32_t bus) const noexcept;
 
-    // Sends the new bus graph and the pause changes to the audio thread, in
-    // this order. Gives false when the queue is full: the rest waits for the
+    // Sends the new bus graph, the pause changes and the player volumes to the
+    // audio thread, in this order. Gives false when the queue is full: the rest waits for the
     // next call, and the caller must not send commands that use the new
     // buses before it.
     [[nodiscard]] bool send_commands(CommandQueue& commands) noexcept;
@@ -181,6 +196,11 @@ class Mix {
     // Sends the graph of data_. Gives false when the queue is full.
     [[nodiscard]] bool send_graph(CommandQueue& commands) noexcept;
 
+    // The parts of send_commands(). Each one gives false when the queue is
+    // full.
+    [[nodiscard]] bool send_pauses(CommandQueue& commands) noexcept;
+    [[nodiscard]] bool send_player_volumes(CommandQueue& commands) noexcept;
+
     // Whether the game paused the bus with the index `bus` itself.
     [[nodiscard]] bool wanted_pause(std::uint32_t bus) const noexcept {
         return loaded() ? bus_names_[data_->bus_numbers()[bus]].paused_or_active : master_paused_;
@@ -202,11 +222,16 @@ class Mix {
     // The mixes before sent_ whose graphs the audio thread can still use.
     MixData* retired_ = nullptr;
     std::uint32_t graphs_sent_ = 0;
-    // The pause of the master bus before the first load.
+    // The pause and the player volume of the master bus before the first load.
     bool master_paused_ = false;
+    float master_player_volume_ = 1.0F;
     // The last pause of each bus of sent_ that went to the audio thread.
     std::array<bool, data::max_buses> sent_paused_{};
     bool pauses_changed_ = false;
+    // The same for the player volumes.
+    std::array<float, data::max_buses> sent_player_volumes_{};
+    bool player_volumes_changed_ = false;
+    std::uint32_t player_volume_ramp_frames_;
     // The pause of each bus from its own pause and the pauses of its parents.
     std::array<bool, data::max_buses> paused_buses_{};
     std::array<std::uint16_t, data::max_buses> moved_buses_{};

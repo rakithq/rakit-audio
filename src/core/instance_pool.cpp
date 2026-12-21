@@ -784,11 +784,13 @@ bool InstancePool::is_paused(const Instance& instance) const noexcept {
     return bus < paused_buses_.size() && paused_buses_[bus];
 }
 
-void InstancePool::find_playing_buses(std::span<bool> playing) const noexcept {
+void InstancePool::find_playing_buses(std::span<bool> playing,
+                                      std::span<const float> bus_gains) const noexcept {
     std::ranges::fill(playing, false);
     for (const Instance& instance : instances_) {
         if (instance.phase == InstancePhase::playing && instance.start_sent &&
-            instance.voice == VoiceState::real && !is_paused(instance)) {
+            instance.voice == VoiceState::real && !is_paused(instance) &&
+            bus_gains[instance.start.voice.bus] > 0.0F) {
             playing[instance.start.voice.bus] = true;
         }
     }

@@ -1405,6 +1405,35 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
 RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus, uint32_t paused);
 
 /**
+ * @brief Sets the player volume of a bus, for example for a volume slider of
+ * a settings screen. The change starts at the next rkau_context_update and
+ * moves in a straight line over 20 ms, so that it does not click.
+ *
+ * The bus plays at its volume of the mix file, times the player volume. So
+ * the snapshots, the ducking and a reload of the mix file change the volume
+ * of the bus as before, and the player volume stays. It works on the output
+ * of the bus: on all sounds of the bus and of the buses below it, and on
+ * what the bus sends to other buses. It starts at 1.
+ *
+ * With the player volume 0, the bus is silent: its instances are virtual
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and play on with no sound, and they duck no
+ * other bus. Only streams keep their voices.
+ *
+ * A volume is a gain, so 0.5 is only 6 dB quieter. For a slider, give the
+ * square of its position (0 to 1): its middle is then 12 dB quieter.
+ *
+ * Without a mix, the master bus has a player volume too, which stays when the
+ * mix loads. The library does not save the volumes: the game does.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find.
+ * @param volume The volume from 0 (silence) to 1 (the volume of the mix).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that
+ * rkau_bus_find never gave, and for a volume outside 0 to 1).
+ */
+RKAU_API rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume);
+
+/**
  * @brief Finds a snapshot of the mix (rkau_mix_load) by its name. Call it
  * once, not for each frame.
  *

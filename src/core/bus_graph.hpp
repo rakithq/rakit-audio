@@ -27,6 +27,11 @@ constexpr std::uint32_t block_frames = 256;
 // that they do not click.
 constexpr double bus_ramp_seconds = 0.005;
 
+// The time of the ramp of a player volume. It is longer than a frame of a
+// game with 60 frames per second, so that a slider that moves gives one
+// smooth change, and not a ramp and a stop in each frame.
+constexpr double player_volume_ramp_seconds = 0.02;
+
 // Where the voices of one bus go in the current block.
 struct VoiceTarget {
     // The buffer of the bus, or null when the voices of the bus are paused:
@@ -119,10 +124,11 @@ struct BusState {
     // The sends of the bus. Like the parent, each target has a lower index
     // than this bus.
     std::span<BusSend> sends;
-    // The volume of the mix file or the snapshots, and the one of the
-    // ducking rules on top of it.
+    // The volume of the mix file or the snapshots, and on top of it the one
+    // of the ducking rules and the one that the game set for the player.
     RampedGain volume;
     RampedGain ducking;
+    RampedGain player_volume;
     // The pause of this bus itself, not of a parent.
     bool paused = false;
     // The volume of the voices of the bus for a pause, in frames of the
@@ -162,6 +168,12 @@ class BusGraph {
     // 1 or more. A bus index that the graph does not have does nothing.
     void set_ducking(std::uint32_t bus, float gain, std::uint32_t ramp_frames) noexcept;
 
+    // Sets the player volume that a bus of a new graph starts with, before the
+    // graph goes to the audio thread.
+    void start_player_volume(std::uint32_t bus, float gain) noexcept {
+        buses_[bus].player_volume = RampedGain(gain);
+    }
+
     // Moves a value of a bus to `value`, in the unit of `kind` and in the
     // limits of the mix file, over `ramp_frames` frames, 1 or more. A bus
     // index that the graph does not have does nothing, and a bus with no
@@ -191,7 +203,7 @@ class BusGraph {
         return bus < moved_buses_.size() ? moved_buses_[bus] : 0;
     }
 
-    // Takes the pause and the volume of the master bus of the graph that this
+    // Takes the pause and the volumes of the master bus of the graph that this
     // one replaces, so that the change does not click: for the first mix,
     // after a graph with only the master bus.
     void take_master_state(const BusGraph& old) noexcept;

@@ -49,6 +49,15 @@ extern "C" rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bu
     return set ? RKAU_OK : to_result(set.error());
 }
 
+extern "C" rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume) {
+    // Not a number is outside each range.
+    if (context == nullptr || !(volume >= 0.0F && volume <= 1.0F)) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> set = from_handle(context)->set_bus_volume(bus, volume);
+    return set ? RKAU_OK : to_result(set.error());
+}
+
 extern "C" rkau_result rkau_snapshot_find(rkau_context* context, const char* name,
                                           std::size_t name_length, rkau_snapshot_id* out_snapshot) {
     if (out_snapshot == nullptr) {

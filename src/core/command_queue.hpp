@@ -104,7 +104,8 @@ struct Command {
     bool paused = false;
     // Set bus ducking: the new volume from the ducking rules.
     float ducking_gain = 1.0F;
-    // Set bus value: the value from the snapshots, in the unit of its kind.
+    // Set bus value: the value from the snapshots or the player volume, in the
+    // unit of its kind.
     BusValue value_kind = BusValue::volume;
     double value = 0.0;
     // Set debug: the new settings.

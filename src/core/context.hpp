@@ -225,6 +225,13 @@ class Context {
                                                             bool paused) noexcept {
         return mix_.set_paused(bus, paused);
     }
+    [[nodiscard]] std::expected<void, Error> set_bus_volume(std::uint32_t bus,
+                                                            float volume) noexcept {
+        return mix_.set_player_volume(bus, volume);
+    }
+    [[nodiscard]] std::expected<float, Error> bus_volume(std::uint32_t bus) const noexcept {
+        return mix_.player_volume_of_id(bus);
+    }
     [[nodiscard]] std::expected<std::uint32_t, Error>
     find_snapshot(std::string_view name) const noexcept {
         return mix_.find_snapshot(name);

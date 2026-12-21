@@ -346,8 +346,11 @@ class InstancePool {
 
     // Sets `playing` for each bus index: true when the real voice of an
     // instance plays on the bus. Instances that wait for their start, fade
-    // out after a stop, are virtual or are paused do not count.
-    void find_playing_buses(std::span<bool> playing) const noexcept;
+    // out after a stop, are virtual or are paused do not count, and neither
+    // does a stream on a bus with a volume of 0 in `bus_gains` (as in
+    // update()): it keeps its voice there.
+    void find_playing_buses(std::span<bool> playing,
+                            std::span<const float> bus_gains) const noexcept;
 
     // Calls `notify(handle, event)` for each instance that ended since the
     // last call, and frees its slot first. `notify` can play and stop.

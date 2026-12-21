@@ -103,6 +103,9 @@ void BusGraph::set_value(std::uint32_t bus, BusValue kind, double value,
     case BusValue::volume:
         state.volume.move_to(static_cast<float>(value), ramp_frames);
         break;
+    case BusValue::player_volume:
+        state.player_volume.move_to(static_cast<float>(value), ramp_frames);
+        break;
     case BusValue::low_pass:
         state.low_pass.set_cutoff(value, ramp_frames);
         break;
@@ -147,6 +150,7 @@ void BusGraph::take_master_state(const BusGraph& old) noexcept {
     master.block_paused = old_master.block_paused;
     master.pause_level = old_master.pause_level;
     master.volume.take_over(old_master.volume, ramp_frames_);
+    master.player_volume.take_over(old_master.player_volume, ramp_frames_);
 }
 
 void BusGraph::take_state(const BusGraph& old) noexcept {
@@ -169,6 +173,7 @@ void BusGraph::take_bus_state(const BusGraph& old, BusState& bus) const noexcept
     bus.low_pass.take_over(old_bus.low_pass, ramp_frames_);
     bus.volume.take_over(old_bus.volume, ramp_frames_);
     bus.ducking.take_over(old_bus.ducking, ramp_frames_);
+    bus.player_volume.take_over(old_bus.player_volume, ramp_frames_);
     take_send_levels(old_bus.sends, bus.sends);
     if (bus.reverb != nullptr && bus.reverb == old_bus.reverb) {
         bus.reverb->set_levels(bus.reverb_decay_seconds, bus.reverb_damping, ramp_frames_);
@@ -262,13 +267,15 @@ void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) 
     }
     bus.volume.apply(buffer, frame_count, channel_count_);
     bus.ducking.apply(buffer, frame_count, channel_count_);
+    bus.player_volume.apply(buffer, frame_count, channel_count_);
 }
 
 bool BusGraph::is_idle(const BusState& bus) noexcept {
     // A bus with a value that moves works on, so that the move goes on.
     const bool moves = bus.high_pass.is_moving() || bus.low_pass.is_moving() ||
                        (bus.reverb != nullptr && bus.reverb->is_moving()) ||
-                       bus.volume.is_moving() || bus.ducking.is_moving();
+                       bus.volume.is_moving() || bus.ducking.is_moving() ||
+                       bus.player_volume.is_moving();
     // The state of an effect plug-in is not known: it can have a tail.
     return !moves && bus.effects.empty() && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
            (bus.reverb == nullptr || bus.reverb->is_silent());

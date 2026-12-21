@@ -329,6 +329,22 @@ write_float_wav("reload_event_volume", 2,
 
 
 # ---------------------------------------------------------------------------
+# Playback control (docs/adr/0022). The sound is a 1 kHz sine of 0.5.
+
+
+# The player volume of its bus goes to 0.25 after 3000 frames and back to 1
+# after 6000 frames, each time in a straight ramp over 20 ms (960 frames).
+def player_gain(frame):
+    down = min(max((frame - 2999) / 960.0, 0.0), 1.0)
+    up = min(max((frame - 5999) / 960.0, 0.0), 1.0)
+    return 1.0 - 0.75 * down + 0.75 * up
+
+
+write_float_wav("control_player_volume", 2,
+                [(sine(0.5, 1000.0, i) * player_gain(i),) * 2 for i in range(9600)])
+
+
+# ---------------------------------------------------------------------------
 # The limiter of the master bus (docs/adr/0010). It delays the output by its
 # look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that
 # the frame needs is ceiling / peak (1 when the peak is not above the
