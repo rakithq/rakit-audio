@@ -2,7 +2,6 @@
 // shares or whose file changed (docs/adr/0025-loop-ending.md).
 #include "byte_decoder.hpp"
 #include "golden_audio.hpp"
-#include "golden_wav.hpp"
 #include "loop_ending.hpp"
 #include "mix_context.hpp"
 #include "rakit_audio.h"
@@ -24,7 +23,6 @@
 
 using rakit::test::byte_file;
 using rakit::test::ByteDecoder;
-using rakit::test::check_ending;
 using rakit::test::golden_bytes;
 using rakit::test::loop_chunk;
 using rakit::test::loop_settings;
@@ -92,8 +90,9 @@ TEST_CASE("stream ending: the ring plays nothing old while the update is late") 
         rkau_context_render(range.context, played.data() + (frame * 2), 256);
     }
     const auto kept = static_cast<std::ptrdiff_t>((kept_frames - 256) * 2);
+    constexpr std::ptrdiff_t ending = 60000;
     CHECK(max_difference({played.begin(), played.begin() + kept},
-                         {whole.begin() + (30000 * 2), whole.begin() + (30000 * 2) + kept}) <
+                         {whole.begin() + ending, whole.begin() + ending + kept}) <
           range_tolerance);
     CHECK(largest({played.begin() + kept + 512, played.end()}) == 0.0F);
     range.settle();
@@ -126,7 +125,7 @@ TEST_CASE("stream ending: the ring waits for the reads that the host has") {
     }
     const std::vector<float> rest = range.render(84000 - 2048);
     played.insert(played.end(), rest.begin(), rest.end());
-    CHECK(max_difference(played, {whole.begin() + (60000 * 2), whole.end()}) < range_tolerance);
+    CHECK(max_difference(played, {whole.begin() + 120000, whole.end()}) < range_tolerance);
     static_cast<void>(range.render(1));
     CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
 }
@@ -161,63 +160,82 @@ TEST_CASE("stream ending: the first play starts at a position and has its ending
     }
 }
 
+namespace {
+
+// Lets a read fail after `updates` updates of a play, and ends its loop. Gives
+// true when it had no ending.
+bool ends_with_failed_read(int updates) {
+    const PlayedLoop loop{.start = 1000, .end = 60000};
+    RangeContext range("flat.wav", flat_wav(0.5, 1, 90000, 1000, 60000),
+                       now_settings("stream", loop, "0"));
+    CHECK(range.ok());
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    rkau_instance instance = 0;
+    CHECK(rkau_event_play(range.context, range.event(), &instance) == RKAU_OK);
+    for (int count = 0; count < updates; ++count) {
+        range.update();
+    }
+    range.host.streams.fail_reads(true);
+    range.update();
+    range.host.streams.fail_reads(false);
+    range.settle();
+    if (range.state(instance) != RKAU_INSTANCE_STATE_PLAYING) {
+        return false;
+    }
+    static_cast<void>(range.render(1024));
+    static_cast<void>(rkau_instance_end_loop(range.context, instance));
+    range.update();
+    for (const float sample : range.render(8192)) {
+        CHECK((sample == 0.0F || std::abs(sample - 0.5F) < 1e-3F));
+    }
+    return range.state(instance) == RKAU_INSTANCE_STATE_ENDED;
+}
+
+} // namespace
+
 TEST_CASE("stream ending: a play whose host cannot read the ending has none of it") {
     // The start of a play needs fewer reads than the ending, so one of these
     // plays starts and has no ending.
     int silent = 0;
     for (int updates = 1; updates < 16; ++updates) {
-        const PlayedLoop loop{.start = 1000, .end = 60000};
-        RangeContext range("flat.wav", flat_wav(0.5, 1, 90000, 1000, 60000),
-                           now_settings("stream", loop, "0"));
-        REQUIRE(range.ok());
-        range.host.streams.set_mode(MemoryStreams::Mode::deferred);
-        rkau_instance instance = 0;
-        REQUIRE(rkau_event_play(range.context, range.event(), &instance) == RKAU_OK);
-        for (int count = 0; count < updates; ++count) {
-            range.update();
-        }
-        range.host.streams.fail_reads(true);
-        range.update();
-        range.host.streams.fail_reads(false);
-        range.settle();
-        if (range.state(instance) != RKAU_INSTANCE_STATE_PLAYING) {
-            continue;
-        }
-        static_cast<void>(range.render(1024));
-        static_cast<void>(rkau_instance_end_loop(range.context, instance));
-        range.update();
-        for (const float sample : range.render(8192)) {
-            CHECK((sample == 0.0F || std::abs(sample - 0.5F) < 1e-3F));
-        }
-        silent += range.state(instance) == RKAU_INSTANCE_STATE_ENDED ? 1 : 0;
+        silent += ends_with_failed_read(updates) ? 1 : 0;
     }
     CHECK(silent > 0);
 }
 
-TEST_CASE("stream ending: a play waits for another one that keeps the ending") {
+namespace {
+
+// Starts two plays, and stops the first one after `updates` updates: the
+// second one still gets its ending.
+void check_other_play(int updates) {
     const PlayedLoop loop{.start = 6000, .end = 30000};
-    for (int updates = 0; updates < 12; ++updates) {
-        RangeContext range("ramp.wav", ramp_wav(48000), loop_settings("stream", loop), small_blocks,
-                           no_change);
-        REQUIRE(range.ok());
-        const std::vector<float> whole = range.whole(48000);
-        range.host.streams.set_mode(MemoryStreams::Mode::deferred);
-        rkau_instance first = 0;
-        rkau_instance second = 0;
-        REQUIRE(rkau_event_play(range.context, range.event(), &first) == RKAU_OK);
-        REQUIRE(rkau_event_play(range.context, range.event(), &second) == RKAU_OK);
-        for (int count = 0; count < updates; ++count) {
-            range.update();
-        }
-        // The first one can stop while the second one waits for it.
-        REQUIRE(rkau_instance_stop(range.context, first, 0.0F) == RKAU_OK);
-        range.settle();
-        CHECK(rkau_instance_end_loop(range.context, second) == RKAU_OK);
+    RangeContext range("ramp.wav", ramp_wav(48000), loop_settings("stream", loop), small_blocks,
+                       no_change);
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(48000);
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    rkau_instance first = 0;
+    rkau_instance second = 0;
+    REQUIRE(rkau_event_play(range.context, range.event(), &first) == RKAU_OK);
+    REQUIRE(rkau_event_play(range.context, range.event(), &second) == RKAU_OK);
+    for (int count = 0; count < updates; ++count) {
         range.update();
-        CHECK(max_difference(range.render(48000), played_to_end(whole, loop, 0, 48000)) <
-              range_tolerance);
-        static_cast<void>(range.render(1));
-        CHECK(range.state(second) == RKAU_INSTANCE_STATE_ENDED);
+    }
+    REQUIRE(rkau_instance_stop(range.context, first, 0.0F) == RKAU_OK);
+    range.settle();
+    CHECK(rkau_instance_end_loop(range.context, second) == RKAU_OK);
+    range.update();
+    CHECK(max_difference(range.render(48000), played_to_end(whole, loop, 0, 48000)) <
+          range_tolerance);
+    static_cast<void>(range.render(1));
+    CHECK(range.state(second) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+} // namespace
+
+TEST_CASE("stream ending: a play waits for another one that keeps the ending") {
+    for (int updates = 0; updates < 12; ++updates) {
+        check_other_play(updates);
     }
 }
 
@@ -243,9 +261,12 @@ TEST_CASE("stream ending: a play does not get the ending of another file") {
     // loop points, with other channels, and with another size. Its samples are
     // 0, and those of the first file are not.
     const std::string file = flat_wav(0.5, 1, 96000, 1000, 40000);
-    for (const std::string& other :
-         {flat_wav(0.0, 1, 96000, 1000, 30000), flat_wav(0.0, 2, 96000, 1000, 40000),
-          flat_wav(0.0, 1, 97000, 1000, 40000)}) {
+    const std::vector<std::string> others = {
+        flat_wav(0.0, 1, 96000, 1000, 30000),
+        flat_wav(0.0, 2, 96000, 1000, 40000),
+        flat_wav(0.0, 1, 97000, 1000, 40000),
+    };
+    for (const std::string& other : others) {
         const RangeContext range("flat.wav", file,
                                  "load = 'stream'\nloop = true\nloop_exit = 'now'");
         REQUIRE(range.ok());
@@ -343,37 +364,44 @@ TEST_CASE("stream ending: a stream in its ending reads no more of its loop") {
     CHECK(range.host.streams.total_reads() - before <= (54000 - small_kept_frames + 1023) / 1024);
 }
 
-TEST_CASE("stream ending: a load and a reload that run out of memory keep nothing") {
-    const std::string events =
-        "[events.music]\nsounds = ['music.wav']\n" + loop_settings("stream", {6000, 30000});
-    const auto run = [&events](bool reload, std::size_t allocations) -> bool {
-        rakit::test::TestHost host;
-        host.files.add("events.toml", events);
-        host.streams.add("music.wav", ramp_wav(48000));
-        host.files.add("music.wav", ramp_wav(48000));
-        rkau_result result = RKAU_OK;
-        {
-            const rakit::test::TestContext context(host);
-            CHECK(context.ok());
-            if (reload) {
-                CHECK(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
-            }
-            const std::size_t before = host.allocator.live_bytes(RKAU_MEMORY_TAG_SOUND);
-            host.allocator.fail_after(allocations);
-            result = reload ? rkau_file_changed(context.get(), "music.wav", 9)
-                            : rkau_event_file_load(context.get(), "events.toml", 11);
-            host.allocator.fail_after(1000000);
-            if (result != RKAU_OK) {
-                CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
-                CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_SOUND) == before);
-            }
+namespace {
+
+// Loads an event with a looped stream, or loads its sound again, with
+// `allocations` allocations that work. Gives true when that was enough.
+bool loads_with_allocations(bool reload, std::size_t allocations) {
+    const std::string events = "[events.music]\nsounds = ['music.wav']\n" +
+                               loop_settings("stream", {.start = 6000, .end = 30000});
+    rakit::test::TestHost host;
+    host.files.add("events.toml", events);
+    host.streams.add("music.wav", ramp_wav(48000));
+    host.files.add("music.wav", ramp_wav(48000));
+    rkau_result result = RKAU_OK;
+    {
+        const rakit::test::TestContext context(host);
+        CHECK(context.ok());
+        if (reload) {
+            CHECK(rkau_event_file_load(context.get(), "events.toml", 11) == RKAU_OK);
         }
-        CHECK(host.allocator.live_allocations() == 0);
-        return result == RKAU_OK;
-    };
+        const std::size_t before = host.allocator.live_bytes(RKAU_MEMORY_TAG_SOUND);
+        host.allocator.fail_after(allocations);
+        result = reload ? rkau_file_changed(context.get(), "music.wav", 9)
+                        : rkau_event_file_load(context.get(), "events.toml", 11);
+        host.allocator.fail_after(1000000);
+        if (result != RKAU_OK) {
+            CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
+            CHECK(host.allocator.live_bytes(RKAU_MEMORY_TAG_SOUND) == before);
+        }
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    return result == RKAU_OK;
+}
+
+} // namespace
+
+TEST_CASE("stream ending: a load and a reload that run out of memory keep nothing") {
     for (const bool reload : {false, true}) {
         std::size_t allocations = 0;
-        while (allocations < 100 && !run(reload, allocations)) {
+        while (allocations < 100 && !loads_with_allocations(reload, allocations)) {
             ++allocations;
         }
         // The kept samples and their record are two of them.
@@ -382,72 +410,92 @@ TEST_CASE("stream ending: a load and a reload that run out of memory keep nothin
     }
 }
 
+namespace {
+
+// Plays a loop of a file with 600 broken bytes from `percent` percent on.
+void check_damage(std::size_t percent) {
+    const PlayedLoop loop{.start = 24000, .end = 96000};
+    std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
+    const std::size_t damage = bytes.size() * percent / 100;
+    std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(damage), 600, '\0');
+    const RangeContext range("music.ogg", bytes, loop_settings("stream", loop));
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(96000);
+    // Also the play after one that found the damage.
+    for (int count = 0; count < 2; ++count) {
+        const std::size_t first = count == 0 ? 0 : 50000;
+        const rkau_instance instance = range.play_at(static_cast<double>(first) / 48000.0);
+        CHECK(max_difference(range.render(200000), played_part(whole, first, 200000, loop)) <
+              range_tolerance);
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+        static_cast<void>(range.render(72000 + 24001));
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+    }
+}
+
+} // namespace
+
 TEST_CASE("stream ending: damage after the loop costs only the ending") {
     if ((rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) == 0) {
         return;
     }
-    const PlayedLoop loop{.start = 24000, .end = 96000};
     for (const std::size_t percent : {82U, 84U, 86U, 88U, 90U, 92U, 94U}) {
-        std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
-        const std::size_t damage = bytes.size() * percent / 100;
-        std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(damage), 600, '\0');
-        const RangeContext range("music.ogg", bytes, loop_settings("stream", loop));
-        REQUIRE(range.ok());
-        const std::vector<float> whole = range.whole(96000);
-        // Also the play after one that found the damage.
-        for (int count = 0; count < 2; ++count) {
-            const std::size_t first = count == 0 ? 0 : 50000;
-            const rkau_instance instance = range.play_at(static_cast<double>(first) / 48000.0);
-            CHECK(max_difference(range.render(200000), played_part(whole, first, 200000, loop)) <
-                  range_tolerance);
-            CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
-            REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
-            range.update();
-            static_cast<void>(range.render(72000 + 24001));
-            CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
-        }
+        check_damage(percent);
     }
 }
 
 namespace {
 
-// Lets the host be late at each block of a loop at four times the speed, ends
-// the loop there, and checks that the position and the end fit together.
+// Renders while the host completes `reads` reads and then no more.
+void render_with_reads(RangeContext& range, std::size_t reads) {
+    std::vector<float> block(512);
+    std::size_t done = 0;
+    for (int count = 0; count < 200; ++count) {
+        rkau_context_update(range.context, 0.0F);
+        if (done < reads) {
+            done += range.host.streams.complete_reads(1);
+        }
+        rkau_context_render(range.context, block.data(), 256);
+    }
+    rkau_context_update(range.context, 0.0F);
+}
+
+// Plays a loop at four times the speed until the host is late after `reads`
+// reads, ends the loop there, and checks that the position and the end fit
+// together. Gives the frame where the host was late.
+std::size_t check_late_exit(const std::string& name, const std::string& bytes,
+                            const std::function<void(rkau_context*)>& opened, std::size_t reads) {
+    const PlayedLoop loop{.start = 6000, .end = 30000};
+    RangeContext range(name, bytes, loop_settings("stream", loop) + "\npitch_semitones = 24",
+                       small_blocks, opened);
+    CHECK(range.ok());
+    // Another play gets the start of the ending first.
+    static_cast<void>(rkau_instance_stop(range.context, range.play_at(0.0), 0.0F));
+    range.settle();
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    rkau_instance instance = 0;
+    CHECK(rkau_event_play(range.context, range.event(), &instance) == RKAU_OK);
+    render_with_reads(range, reads);
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+    const auto place = static_cast<std::size_t>(std::lround(range.position(instance) * 48000));
+    CHECK(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.settle();
+    const std::size_t left = ((loop.end - place) + 18000) / 4;
+    static_cast<void>(range.render(left - 2));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+    CHECK(range.position(instance) * 48000 > 47900.0);
+    static_cast<void>(range.render(4));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+    return place;
+}
+
 void check_late_exits(const std::string& name, const std::string& bytes,
                       const std::function<void(rkau_context*)>& opened) {
-    const PlayedLoop loop{.start = 6000, .end = 30000};
     int stops_at_start = 0;
     for (std::size_t reads = 4; reads < 80; ++reads) {
-        RangeContext range(name, bytes, loop_settings("stream", loop) + "\npitch_semitones = 24",
-                           small_blocks, opened);
-        REQUIRE(range.ok());
-        // Another play gets the start of the ending first.
-        static_cast<void>(rkau_instance_stop(range.context, range.play_at(0.0), 0.0F));
-        range.settle();
-        range.host.streams.set_mode(MemoryStreams::Mode::deferred);
-        rkau_instance instance = 0;
-        REQUIRE(rkau_event_play(range.context, range.event(), &instance) == RKAU_OK);
-        std::vector<float> block(512);
-        std::size_t done = 0;
-        for (int count = 0; count < 200; ++count) {
-            rkau_context_update(range.context, 0.0F);
-            if (done < reads) {
-                done += range.host.streams.complete_reads(1);
-            }
-            rkau_context_render(range.context, block.data(), 256);
-        }
-        rkau_context_update(range.context, 0.0F);
-        REQUIRE(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
-        const auto place = static_cast<std::size_t>(std::lround(range.position(instance) * 48000));
-        stops_at_start += place == loop.start ? 1 : 0;
-        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
-        range.settle();
-        const std::size_t left = ((loop.end - place) + 18000) / 4;
-        static_cast<void>(range.render(left - 2));
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
-        CHECK(range.position(instance) * 48000 > 47900.0);
-        static_cast<void>(range.render(4));
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+        stops_at_start += check_late_exit(name, bytes, opened, reads) == 6000 ? 1 : 0;
     }
     CHECK(stops_at_start > 0);
 }

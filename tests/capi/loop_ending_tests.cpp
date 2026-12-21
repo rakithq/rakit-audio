@@ -9,6 +9,7 @@
 #include "rakit_test.hpp"
 #include "range_context.hpp"
 #include "test_host.hpp"
+#include "wav_bytes.hpp"
 #include "wav_chunks.hpp"
 
 #include <algorithm>
@@ -763,14 +764,15 @@ TEST_CASE("loop ending: a stream at 96 kHz has the whole crossfade, up to a limi
     const std::string bytes = rakit::test::make_wav(
         {.encoding = rakit::test::WavEncoding::pcm16, .channel_count = 2, .sample_rate = 96000},
         samples);
-    const auto check = [&](std::string_view fade, std::size_t frames) {
+    const auto check = [&](std::string_view fade, std::size_t cross_frames) {
         const RangeContext range(
             "fast.wav", bytes, now_settings("stream", loop, fade),
             [](rkau_context_desc& desc) { desc.sample_rate = 96000; }, no_change);
         const std::vector<float> whole = range.whole(file_frames);
-        constexpr std::size_t all = 8192 + 131072;
-        CHECK(max_difference(play_and_end(range, 8192, all),
-                             crossed_to_end(whole, loop, 8192, frames, all)) < range_tolerance);
+        constexpr std::size_t frames = 8192 + 131072;
+        CHECK(max_difference(play_and_end(range, 8192, frames),
+                             crossed_to_end(whole, loop, 8192, cross_frames, frames)) <
+              range_tolerance);
     };
     check("0.01", 960);
     check("0.1", 9600);
