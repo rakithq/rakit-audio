@@ -9,6 +9,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/name_index.hpp"
 #include "core/panner.hpp"
@@ -68,6 +69,9 @@ struct Sound {
     // their points.
     codec::WavMarkers markers;
     MarkerPoints marker_points;
+    // The loop points of a WAV or an Ogg Vorbis file in the decoded or the
+    // compressed mode.
+    LoopPoints loop;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.
@@ -413,7 +417,7 @@ class EventStore {
                                      const EventLists& lists) const noexcept;
     // Loads the variants of `paths` into `set`.
     [[nodiscard]] std::expected<void, Error>
-    load_set(std::uint32_t file, data::LoadMode mode,
+    load_set(std::uint32_t file, data::LoadMode mode, const EventSettings& settings,
              std::span<const data::VariantDefinition> paths, SoundSet& set, EventLists& lists,
              const DiagnosticSink& sink) noexcept;
     // Removes the sounds and names that a failed load added, and undoes its
@@ -475,6 +479,12 @@ class EventStore {
     // had, at `position`.
     static void report_marker_problems(const Sound& sound, SourcePosition position,
                                        const DiagnosticSink& sink) noexcept;
+    // True when `sound` is a variant of `event`.
+    [[nodiscard]] bool uses_sound(const Event& event, const Sound* sound) const noexcept;
+    // Gives a warning when the loop points of `sound` in an event with
+    // `settings` are bad.
+    static void report_loop_problem(const Sound& sound, const EventSettings& settings,
+                                    SourcePosition position, const DiagnosticSink& sink) noexcept;
     // Gives the warning about the problem of `sound`, and `result`: what the
     // library does now.
     static void report_problem(const Sound& sound, SourcePosition position, std::string_view result,

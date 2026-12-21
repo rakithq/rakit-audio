@@ -156,6 +156,8 @@ stops the first one.
 | `fade_in` | Seconds, 0 or more. | 0 |
 | `fade_out` | Seconds, 0 or more. | 0 |
 | `loop` | `true` or `false`. | `false` |
+| `loop_start` | The first frame of the loop: a whole number, 0 or more. | With no loop key, the loop of the sound file. Else its first frame. |
+| `loop_end` | The frame after the last one of the loop: a whole number, 1 or more. | With no loop key, the loop of the sound file. Else its end. |
 | `priority` | A whole number from 0 to 255. | 128 |
 | `max_instances` | A whole number, 0 for no limit. | 0 |
 | `at_limit` | `skip`, `stop_oldest` or `stop_quietest`. | `skip` |
@@ -197,6 +199,38 @@ stops it. Fades are a straight line in volume.
 
 With `loop = true`, the picked variant plays again with no gap, until a
 stop. A loop does not pick a new variant.
+
+### `loop_start` and `loop_end`
+
+Music often has an intro that plays once, and then a part that repeats. The
+loop points tell which part: the first pass plays from the start of the sound
+to `loop_end`, and each next pass plays from `loop_start` to `loop_end`. The
+part after `loop_end` never plays. The keys do nothing with no `loop = true`,
+and a warning tells so.
+
+Both keys are in frames of the sound file (samples of one channel), as audio
+tools show them: at 48,000 Hz, 0.5 seconds are 24000 frames. With only one of
+the keys, the loop goes to the start or to the end of the sound.
+
+The sound file can have the loop points itself. The event then needs only
+`loop = true`:
+
+- a WAV file: the first forward loop of its "smpl" chunk,
+- an Ogg Vorbis file: its comments `LOOPSTART` with `LOOPLENGTH` or `LOOPEND`,
+  in frames.
+
+The keys of the event win over the loop points of the file. They apply to all
+variants of the event, so variants with different loops must have them in their
+files.
+
+The jump is exact to the frame, and the library makes no crossfade: a loop has
+no click when the sound at `loop_end` goes on as the sound at `loop_start`
+does. A loop start that is not in the sound gives a warning, and the whole
+sound loops. A loop end after the sound gives a warning, and the loop ends at
+the end of the sound. The shortest loop is 0.25 seconds with the load mode
+`stream`, and 0.01 seconds with `compressed` for a file that decodes while it
+plays (not a PCM WAV file); for a shorter one, use `decoded`
+([adr/0024-start-position-and-loop-points.md](adr/0024-start-position-and-loop-points.md)).
 
 ### `priority`, `max_instances` and `at_limit`
 

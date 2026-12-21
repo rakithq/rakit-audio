@@ -347,13 +347,21 @@ static void apply_controls(room_state* room) {
                 slot->used = false;
                 show_problems(room);
             }
-            check(room, rkau_event_play(room->audio, room->music_event, &room->music),
+            check(room,
+                  rkau_event_play_at(room->audio, room->music_event, room->music_position,
+                                     &room->music),
                   "play music");
         } else {
+            /* The next start goes on from here. An instance that ended has no
+             * position, so read it before the stop. */
+            rkau_result result =
+                rkau_instance_get_play_position(room->audio, room->music, &room->music_position);
+            if (result != RKAU_ERROR_STALE_HANDLE) {
+                check(room, result, "read the music position");
+            }
             /* The fade_out of the event. A stale handle (the music ended) is
              * no fault. */
-            const rkau_result result =
-                rkau_instance_stop(room->audio, room->music, RKAU_FADE_EVENT);
+            result = rkau_instance_stop(room->audio, room->music, RKAU_FADE_EVENT);
             if (result != RKAU_ERROR_STALE_HANDLE) {
                 check(room, result, "stop music");
             }

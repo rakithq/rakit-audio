@@ -107,20 +107,43 @@ bool stop_and_wait(rkau_context* context, const std::vector<rkau_instance>& inst
     return false;
 }
 
-// The game thread of the stream stress test: plays the events `once` and
-// `loop` in turns, stops some, and updates, until the audio thread rendered
-// enough blocks. Gives the count of results that are not allowed.
-std::size_t play_and_stop_streams(rkau_context* context, rkau_event_id once, rkau_event_id loop,
+// The ids of the events `names`, or 0 for one that does not exist.
+std::vector<rkau_event_id> find_events(rkau_context* context,
+                                       const std::vector<std::string_view>& names) {
+    std::vector<rkau_event_id> events;
+    for (const std::string_view name : names) {
+        rkau_event_id event = 0;
+        rkau_event_find(context, name.data(), name.size(), &event);
+        events.push_back(event);
+    }
+    return events;
+}
+
+// The game thread of the stream stress test: plays the `events` in turns, from
+// the start or from another place, reads the play positions, stops some, and
+// updates, until the audio thread rendered enough blocks. Gives the count of
+// results that are not allowed.
+std::size_t play_and_stop_streams(rkau_context* context, const std::vector<rkau_event_id>& events,
                                   const std::atomic<std::size_t>& blocks,
                                   std::vector<rkau_instance>& recent) {
     std::size_t unexpected_results = 0;
     for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
          ++step) {
         rkau_instance instance = 0;
-        const rkau_result played = rkau_event_play(context, step % 2 == 0 ? once : loop, &instance);
+        const double start_seconds = static_cast<double>(step % 5) * 0.13;
+        const rkau_result played =
+            rkau_event_play_at(context, events[step % events.size()], start_seconds, &instance);
         if (played == RKAU_OK) {
             recent[step % recent.size()] = instance;
         } else if (played != RKAU_ERROR_POOL_FULL) {
+            ++unexpected_results;
+        }
+        double seconds = 0.0;
+        const rkau_result read =
+            rkau_instance_get_play_position(context, recent[(step / 3) % recent.size()], &seconds);
+        if ((read != RKAU_OK && read != RKAU_ERROR_STALE_HANDLE &&
+             read != RKAU_ERROR_INVALID_ARGUMENT) ||
+            seconds < 0.0) {
             ++unexpected_results;
         }
         if (step % 7 == 0) {
@@ -259,7 +282,9 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     REQUIRE(!music.empty());
     host.files.add("events.toml", "[events.once]\nsounds = ['music.ogg']\nload = 'stream'\n"
                                   "[events.loop]\nsounds = ['music.ogg']\nload = 'stream'\n"
-                                  "loop = true\n");
+                                  "loop = true\n"
+                                  "[events.part]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "loop = true\nloop_start = 5000\nloop_end = 20000\n");
     host.streams.add("music.ogg", music);
     host.streams.set_mode(MemoryStreams::Mode::threaded);
     rkau_context_desc desc = host.context_desc();
@@ -274,10 +299,7 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     rkau_context* context = nullptr;
     REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
     REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
-    rkau_event_id once = 0;
-    rkau_event_id loop = 0;
-    REQUIRE(rkau_event_find(context, "once", 4, &once) == RKAU_OK);
-    REQUIRE(rkau_event_find(context, "loop", 4, &loop) == RKAU_OK);
+    const std::vector<rkau_event_id> events = find_events(context, {"once", "loop", "part"});
 
     std::atomic<bool> stop{false};
     std::atomic<std::size_t> bad_samples{0};
@@ -285,8 +307,7 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
                       std::ref(blocks));
     std::vector<rkau_instance> recent(4);
-    const std::size_t unexpected_results =
-        play_and_stop_streams(context, once, loop, blocks, recent);
+    const std::size_t unexpected_results = play_and_stop_streams(context, events, blocks, recent);
     const bool all_ended = stop_and_wait(context, recent);
     stop.store(true, std::memory_order_release);
     audio.join();
@@ -902,10 +923,7 @@ TEST_CASE("thread stress: markers of memory and stream sounds while rendering an
     rkau_context* context = nullptr;
     REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
     REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
-    rkau_event_id once = 0;
-    rkau_event_id loop = 0;
-    REQUIRE(rkau_event_find(context, "once", 4, &once) == RKAU_OK);
-    REQUIRE(rkau_event_find(context, "loop", 4, &loop) == RKAU_OK);
+    const std::vector<rkau_event_id> events = find_events(context, {"once", "loop"});
 
     std::atomic<bool> stop{false};
     std::atomic<std::size_t> bad_samples{0};
@@ -913,8 +931,7 @@ TEST_CASE("thread stress: markers of memory and stream sounds while rendering an
     std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
                       std::ref(blocks));
     std::vector<rkau_instance> recent(4);
-    const std::size_t unexpected_results =
-        play_and_stop_streams(context, once, loop, blocks, recent);
+    const std::size_t unexpected_results = play_and_stop_streams(context, events, blocks, recent);
     const bool all_ended = stop_and_wait(context, recent);
     stop.store(true, std::memory_order_release);
     audio.join();

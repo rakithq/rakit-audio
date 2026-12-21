@@ -279,7 +279,8 @@ static int rakit_audio_vorbis_count(stb_vorbis* f, int blockflag, int left_start
     return right_start - left_start;
 }
 
-int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames) {
+int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames,
+                            int* out_early) {
     stb_vorbis* f = (stb_vorbis*)decoder;
     stb_vorbis before;
     int left_start;
@@ -290,6 +291,7 @@ int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, 
     float** channels;
     int error;
     *out_frames = 0;
+    *out_early = 0;
     if (f->page_crc_tests >= 0) {
         /* The search for the next page after an error decodes no audio. */
         return rakit_audio_vorbis_decode(decoder, data, size, &channels, out_frames, &error);
@@ -316,6 +318,7 @@ int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, 
     } while (next_segment(f));
     *out_frames = rakit_audio_vorbis_count(f, f->mode_config[mode].blockflag, left_start,
                                            right_start, right_end);
+    *out_early = right_start - (f->blocksize[f->mode_config[mode].blockflag] >> 1);
     f->error = VORBIS__no_error;
     return (int)(f->stream - data);
 }
@@ -451,11 +454,13 @@ int rakit_audio_vorbis_decode(void* decoder, const unsigned char* data, int size
     return 0;
 }
 
-int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames) {
+int rakit_audio_vorbis_skip(void* decoder, const unsigned char* data, int size, int* out_frames,
+                            int* out_early) {
     (void)decoder;
     (void)data;
     (void)size;
     *out_frames = 0;
+    *out_early = 0;
     return 0;
 }
 

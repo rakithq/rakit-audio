@@ -8,6 +8,8 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
+#include "core/prepare.hpp"
+#include "core/resampler.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
 
@@ -173,9 +175,6 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.source = source;
     instance.play_number = ++play_count_;
     stream_count_ += is_stream(instance) ? 1U : 0U;
-    // The voice of a free slot finished, so the audio thread does not write
-    // its play position until the start of this instance.
-    voices_[index].debug_position.store(0, std::memory_order_relaxed);
     add_pending(index);
     return handle_of(index);
 }
@@ -369,6 +368,23 @@ std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) co
         break;
     }
     return InstanceState::ended;
+}
+
+std::expected<double, Error> InstancePool::play_position(std::uint64_t handle) noexcept {
+    return find(handle).transform([this](const Instance* instance) noexcept {
+        return play_position_at(static_cast<std::uint32_t>(instance - instances_.data()));
+    });
+}
+
+double InstancePool::play_position_at(std::uint32_t index) const noexcept {
+    const Instance& instance = instances_[index];
+    if (!instance.start_sent) {
+        return instance.start.voice.range.start_seconds;
+    }
+    constexpr auto fraction_scale = static_cast<double>(std::uint64_t{1} << position_fraction_bits);
+    const std::uint64_t position = voices_[index].play_position.load(std::memory_order_relaxed);
+    return static_cast<double>(position) / fraction_scale /
+           static_cast<double>(instance.sound_rate);
 }
 
 void InstancePool::read_voices() noexcept {
@@ -599,7 +615,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     }
     // A stream opens here, on the game thread.
     const std::expected<SourceStart, Prepare> source =
-        sources_->prepare(instance.source, *plan.sound, plan.loop);
+        sources_->prepare(instance.source, *plan.sound, plan.range);
     if (!source) {
         if (source.error() == Prepare::wait) {
             return PendingStep::wait;
@@ -614,7 +630,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     VoiceStart start = voice_values(instance);
     start.source = *source;
     start.fade_in_frames = plan.fade_in_frames;
-    start.loop = plan.loop;
+    start.loop = plan.range.loop;
     start.real = real;
     start.paused = instance.paused;
     // A stream reads its markers when it opens.
@@ -622,6 +638,10 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start.instance = handle_of(index);
     start.event = instance.start.rules.event;
     voices_[index].virtual_step.store(start.step, std::memory_order_relaxed);
+    // The voice of an earlier instance finished, so the audio thread does not
+    // write its play position until this start.
+    voices_[index].play_position.store(source->first_frame << position_fraction_bits,
+                                       std::memory_order_relaxed);
     if (!commands_->push(Command{
             .type = CommandType::start,
             .voice = index,
@@ -657,7 +677,7 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
         return PendingStep::wait;
     }
     const std::expected<SourceStart, Prepare> source =
-        sources_->prepare(instance.source, *plan.sound, plan.loop);
+        sources_->prepare(instance.source, *plan.sound, plan.range);
     if (!source) {
         // Only a stream can fail or wait, and it is never virtual.
         return PendingStep::done;

@@ -1,5 +1,6 @@
 #include "core/event_store.hpp"
 
+#include "codec/file_loop.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
@@ -7,8 +8,10 @@
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
 #include "core/host_file.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
@@ -85,6 +88,7 @@ void link_data(Sound& sound) noexcept {
         data.decoded = &sound.decoded;
     }
     data.markers = sound.marker_points.points();
+    data.loop = sound.loop;
     sound.data = data;
 }
 
@@ -399,7 +403,7 @@ std::expected<void, Error> EventStore::load_event(const data::EventDefinition& d
     // A variant whose sound file cannot be used is left out, with a
     // warning, so that the event never plays silence for it.
     if (const std::expected<void, Error> loaded = load_set(
-            event.file, definition.load,
+            event.file, definition.load, definition.settings,
             definitions.variants.span().subspan(definition.first_variant, definition.variant_count),
             event.sounds, lists, sink);
         !loaded) {
@@ -409,7 +413,7 @@ std::expected<void, Error> EventStore::load_event(const data::EventDefinition& d
         const data::SoundSetDefinition& set_definition =
             definitions.sets[definition.first_set + set];
         if (const std::expected<void, Error> loaded =
-                load_set(event.file, definition.load,
+                load_set(event.file, definition.load, definition.settings,
                          definitions.variants.span().subspan(set_definition.first_variant,
                                                              set_definition.variant_count),
                          lists.sets[event.first_set + set_definition.value], lists, sink);
@@ -517,6 +521,7 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
 }
 
 std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMode mode,
+                                                const EventSettings& settings,
                                                 std::span<const data::VariantDefinition> paths,
                                                 SoundSet& set, EventLists& lists,
                                                 const DiagnosticSink& sink) noexcept {
@@ -528,6 +533,7 @@ std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMo
             return std::unexpected(found.error());
         }
         if ((*found)->problem == SoundProblem::none) {
+            report_loop_problem(**found, settings, variant.position, sink);
             lists.variants.push_back_within_capacity(*found);
             ++set.variant_count;
         } else {
@@ -761,6 +767,12 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
         return std::unexpected(error);
     }
     report_marker_problems(*sound, SourcePosition(), sink);
+    // An event that loops uses the loop points of the new file.
+    for (const Event& event : events_.span()) {
+        if (!event.removed && uses_sound(event, old)) {
+            report_loop_problem(*sound, event.settings, SourcePosition(), sink);
+        }
+    }
     // The key of the place in the list stays, so its index does too.
     sounds_[index] = sound;
     std::ranges::replace(lists_.variants.span(), old, sound);
@@ -892,6 +904,7 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         }
         return read;
     }
+    sound.loop = codec::read_file_loop(file.bytes());
     if (codec::is_vorbis_file(file.bytes())) {
         const std::expected<void, Error> read = read_vorbis(file.bytes(), mode, sound);
         if (read && !sound.file.empty()) {
@@ -940,6 +953,40 @@ void EventStore::report_marker_problems(const Sound& sound, SourcePosition posit
         message.append("the sound file '").append(sound.path()).append("' has ").append(text);
         sink.report(Severity::warning, position, message.view());
     });
+}
+
+bool EventStore::uses_sound(const Event& event, const Sound* sound) const noexcept {
+    const auto has_sound = [this, sound](const SoundSet& set) noexcept {
+        return std::ranges::contains(
+            lists_.variants.span().subspan(set.first_variant, set.variant_count), sound);
+    };
+    if (has_sound(event.sounds)) {
+        return true;
+    }
+    return event.set_param != Event::no_param &&
+           std::ranges::any_of(lists_.sets.span().subspan(
+                                   event.first_set, params(event)[event.set_param].value_count),
+                               has_sound);
+}
+
+void EventStore::report_loop_problem(const Sound& sound, const EventSettings& settings,
+                                     SourcePosition position, const DiagnosticSink& sink) noexcept {
+    if (!settings.loop || sound.data.kind == SourceKind::stream) {
+        return;
+    }
+    const SoundLength length = length_of(sound.data);
+    const LoopProblem problem =
+        resolve_loop(settings.loop_points.value_or(sound.loop), length.frame_count,
+                     min_loop_frames_of(sound.data.kind, length.sample_rate))
+            .problem;
+    if (problem != LoopProblem::none) {
+        MessageBuilder message;
+        message.append("the sound file '")
+            .append(sound.path())
+            .append("' has ")
+            .append(loop_problem_text(problem));
+        sink.report(Severity::warning, position, message.view());
+    }
 }
 
 std::expected<void, Error> EventStore::read_markers(std::string_view bytes,

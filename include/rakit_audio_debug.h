@@ -22,8 +22,9 @@ extern "C" {
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief The parts of the debug data that cost time on the audio thread, for
+ * @brief The parts of the debug data that a game turns on, for
  * rkau_debug_desc.flags. They are off until rkau_debug_enable turns them on.
+ * The render times and the bus levels cost time on the audio thread.
  * The memory, the pools and the counters are always on.
  */
 typedef uint32_t rkau_debug_flags;
@@ -254,7 +255,7 @@ typedef struct rkau_debug_voice {
     /**
      * @brief The play position in seconds of the sound, at the end of the
      * last render call. A virtual voice moves on too. Only with
-     * RKAU_DEBUG_PLAY_POSITIONS: else it stays at the last value, 0 at first.
+     * RKAU_DEBUG_PLAY_POSITIONS, else 0.
      */
     double play_seconds;
     /** @brief The position of a 3D instance in the world, else 0. */

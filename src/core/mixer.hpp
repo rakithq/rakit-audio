@@ -1,6 +1,7 @@
 #pragma once
 
 #include "codec/wav.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/debug_data.hpp"
@@ -88,9 +89,19 @@ struct Voice {
     std::span<const MarkerPoint> markers;
     std::uint32_t next_marker = 0;
     std::uint64_t next_marker_frame = no_marker;
-    // The frames of one pass of the sound: the end, where a loop goes back.
-    // unknown_length for a Vorbis stream.
+    // The index of the first marker point of a later pass of a loop.
+    std::uint32_t loop_marker = 0;
+    // The voice starts inside a region, whose start it must still give.
+    bool enters_regions = false;
+    // The jump of the loop goes into or out of a region.
+    bool jumps_regions = false;
+    // The frame after the last one of a pass: the end of the sound, or where a
+    // loop goes back to loop_start. unknown_length for a Vorbis stream that
+    // plays the whole file.
     std::uint64_t sound_frames = 0;
+    std::uint64_t loop_start = 0;
+    // The frame where the voice started.
+    std::uint64_t first_frame = 0;
     // The passes of a loop that ended since the markers were last sent.
     std::uint32_t marker_passes = 0;
     // A pass of the loop ended before this one.
@@ -155,10 +166,10 @@ struct VoiceSlot {
     // with no command, so that the pitch of many virtual voices can change
     // at each update without filling the queue.
     std::atomic<std::uint64_t> virtual_step{0};
-    // The play position of the voice for the debug tools, as Voice::position:
-    // 0 from the play of its instance (the game thread sets it), then the
-    // position after each block while the play positions are on.
-    std::atomic<std::uint64_t> debug_position{0};
+    // The play position of the voice, as Voice::position: the start position
+    // from the start command of its instance (the game thread sets it), then
+    // the position after each block.
+    std::atomic<std::uint64_t> play_position{0};
 };
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
@@ -247,6 +258,20 @@ class Mixer {
     // Makes a voice that faded out virtual. One that fades out for a stop
     // too ends.
     void leave(VoiceSlot& slot) noexcept;
+    // Sets the marker points that `voice` gives from its start on, from the
+    // points of its sound.
+    static void start_markers(Voice& voice, bool loop_is_cut) noexcept;
+    // Sends one marker to the marker queue.
+    void send_marker(const Voice& voice, const codec::WavMarker* marker, bool end) noexcept;
+    // Sends the start or the end of each region for which `reached(start,
+    // end)` is true.
+    template <class Reached>
+    void send_regions(const Voice& voice, bool end, const Reached& reached) noexcept;
+    // Sends the ends of the regions that the jump of the loop leaves, then the
+    // starts of the ones that it goes into.
+    void send_jump(const Voice& voice) noexcept;
+    // Makes the marker point with the index `index` the next one.
+    static void set_next_marker(Voice& voice, std::size_t index) noexcept;
     // Sends each marker point of `voice` up to `frame` to the marker queue.
     void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
     // Sends the marker points that `voice` reached: the rest of each pass
@@ -293,10 +318,10 @@ class Mixer {
                                   const SourcePart& part) noexcept;
     // The play position of `voice` in its pass, in frames with a fraction
     // of position_fraction_bits.
-    [[nodiscard]] static std::uint64_t debug_position(const Voice& voice) noexcept;
-    // Moves the position of a voice of decoded samples back to the start of
-    // the sound, by whole passes, when a loop reached the end.
-    static void wrap_position(Voice& voice) noexcept;
+    [[nodiscard]] static std::uint64_t play_position(const Voice& voice) noexcept;
+    // Moves the position of a voice of decoded samples back to the loop start,
+    // by whole passes, when a loop reached its end. Gives true when it moved.
+    static bool wrap_position(Voice& voice) noexcept;
     // Moves the play position in the sound `frames` frames on, over the end
     // of each pass of a loop.
     static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
@@ -345,8 +370,6 @@ class Mixer {
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
     RenderTimer timer_;
-    // The debug tools want the play positions of the voices.
-    bool publishes_positions_ = false;
     // The meter of the bus levels, or null when they are off.
     BusMeter* meter_ = nullptr;
     std::atomic<std::uint64_t> underruns_{0};

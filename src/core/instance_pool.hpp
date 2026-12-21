@@ -4,6 +4,7 @@
 #include "core/decibels.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mixer.hpp"
 #include "core/panner.hpp"
@@ -50,7 +51,7 @@ struct VoicePlan {
     double low_pass_hz = 0.0;
     double high_pass_hz = 0.0;
     std::uint32_t fade_in_frames = 0;
-    bool loop = false;
+    PlayRange range;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     // The voice of a 3D event, and the values of its place.
@@ -348,6 +349,13 @@ class InstancePool {
     // The state of the instance of `handle`. Gives Error::invalid_argument
     // for a handle that was never given.
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
+
+    // The play position of the live instance of `handle`, in seconds of its
+    // sound. Before its start, it is the start position of the play. Gives the
+    // errors of stop().
+    [[nodiscard]] std::expected<double, Error> play_position(std::uint64_t handle) noexcept;
+    // The same for the instance with the index `index`.
+    [[nodiscard]] double play_position_at(std::uint32_t index) const noexcept;
 
     // Moves the game time to `time` seconds. Ends the instances whose voices
     // finished, then, when `send` is true, chooses the instances with a real

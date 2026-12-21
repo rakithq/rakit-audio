@@ -16,10 +16,13 @@
 
 namespace rakit::audio {
 
-void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
+void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame,
+                        bool later_pass) noexcept {
     *this = VoiceSource();
     kind_ = start.kind;
     loop_ = loop;
+    loop_start_ = start.loop_start;
+    loop_end_ = start.loop_end;
     switch (start.kind) {
     case SourceKind::decoded:
         // The mixer reads decoded samples directly.
@@ -32,6 +35,7 @@ void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
     case SourceKind::ima:
         ima_sound_ = start.ima;
         channel_count_ = ima_sound_->format.channel_count;
+        loop_end_ = start.pass_end;
         break;
     case SourceKind::stream:
         stream_ = start.stream;
@@ -39,29 +43,60 @@ void VoiceSource::start(const SourceStart& start, bool loop) noexcept {
         block_ = stream_->start_block;
         offset_ = stream_->start_offset;
         channel_count_ = stream_->channel_count;
+        reads_before_ = frame > 0;
+        frame_ = reads_before_ ? frame - 1 : 0;
+        skip_ = stream_->start_skip;
         if (stream_->format == StreamFormat::plugin) {
             plugin_type_ = stream_->plugin;
             plugin_info_ = &stream_->plugin_info;
             plugin_voice_ = stream_->plugin_memory.data();
             plugin_frames_ = reinterpret_cast<float*>(stream_->plugin_memory.data() +
                                                       plugin_type_->voice_size());
-            seek_plugin(0);
+            seek_plugin(frame_);
+        } else if (stream_->format == StreamFormat::wav) {
+            // The frames to skip are frames of the first IMA ADPCM block.
+            frame_ -= skip_;
+            loop_end_ = start.pass_end;
         }
-        break;
+        return;
     case SourceKind::plugin:
         plugin_type_ = start.plugin->type;
         plugin_info_ = &start.plugin->info;
         plugin_data_ = start.plugin->data;
         channel_count_ = plugin_info_->channel_count;
-        // A virtual voice has no memory, and decodes nothing.
-        if (!start.reader_memory.empty()) {
-            plugin_voice_ = start.reader_memory.data();
-            plugin_frames_ =
-                reinterpret_cast<float*>(start.reader_memory.data() + plugin_type_->voice_size());
-            seek_plugin(0);
-        }
+        plugin_voice_ = start.reader_memory.data();
+        plugin_frames_ =
+            reinterpret_cast<float*>(start.reader_memory.data() + plugin_type_->voice_size());
         break;
     }
+    if (kind_ == SourceKind::decoded) {
+        return;
+    }
+    // The resampler also reads the frame before the play position: start
+    // there, and read that frame into the window.
+    const std::uint64_t pass_start = later_pass ? loop_start_ : 0;
+    if (frame == 0 && !later_pass) {
+        if (kind_ == SourceKind::plugin) {
+            seek_plugin(0);
+        }
+        return;
+    }
+    reads_before_ = true;
+    seek(frame > pass_start ? frame - 1 : start.pass_end - 1);
+}
+
+void VoiceSource::seek(std::uint64_t frame) noexcept {
+    packet_frames_ = 0;
+    packet_index_ = 0;
+    pass_frames_ = 0;
+    if (kind_ == SourceKind::ima) {
+        seek_ima(frame);
+    } else if (kind_ == SourceKind::plugin) {
+        seek_plugin(frame);
+    } else {
+        skip_ = reader_.seek(frame);
+    }
+    frame_ = frame;
 }
 
 void VoiceSource::seek_plugin(std::uint64_t frame) noexcept {
@@ -69,45 +104,18 @@ void VoiceSource::seek_plugin(std::uint64_t frame) noexcept {
     std::uint64_t skip = 0;
     plugin_type_->seek(plugin_voice_, *plugin_info_, frame, byte, skip);
     plugin_cursor_ = static_cast<std::size_t>(std::min<std::uint64_t>(byte, plugin_data_.size()));
-    plugin_skip_ = skip;
+    skip_ = skip;
     packet_frames_ = 0;
     packet_index_ = 0;
-}
-
-void VoiceSource::seek(std::uint64_t frame, bool later_pass) noexcept {
-    if (frame == 0 && !later_pass) {
-        return;
-    }
-    // The resampler also reads the frame before the play position: start
-    // there, and read that frame into the window.
-    if (kind_ == SourceKind::ima) {
-        seek_ima(frame > 0 ? frame - 1 : ima_sound_->frame_count - 1);
-    } else if (kind_ == SourceKind::plugin) {
-        seek_plugin(frame > 0 ? frame - 1 : plugin_info_->frame_count - 1);
-        // The pass had frames before this one, so a loop goes on after its
-        // end.
-        pass_frames_ = 1;
-    } else {
-        const std::uint64_t before = frame > 0 ? frame - 1 : reader_.file().frame_count() - 1;
-        const std::uint32_t skipped = reader_.seek(before);
-        // The packet with the frame. The pass had frames before it, so a loop
-        // goes on after its end.
-        pass_frames_ = 1;
-        if (next_packet() == Read::frame) {
-            packet_index_ = std::min(skipped, packet_frames_);
-        }
-    }
-    std::uint32_t count = 1;
-    static_cast<void>(read_run(&window_.front().left, &window_.front().right, count));
 }
 
 void VoiceSource::seek_ima(std::uint64_t frame) noexcept {
     // A block starts with its first sample, so decode from its start.
     const std::uint32_t block_frames = ima_sound_->format.block_frames;
-    pass_frames_ = frame / block_frames * block_frames;
+    frame_ = frame / block_frames * block_frames;
     ima_frames_left_ = 0;
     Frame skipped;
-    while (pass_frames_ < frame) {
+    while (frame_ < frame) {
         static_cast<void>(read_ima(skipped));
     }
 }
@@ -115,6 +123,15 @@ void VoiceSource::seek_ima(std::uint64_t frame) noexcept {
 SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexcept {
     float* const left = buffer.left.data();
     float* const right = buffer.right.data();
+    if (reads_before_) {
+        std::uint32_t count = 1;
+        const Read result = read_run(&window_.front().left, &window_.front().right, count);
+        if (result == Read::late) {
+            return SourceRead{.frames = 0, .ended = false};
+        }
+        reads_before_ = false;
+        exhausted_ = result == Read::end;
+    }
     std::ranges::transform(window_, left, &Frame::left);
     std::ranges::transform(window_, right, &Frame::right);
     const std::uint32_t wanted = advance + SourceBuffer::frames_ahead;
@@ -152,11 +169,56 @@ void VoiceSource::advance(const SourceBuffer& buffer, std::uint32_t frames) noex
 }
 
 VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t& count) noexcept {
+    if (loop_ && loop_end_ > 0 && frame_ >= loop_end_) {
+        if (const Read result = jump(); result != Read::frame) {
+            return result;
+        }
+    }
+    return read_on(left, right, count);
+}
+
+std::uint32_t VoiceSource::frames_left(std::uint32_t count) const noexcept {
+    if (!loop_ || loop_end_ <= frame_) {
+        return count;
+    }
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(count, loop_end_ - frame_));
+}
+
+VoiceSource::Read VoiceSource::jump() noexcept {
+    if (kind_ != SourceKind::stream) {
+        seek(loop_start_);
+        return Read::frame;
+    }
+    // The rest of the last packet or block, and the bytes up to the end of
+    // the pass, are after the loop.
+    packet_frames_ = 0;
+    packet_index_ = 0;
+    if (ima_frames_left_ > 0) {
+        ima_frames_left_ = 0;
+        consume(ima_block_size_);
+    }
+    if (const Read skipped = skip_to_pass_end(); skipped != Read::frame) {
+        return skipped;
+    }
+    return next_pass();
+}
+
+VoiceSource::Read VoiceSource::drop_frames() noexcept {
+    for (; skip_ > 0; --skip_) {
+        Frame dropped;
+        if (const Read result = read_frame(dropped); result != Read::frame) {
+            return result;
+        }
+    }
+    return Read::frame;
+}
+
+VoiceSource::Read VoiceSource::read_on(float* left, float* right, std::uint32_t& count) noexcept {
     if (plugin_type_ != nullptr) {
         if (const Read result = next_plugin_frames(); result != Read::frame) {
             return result;
         }
-        count = std::min(count, packet_frames_ - packet_index_);
+        count = std::min(frames_left(count), packet_frames_ - packet_index_);
         const float* from = plugin_frames_ + (std::size_t{packet_index_} * channel_count_);
         for (std::uint32_t frame = 0; frame < count; ++frame) {
             left[frame] = codec::safe_sample(from[std::size_t{frame} * channel_count_]);
@@ -165,6 +227,7 @@ VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t
                                : left[frame];
         }
         packet_index_ += count;
+        frame_ += count;
         return Read::frame;
     }
     if (kind_ == SourceKind::vorbis ||
@@ -172,7 +235,7 @@ VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t
         if (const Read result = next_packet(); result != Read::frame) {
             return result;
         }
-        count = std::min(count, packet_frames_ - packet_index_);
+        count = std::min(frames_left(count), packet_frames_ - packet_index_);
         codec::copy_safe_samples(&packet_[0][packet_index_], count, left);
         if (channel_count_ == 2) {
             codec::copy_safe_samples(&packet_[1][packet_index_], count, right);
@@ -180,9 +243,13 @@ VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t
             std::copy_n(left, count, right);
         }
         packet_index_ += count;
+        frame_ += count;
         return Read::frame;
     }
-    const std::uint32_t wanted = count;
+    if (const Read result = drop_frames(); result != Read::frame) {
+        return result;
+    }
+    const std::uint32_t wanted = frames_left(count);
     for (count = 0; count < wanted; ++count) {
         Frame frame;
         if (const Read result = read_frame(frame); result != Read::frame) {
@@ -210,11 +277,13 @@ VoiceSource::Read VoiceSource::read_frame(Frame& out) noexcept {
     return Read::end;
 }
 
-void VoiceSource::set_packet(const codec::VorbisPacket& packet) noexcept {
-    packet_ = packet.channels;
-    packet_frames_ = packet.frame_count;
-    packet_index_ = 0;
-    pass_frames_ += packet.frame_count;
+void VoiceSource::set_packet(std::uint32_t count) noexcept {
+    const auto skipped = static_cast<std::uint32_t>(std::min<std::uint64_t>(skip_, count));
+    skip_ -= skipped;
+    packet_frames_ = count;
+    packet_index_ = skipped;
+    // A pass with only frames to skip gives no frame.
+    pass_frames_ += count - skipped;
 }
 
 VoiceSource::Read VoiceSource::next_packet() noexcept {
@@ -230,34 +299,30 @@ VoiceSource::Read VoiceSource::next_packet() noexcept {
 VoiceSource::Read VoiceSource::next_file_packet() noexcept {
     const codec::VorbisPacket packet = reader_.next();
     if (packet.bytes_used > 0) {
-        set_packet(packet);
+        packet_ = packet.channels;
+        set_packet(packet.frame_count);
         return Read::frame;
     }
     // The end of the file, or a last packet that is not complete.
     if (!loop_ || pass_frames_ == 0) {
         return Read::end;
     }
-    reader_.seek(0);
-    pass_frames_ = 0;
+    seek(loop_start_);
     return Read::frame;
 }
 
 VoiceSource::Read VoiceSource::read_ima(Frame& out) noexcept {
     const ImaSound& sound = *ima_sound_;
     if (ima_frames_left_ == 0) {
-        // The load gives no IMA ADPCM sound with no frames, so a loop always
-        // has frames.
-        if (pass_frames_ >= sound.frame_count) {
-            if (!loop_) {
-                return Read::end;
-            }
-            pass_frames_ = 0;
+        // A loop goes back before this (read_run()).
+        if (frame_ >= sound.frame_count) {
+            return Read::end;
         }
         const codec::WavFormat& format = sound.format;
-        const auto block = static_cast<std::size_t>(pass_frames_ / format.block_frames);
+        const auto block = static_cast<std::size_t>(frame_ / format.block_frames);
         ima_.start(sound.samples.data() + (block * format.block_align), format.channel_count);
         ima_frames_left_ = static_cast<std::uint32_t>(
-            std::min<std::uint64_t>(format.block_frames, sound.frame_count - pass_frames_));
+            std::min<std::uint64_t>(format.block_frames, sound.frame_count - frame_));
     }
     ima_frame(out);
     return Read::frame;
@@ -369,17 +434,28 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
     }
     block_ = static_cast<std::uint32_t>((block_ + 1) % stream_->blocks.size());
     offset_ = 0;
-    if (pass_length_ == 0) {
-        pass_length_ = pass_frames_;
+    if (sound_length_ == 0) {
+        sound_length_ = frame_;
     }
     pass_frames_ = 0;
+    frame_ = loop_start_;
+    skip_ = stream_->loop_skip;
     packet_frames_ = 0;
     packet_index_ = 0;
-    if (stream_->format == StreamFormat::vorbis) {
-        decoder_.restart();
-    }
-    if (stream_->format == StreamFormat::plugin) {
-        seek_plugin(0);
+    switch (stream_->format) {
+    case StreamFormat::wav:
+        frame_ -= skip_;
+        break;
+    case StreamFormat::vorbis:
+        if (stream_->loop_state.empty()) {
+            decoder_.restart();
+        } else {
+            decoder_.restore(stream_->loop_state);
+        }
+        break;
+    case StreamFormat::plugin:
+        seek_plugin(loop_start_);
+        break;
     }
     return Read::frame;
 }
@@ -442,6 +518,7 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
         out = Frame{.left = left, .right = right};
         consume(format.block_align);
         ++pass_frames_;
+        ++frame_;
         return Read::frame;
     }
 }
@@ -452,6 +529,7 @@ void VoiceSource::ima_frame(Frame& out) noexcept {
     out = Frame{.left = samples[0], .right = channel_count_ == 2 ? samples[1] : samples[0]};
     --ima_frames_left_;
     ++pass_frames_;
+    ++frame_;
 }
 
 VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
@@ -478,7 +556,7 @@ VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
             format.block_align, stream_->data_end - std::min(position, stream_->data_end));
         const std::uint64_t frames = std::min<std::uint64_t>(
             codec::ima_partial_block_frames(static_cast<std::size_t>(size), format.channel_count),
-            stream_->frame_count - std::min(pass_frames_, stream_->frame_count));
+            stream_->frame_count - std::min(frame_, stream_->frame_count));
         if (frames == 0) {
             // The samples of this pass end here. Bytes after them are other
             // chunks of the file.
@@ -519,19 +597,6 @@ VoiceSource::Read VoiceSource::next_plugin_frames() noexcept {
     return Read::frame;
 }
 
-void VoiceSource::set_plugin_frames(std::uint32_t count) noexcept {
-    pass_frames_ += count;
-    if (plugin_skip_ >= count) {
-        plugin_skip_ -= count;
-        packet_frames_ = 0;
-        packet_index_ = 0;
-        return;
-    }
-    packet_frames_ = count;
-    packet_index_ = static_cast<std::uint32_t>(plugin_skip_);
-    plugin_skip_ = 0;
-}
-
 VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
     const std::string_view bytes = plugin_data_.substr(plugin_cursor_);
     std::size_t used = 0;
@@ -543,7 +608,7 @@ VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
     }
     plugin_cursor_ += used;
     if (count > 0) {
-        set_plugin_frames(count);
+        set_packet(count);
         return Read::frame;
     }
     if (used > 0) {
@@ -553,8 +618,7 @@ VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
     if (!loop_ || pass_frames_ == 0) {
         return Read::end;
     }
-    seek_plugin(0);
-    pass_frames_ = 0;
+    seek(loop_start_);
     return Read::frame;
 }
 
@@ -589,7 +653,7 @@ VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
     }
     consume(used);
     if (count > 0) {
-        set_plugin_frames(count);
+        set_packet(count);
         return Read::frame;
     }
     if (used > 0) {
@@ -633,7 +697,8 @@ VoiceSource::Read VoiceSource::next_stream_packet() noexcept {
         return Read::late;
     }
     consume(packet.bytes_used);
-    set_packet(packet);
+    packet_ = packet.channels;
+    set_packet(packet.frame_count);
     return Read::frame;
 }
 

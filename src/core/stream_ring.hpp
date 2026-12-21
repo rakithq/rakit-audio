@@ -103,12 +103,19 @@ struct StreamSlot {
     // Where the voice starts to read: the block and the offset in it.
     std::uint32_t start_block = 0;
     std::uint32_t start_offset = 0;
+    // The frames from there that the voice drops, and the ones that it drops
+    // at the start of each later pass.
+    std::uint64_t start_skip = 0;
+    std::uint64_t loop_skip = 0;
+    // The state of the Vorbis decoder at the start of a later pass. Empty when
+    // that is the start of the audio.
+    std::span<const std::byte> loop_state;
     std::uint32_t channel_count = 0;
     std::uint32_t sample_rate = 0;
 
     // The read of the chunks after the samples of a WAV stream, for its
-    // markers, with the state of a block. Only the game thread uses the
-    // markers; the start command gives them to the voice.
+    // markers and loop points, and the reads of a search in the file
+    // (StreamWindow), with the state of a block. Only the game thread uses it.
     StreamBlock tail;
     // block_size bytes for that read, then the memory of the markers. Empty
     // when the context gives no marker notifications.

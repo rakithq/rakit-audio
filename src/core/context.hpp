@@ -208,7 +208,14 @@ class Context {
     find_event(std::string_view name) const noexcept {
         return events_.find(name);
     }
-    [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
+    // Game thread: plays an event from `start_seconds` of its sound
+    // (rkau_event_play_at).
+    [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event,
+                                                                 double start_seconds) noexcept;
+    [[nodiscard]] std::expected<double, Error>
+    instance_play_position(std::uint64_t instance) noexcept {
+        return instances_.play_position(instance);
+    }
     // The id of the parameter with `name`: its index plus 1.
     [[nodiscard]] std::expected<std::uint32_t, Error>
     find_param(std::string_view name) const noexcept;

@@ -85,8 +85,9 @@ bool skip_packet(void* state, std::string_view bytes, std::size_t& offset,
                  std::uint64_t& frames) noexcept {
     const std::string_view rest = bytes.substr(offset);
     int skipped = 0;
-    const int used =
-        rakit_audio_vorbis_skip(state, unsigned_bytes(rest), clamp_size(rest.size()), &skipped);
+    int early = 0;
+    const int used = rakit_audio_vorbis_skip(state, unsigned_bytes(rest), clamp_size(rest.size()),
+                                             &skipped, &early);
     frames = static_cast<std::uint64_t>(std::max(skipped, 0));
     offset += static_cast<std::size_t>(std::max(used, 0));
     return used > 0;
