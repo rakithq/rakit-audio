@@ -298,6 +298,9 @@ void room_do(room_state* room, room_action action) {
     case ROOM_TOGGLE_HALL:
         room->hall = !room->hall;
         break;
+    case ROOM_TOGGLE_MONO:
+        room->mono = !room->mono;
+        break;
     case ROOM_PLAY_LINE: {
         /* One line at a time (max_instances = 1 in events.toml): a play while
          * it plays does not start. */
@@ -330,7 +333,7 @@ static void apply_volume(room_state* room, room_volume* volume) {
 }
 
 /* Plays or stops the music, sets the volumes, pauses the game and turns the
- * snapshots on or off when a control changed. */
+ * snapshots and the mono output on or off when a control changed. */
 static void apply_controls(room_state* room) {
     size_t index;
     for (index = 0; index < ROOM_VOLUMES; ++index) {
@@ -373,6 +376,11 @@ static void apply_controls(room_state* room) {
               rkau_snapshot_set_active(room->audio, room->hall_snapshot, room->hall ? 1u : 0u),
               "hall snapshot");
         write_log(room, room->hall ? "hall: on" : "hall: off");
+    }
+    if (room->mono != room->mono_applied) {
+        room->mono_applied = room->mono;
+        check(room, rkau_context_set_mono(room->audio, room->mono ? 1u : 0u), "mono output");
+        write_log(room, room->mono ? "mono: on" : "mono: off");
     }
 }
 
@@ -885,6 +893,7 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
     ok = ok && bind_value(ui, model, "walking", RKUI_BINDING_BOOLEAN, &room->walking, writable);
     ok = ok && bind_value(ui, model, "moving", RKUI_BINDING_BOOLEAN, &room->moving, writable);
     ok = ok && bind_value(ui, model, "hall", RKUI_BINDING_BOOLEAN, &room->hall, writable);
+    ok = ok && bind_value(ui, model, "mono", RKUI_BINDING_BOOLEAN, &room->mono, writable);
     ok = ok && bind_value(ui, model, "surface", RKUI_BINDING_STRING, room->surface, 0);
     ok =
         ok && bind_value(ui, model, "walk_speed", RKUI_BINDING_DOUBLE, &room->walk_speed, writable);

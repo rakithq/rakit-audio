@@ -142,6 +142,12 @@ class Context {
     // Error::invalid_argument for an id that the mix never gave.
     [[nodiscard]] std::expected<BusMeter::Levels, Error>
     bus_levels(std::uint32_t bus_id) const noexcept;
+    // Game thread: turns the mono output on or off from the next update
+    // (rkau_context_set_mono).
+    void set_mono(bool mono) noexcept {
+        next_mono_ = mono;
+        mono_changed_ = true;
+    }
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return settings_.channel_count; }
     // The render times of the last render call and the last complete window.
     [[nodiscard]] RenderTimes render_times() const noexcept { return mixer_.timer().times(); }
@@ -404,6 +410,9 @@ class Context {
     // them on.
     BusMeter* meter_ = nullptr;
     bool debug_changed_ = false;
+    // A mono setting that waits for the next update.
+    bool next_mono_ = false;
+    bool mono_changed_ = false;
 };
 
 } // namespace rakit::audio

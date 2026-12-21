@@ -12,6 +12,7 @@
 #include "rakit_audio_desktop.h"
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -119,6 +120,13 @@ static void stream_close(void* user_data, void* stream) {
  * more even: the middle is 12 dB quieter. */
 static void set_player_volume(rkau_context* context, rkau_bus_id bus, float slider) {
     check(rkau_bus_set_volume(context, bus, slider * slider), "rkau_bus_set_volume");
+}
+/* doc-part-end */
+
+/* doc-part: mono */
+/* Turns the mono output on or off, from a switch of the settings screen. */
+static void set_mono_output(rkau_context* context, bool mono) {
+    check(rkau_context_set_mono(context, mono ? 1 : 0), "rkau_context_set_mono");
 }
 /* doc-part-end */
 
@@ -370,8 +378,9 @@ int main(int argc, char** argv) {
 
     print_debug(context, master);
 
-    /* The settings of the player: a little quieter. */
+    /* The settings of the player: a little quieter, and mono. */
     set_player_volume(context, master, 0.9f);
+    set_mono_output(context, true);
 
     /* doc-part: level-end */
     /* The level ends: all sounds of the game world fade out in 0.5 s. */

@@ -4,6 +4,7 @@
 
 #include "core/bus_value.hpp"
 #include "core/effects.hpp"
+#include "core/mono_mix.hpp"
 #include "core/reverb.hpp"
 
 #include <algorithm>
@@ -331,7 +332,8 @@ void BusGraph::add_to_sends(BusState& bus, const float* buffer,
     }
 }
 
-void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept {
+void BusGraph::end_block(float* out, std::uint32_t frame_count, MonoMix& mono,
+                         BusMeter* meter) noexcept {
     out_ = out;
     // The children and the buses that send have higher indexes than the bus
     // that they go to, so each bus has its whole sum when its turn comes.
@@ -351,6 +353,7 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter)
         add_to_sends(bus, buffer, frame_count);
     }
     process(buses_[0], out, frame_count);
+    mono.process(out, frame_count, channel_count_);
     if (limiter_ != nullptr) {
         limiter_->process(out, frame_count);
     }

@@ -443,6 +443,8 @@ the render is the same for the same seed and the same calls.
   with a fade as `rkau_instance_stop`. The echoes of a reverb die away.
 - `rkau_snapshot_set_active` turns a snapshot on or off. Its fade moves with
   the time of `rkau_context_update`.
+- `rkau_context_set_mono` turns the mono output on or off, for a player who
+  hears with one ear.
 
 The loop above uses a snapshot and a bus pause for a pause menu, and pauses
 one alarm.
@@ -466,6 +468,25 @@ static void set_player_volume(rkau_context* context, rkau_bus_id bus, float slid
 
 The library does not save the volumes. The game keeps the slider positions in
 its settings, and sets the volumes after `rkau_mix_load`.
+
+A player who hears with one ear, or who uses one earphone, misses each sound
+that plays on the other side. So a settings screen should have a switch for
+the mono output:
+
+<!-- example: tests/docs/guide.c#mono -->
+```c
+/* Turns the mono output on or off, from a switch of the settings screen. */
+static void set_mono_output(rkau_context* context, bool mono) {
+    check(rkau_context_set_mono(context, mono ? 1 : 0), "rkau_context_set_mono");
+}
+```
+
+Front left and front right then both play half of the sum of all speakers.
+A stereo output never gets a higher peak, and a sound that is only on one
+side gets 3 dB quieter. The sum of 5.1 or 7.1 speakers can be higher than each
+of them, so give such a mix a [limiter](mix-files.md#limiter): it works on the
+mono signal. The change takes 20 ms, a reload of the mix file does not change
+it, and the library does not save it.
 
 At the end of a level, the game stops the sounds of its world and lets the
 music play on:

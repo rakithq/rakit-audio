@@ -87,6 +87,8 @@ enum class CommandType : std::uint8_t {
     set_voice_paused,
     // Use the debug settings `debug` from now on.
     set_debug,
+    // Turn the mono output on or off.
+    set_mono,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -118,6 +120,8 @@ struct Command {
     double value = 0.0;
     // Set debug: the new settings.
     DebugSettings debug{};
+    // Set mono: true for the mono output.
+    bool mono = false;
 };
 
 // The queue of commands from the game thread to the audio thread.

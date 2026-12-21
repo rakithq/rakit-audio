@@ -267,8 +267,9 @@ typedef struct rkau_stream_request rkau_stream_request;
  * rkau_event_file_load, rkau_file_changed, rkau_context_update and
  * rkau_context_destroy. They can call the game thread functions of the
  * context that only read, such as rkau_event_find and rkau_instance_get_state,
- * and rkau_bus_set_paused, rkau_bus_set_volume and rkau_snapshot_set_active
- * (the change goes to the audio thread at the next rkau_context_update).
+ * and rkau_bus_set_paused, rkau_bus_set_volume, rkau_snapshot_set_active and
+ * rkau_context_set_mono (the change goes to the audio thread at the next
+ * rkau_context_update).
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_instance_stop,
  * rkau_instance_set_paused and rkau_bus_stop_all give
@@ -804,6 +805,28 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  * calls it).
  */
 RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seconds);
+
+/**
+ * @brief Turns the mono output on or off at the next rkau_context_update,
+ * for a player who hears with one ear. A game should give this choice in its
+ * settings.
+ *
+ * With the mono output, front left and front right both play one signal:
+ * half of the sum of all speakers, without the low frequency channel. So a
+ * stereo output never gets a higher peak, and a sound that is on one side
+ * gets 3 dB quieter. The low frequency channel plays as before, and the other
+ * speakers of 5.1 and 7.1 are silent. The limiter of the master bus works on
+ * the mono signal. The change moves over 20 ms, so that it does not click.
+ *
+ * It is off in a new context, and a mix file does not change it. The library
+ * does not save it.
+ *
+ * @param context The context.
+ * @param mono 1 for mono, 0 for the speakers of the context.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for `mono` other than
+ * 0 and 1).
+ */
+RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono);
 
 /* ------------------------------------------------------------------------
  * Events
