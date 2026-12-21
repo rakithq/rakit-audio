@@ -211,7 +211,11 @@ A decoder plug-in has three callbacks, and one shape for all load modes:
   before the start, to find the bytes to read: for the same frame, it must
   always give the same byte.
 - `decode` turns the next encoded bytes into frames: at most 64 for each
-  call. A call that gives no frames and uses no bytes asks for more bytes.
+  call. A call that gives no frames and uses no bytes asks for more bytes. For
+  a stream with a part after its loop, the library also calls it on the game
+  thread, before the first play starts, to keep the start of that part in
+  memory. The audio thread can decode other voices at the same time, so a
+  plug-in keeps the state of a voice in the voice memory only.
 
 The load modes work as for the built-in formats:
 

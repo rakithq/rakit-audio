@@ -614,7 +614,9 @@ A stream with a start position or with loop points can read some blocks again
 before it starts, to find the place in the file. So with slow reads it starts
 some updates later than a stream from the start of its file. The first play of
 a stream with a part after its loop also reads the start of that part, and
-keeps it in memory for all plays of the sound.
+keeps it in memory for all plays of the sound. With the default blocks, it
+lasts 0.43 seconds in stereo at 48 kHz: when the reads for the rest take longer
+than that, the part after the loop has a gap.
 
 ## Hot reload
 

@@ -273,12 +273,11 @@ typedef struct rkau_stream_request rkau_stream_request;
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_event_play_at,
  * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused and
- * rkau_bus_stop_all give
- * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
- * of a change of the instances and their streams.
- * The host does each read on
- * any thread it chooses, and then calls rkau_stream_read_complete, also
- * from any thread. It can also complete a read inside `read`.
+ * rkau_bus_stop_all give RKAU_ERROR_INVALID_ARGUMENT and do nothing: the
+ * library is in the middle of a change of the instances and their streams.
+ * The host does each read on any thread it chooses, and then calls
+ * rkau_stream_read_complete, also from any thread. It can also complete a
+ * read inside `read`.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
  */
@@ -1041,8 +1040,8 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  * at the end of the sound, a position after it goes on inside the loop: at the
  * place where the sound would be after that time. A stream of a decoder
  * plug-in that gives no frame count does not know its end before the voice is
- * there: a position after it gives the start of the sound that loops, or the
- * end of one that does not.
+ * there: a position after it gives the loop start of a sound that loops, or
+ * the end of one that does not.
  *
  * A marker region with the start position in it gives its start
  * (RKAU_NOTIFICATION_MARKER). The other markers before the start position give
@@ -2003,8 +2002,11 @@ typedef struct rkau_decoder_desc {
      * call that gives no frames and uses no bytes asks for more bytes; when
      * the library has no more, the pass ends. A plug-in can keep frames in
      * its voice memory for the next call. Samples that are not finite play
-     * as 0. In the decoded mode, the game thread calls it at the load.
-     * Required.
+     * as 0. In the decoded mode, the game thread calls it at the load. For a
+     * stream with a part after its loop, the game thread also calls it in
+     * rkau_context_update before the first play starts, to keep the start of
+     * that part. Voices can decode on the audio thread at the same time, so a
+     * plug-in keeps the state of a voice in the voice memory only. Required.
      */
     uint32_t (*decode)(void* user_data, void* voice, const rkau_decoder_info* info,
                        const void* bytes, size_t size, float* frames, uint32_t max_frames,

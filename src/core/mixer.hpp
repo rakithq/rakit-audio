@@ -106,7 +106,7 @@ struct Voice {
     // plays the whole file.
     std::uint64_t sound_frames = 0;
     std::uint64_t loop_start = 0;
-    // The frames of the whole sound, or 0 when they are not known.
+    // The frames of the whole sound, or unknown_length.
     std::uint64_t frame_count = 0;
     // The sound has frames after the end of its loop.
     bool has_ending = false;

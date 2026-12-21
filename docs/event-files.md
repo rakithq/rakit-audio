@@ -282,8 +282,10 @@ The two keys do nothing with no `loop = true`, and `loop_exit_fade` needs
 A stream keeps the first part of its ending in memory, so that the ending
 comes at the exact frame. All plays of the sound share it. Each looped stream
 sound takes the memory of one more ring for it: `stream_blocks_ahead` + 1
-blocks of `stream_block_size` bytes (`rkau_context_desc`). An event with a
-`loop_start` and no `loop_end` takes none
+blocks of `stream_block_size` bytes (`rkau_context_desc`). With `now`, it also
+takes 8 bytes for each frame of `loop_exit_fade` at 48 kHz: 4 KB for the
+default, and 375 KB for one second. An event with a `loop_start` and no
+`loop_end` takes none
 ([adr/0025-loop-ending.md](adr/0025-loop-ending.md)).
 
 ### `priority`, `max_instances` and `at_limit`

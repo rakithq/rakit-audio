@@ -109,7 +109,7 @@ struct Command {
     // bus value: the frames of the ramp.
     std::uint32_t fade_frames = 0;
     bool keeps_shorter_fade = false;
-    // End loop: whether the voice waits for the end of its pass, and the
+    // End loop: whether the voice leaves its loop at once, and the
     // frames of its crossfade.
     bool exits_now = false;
     std::uint32_t cross_frames = 0;

@@ -46,7 +46,8 @@ has no way to get it back.
    a new range moves each sound to a value inside it.
 6. A changed sound file is a new sound beside the old one. The next play uses
    the new one, and the old one stays in memory until the last instance that
-   plays it ends. A stream opens its file at each play, so it needs nothing. A
+   plays it ends. A stream opens its file at each play, so it needs nothing
+   but the kept start of its ending ([0025](0025-loop-ending.md)). A
    sound file that was missing or broken has no place in its events. When the
    game gives its path, all event files that name it load again.
 7. A changed mix file makes a new bus graph. The audio thread moves the state

@@ -736,7 +736,7 @@ TEST_CASE("bus stop rejects bad arguments and stops nothing") {
     CHECK(near(settled_level(context), 1.0));
 }
 
-TEST_CASE("bus stop and instance pause from a stream callback give an error and do nothing") {
+TEST_CASE("bus stop, instance pause and loop end from a stream callback give an error") {
     // The host calls the library while it opens a stream, in the update.
     struct StoppingStreams {
         rkau_stream_interface inner{};
@@ -744,6 +744,7 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
         rkau_instance instance = 0;
         rkau_result stopped = RKAU_OK;
         rkau_result paused = RKAU_OK;
+        rkau_result loop_ended = RKAU_OK;
         rkau_result volume_set = RKAU_ERROR_INVALID_ARGUMENT;
 
         static rkau_result open(void* user_data, const char* path, std::size_t path_length,
@@ -752,6 +753,7 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
             if (self.context != nullptr) {
                 self.stopped = rkau_bus_stop_all(self.context, 1, 0.0F);
                 self.paused = rkau_instance_set_paused(self.context, self.instance, 1);
+                self.loop_ended = rkau_instance_end_loop(self.context, self.instance);
                 self.volume_set = rkau_bus_set_volume(self.context, 1, 0.5F);
             }
             return self.inner.open(self.inner.user_data, path, path_length, out_stream, out_size);
@@ -789,6 +791,7 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
     REQUIRE(rkau_context_update(context.get(), 0.0F) == RKAU_OK);
     CHECK(streams.stopped == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.paused == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.loop_ended == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.volume_set == RKAU_OK);
     streams.context = nullptr;
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;

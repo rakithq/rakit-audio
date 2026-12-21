@@ -111,9 +111,15 @@ part of the event files, and a game counts on the time when a sound ends.
 ## Consequences
 
 - Each stream sound of an event with `loop = true` uses one more ring of
-  memory, also when it has no ending: a load does not read the file, so it
+  memory, and the frames of the crossfade with `now`, also when it has no
+  ending: a load does not read the file, so it
   does not know. Only an event with a `loop_start` and no `loop_end` tells that
   there is none.
+- When the host cannot read the start of the ending, or it is broken, the loop
+  still plays, and that play has no ending.
+- The game thread decodes the kept part, also with a decoder plug-in. So
+  `decode` of a plug-in can run on the two threads at the same time, with
+  different voice memory.
 - The kept samples of a crossfade are for stereo at 48 kHz. A stream with a
   higher sample rate also uses up to half of the kept ring for it, and only a
   crossfade that needs more is shorter than `loop_exit_fade`.
