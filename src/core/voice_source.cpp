@@ -25,8 +25,8 @@ void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame
     loop_end_ = start.loop_end;
     switch (start.kind) {
     case SourceKind::decoded:
-        // The mixer reads decoded samples directly.
-        exhausted_ = true;
+        decoded_ = start.decoded;
+        channel_count_ = decoded_->channel_count();
         break;
     case SourceKind::vorbis:
         reader_.start(*start.vorbis, start.reader_memory);
@@ -69,9 +69,6 @@ void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame
             reinterpret_cast<float*>(start.reader_memory.data() + plugin_type_->voice_size());
         break;
     }
-    if (kind_ == SourceKind::decoded) {
-        return;
-    }
     // The resampler also reads the frame before the play position: start
     // there, and read that frame into the window.
     const std::uint64_t pass_start = later_pass ? loop_start_ : 0;
@@ -81,8 +78,16 @@ void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame
         }
         return;
     }
-    reads_before_ = true;
-    seek(frame > pass_start ? frame - 1 : start.pass_end - 1);
+    if (frame > pass_start) {
+        reads_before_ = true;
+        seek(frame - 1);
+        return;
+    }
+    // It is in another pass, also when the loop ended since.
+    std::uint32_t count = 1;
+    seek(start.pass_end - 1);
+    exhausted_ = read_run(&window_.front().left, &window_.front().right, count) == Read::end;
+    seek(frame);
 }
 
 void VoiceSource::seek(std::uint64_t frame) noexcept {
@@ -93,7 +98,7 @@ void VoiceSource::seek(std::uint64_t frame) noexcept {
         seek_ima(frame);
     } else if (kind_ == SourceKind::plugin) {
         seek_plugin(frame);
-    } else {
+    } else if (kind_ == SourceKind::vorbis) {
         skip_ = reader_.seek(frame);
     }
     frame_ = frame;
@@ -117,6 +122,14 @@ void VoiceSource::seek_ima(std::uint64_t frame) noexcept {
     Frame skipped;
     while (frame_ < frame) {
         static_cast<void>(read_ima(skipped));
+    }
+}
+
+void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept {
+    loop_ = false;
+    if (frame + ahead_ > loop_end) {
+        ahead_ = static_cast<std::uint32_t>(loop_end - frame);
+        seek(loop_end);
     }
 }
 
@@ -213,7 +226,28 @@ VoiceSource::Read VoiceSource::drop_frames() noexcept {
     return Read::frame;
 }
 
+VoiceSource::Read VoiceSource::read_decoded(float* left, float* right,
+                                            std::uint32_t& count) noexcept {
+    const std::uint64_t frame_count = decoded_->frame_count();
+    if (frame_ >= frame_count) {
+        return Read::end;
+    }
+    count = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(frames_left(count), frame_count - frame_));
+    const float* from = decoded_->samples() + (frame_ * channel_count_);
+    for (std::uint32_t frame = 0; frame < count; ++frame) {
+        left[frame] = from[0];
+        right[frame] = from[channel_count_ - 1];
+        from += channel_count_;
+    }
+    frame_ += count;
+    return Read::frame;
+}
+
 VoiceSource::Read VoiceSource::read_on(float* left, float* right, std::uint32_t& count) noexcept {
+    if (kind_ == SourceKind::decoded) {
+        return read_decoded(left, right, count);
+    }
     if (plugin_type_ != nullptr) {
         if (const Read result = next_plugin_frames(); result != Read::frame) {
             return result;

@@ -33,7 +33,6 @@ struct VoiceStart {
     float low_pass_hz = 0.0F;
     float high_pass_hz = 0.0F;
     std::uint32_t fade_in_frames = 0;
-    bool loop = false;
     // False for a voice that starts virtual: it moves its position on and
     // makes no sound, until make_real.
     bool real = true;
@@ -55,6 +54,9 @@ enum class CommandType : std::uint8_t {
     // Fade `voice` out over `fade_frames` frames, then stop it. With
     // `keeps_shorter_fade`, a fade out that ends first goes on.
     stop,
+    // Let `voice` leave its loop: it plays the rest of its pass, then the
+    // ending of its sound.
+    end_loop,
     // Use the buses of `graph` from now on, in place of the buses before: at
     // once, or when the output faded out for a graph with fades(). The
     // commands after it wait for that, and name the buses of `graph`.

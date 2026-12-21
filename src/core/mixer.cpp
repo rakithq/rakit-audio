@@ -113,6 +113,9 @@ void Mixer::play(VoiceSlot& slot) noexcept {
     }
     // A paused voice, and one on a paused bus, keeps its position.
     if (pause.frames > 0) {
+        if (voice.leaves_loop) {
+            leave_loop(voice);
+        }
         VoiceTarget target = graph_->target(voice.bus);
         target.frames = pause.frames;
         target.voice_pause_start = pause.voice_pause_start;
@@ -131,6 +134,32 @@ void Mixer::play(VoiceSlot& slot) noexcept {
     } else if (voice.moves && (silent || voice.presence_level == 0)) {
         finish_move(slot);
     }
+}
+
+void Mixer::leave_loop(Voice& voice) noexcept {
+    voice.leaves_loop = false;
+    const std::uint64_t loop_end = voice.sound_frames;
+    if (voice.sound != nullptr) {
+        // The source can go from the loop to the ending, and the loop of the
+        // mix over decoded samples stays short.
+        voice.frame = voice.position >> position_fraction_bits;
+        voice.position &= position_fraction_mask;
+        SourceStart source;
+        source.decoded = voice.sound;
+        source.loop_start = voice.loop_start;
+        source.pass_end = loop_end;
+        voice.source.start(source, false, voice.frame, voice.later_pass);
+        voice.sound = nullptr;
+    } else if (voice.presence != Presence::is_virtual) {
+        // A virtual voice gets a new source when it is real again.
+        voice.source.leave_loop(voice.frame, loop_end);
+    }
+    voice.loop = false;
+    voice.sound_frames = voice.frame_count;
+    // The points up to the loop end are the same, so the next one stays.
+    voice.markers = voice.all_markers;
+    voice.marker_passes = 0;
+    set_next_marker(voice, voice.next_marker);
 }
 
 void Mixer::step_pause(Voice& voice, VoiceTarget& target) const noexcept {
@@ -199,6 +228,9 @@ void Mixer::move_virtual(VoiceSlot& slot, std::uint32_t frames) noexcept {
     Voice& voice = slot.voice;
     voice.played = true;
     voice.in_place = false;
+    if (voice.leaves_loop) {
+        leave_loop(voice);
+    }
     if (voice.ramp_left > 0) {
         voice.ramp_left -= std::min(voice.ramp_left, frames);
         voice.fade =
@@ -272,6 +304,8 @@ void Mixer::apply(const Command& command) noexcept {
     }
     if (command.type == CommandType::stop) {
         stop(slot, command);
+    } else if (command.type == CommandType::end_loop) {
+        voice.leaves_loop = voice.loop;
     } else if (command.type == CommandType::set_values) {
         set_values(slot, command.start);
     } else if (command.type == CommandType::set_voice_paused) {
@@ -312,7 +346,8 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .stopping = false,
         .waits = start.paused || graph_->is_paused(start.bus),
         .paused = start.paused,
-        .loop = start.loop,
+        .loop = source.loop,
+        .leaves_loop = false,
         .active = true,
         .presence = start.real ? Presence::real : Presence::is_virtual,
         .late = false,
@@ -321,6 +356,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .bus = start.bus,
         .source = VoiceSource(),
         .markers = start.markers,
+        .all_markers = start.markers,
         .next_marker = 0,
         .next_marker_frame = Voice::no_marker,
         .loop_marker = 0,
@@ -330,6 +366,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
                             ? Voice::unknown_length
                             : source.pass_end,
         .loop_start = source.loop_start,
+        .frame_count = source.frame_count,
         .first_frame = source.first_frame,
         .marker_passes = 0,
         .later_pass = false,
@@ -349,7 +386,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
     if (start.real) {
         voice.filter.start(static_cast<double>(start.low_pass_hz),
                            static_cast<double>(start.high_pass_hz), sample_rate_, ramp_frames_);
-        voice.source.start(source, start.loop, source.first_frame, false);
+        voice.source.start(source, source.loop, source.first_frame, false);
     }
     if (!voice.markers.empty()) {
         start_markers(voice, source.loop_end > 0);

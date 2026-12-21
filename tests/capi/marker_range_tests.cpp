@@ -37,10 +37,10 @@ void note(void* user_data, const rkau_notification* notification) {
 }
 
 // Plays `wav` with `points` from frame `start` for `frames` frames, and writes
-// the notifications to `notes`.
+// the notifications to `notes`. The loop ends after `ended` frames, if any.
 void play_notes(const std::string& wav, const std::vector<CuePoint>& points,
                 const std::string& settings, std::size_t start, std::size_t frames,
-                std::string& notes) {
+                std::string& notes, std::size_t ended = 0) {
     const RangeContext range(
         "line.wav", with_chunks(wav, marker_chunks(points)), settings,
         [&notes](rkau_context_desc& desc) {
@@ -48,8 +48,13 @@ void play_notes(const std::string& wav, const std::vector<CuePoint>& points,
         },
         [](rkau_context*) {});
     REQUIRE(range.ok());
-    range.play_at(static_cast<double>(start) / rate);
+    const rkau_instance instance = range.play_at(static_cast<double>(start) / rate);
     CHECK(notes.empty());
+    if (ended > 0) {
+        static_cast<void>(range.render(ended));
+        CHECK(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+        range.update();
+    }
     static_cast<void>(range.render(frames));
 }
 
@@ -61,6 +66,20 @@ void check_notes(const std::vector<CuePoint>& points, std::string_view settings,
         for (const std::string& wav : {ramp_wav(file_frames), adpcm_wav(file_frames)}) {
             std::string notes;
             play_notes(wav, points, all, start, frames, notes);
+            CHECK(notes == wanted);
+        }
+    }
+}
+
+// Checks a play from the start in each load mode, whose loop ends after
+// `ended` frames.
+void check_ending_notes(const std::vector<CuePoint>& points, std::string_view settings,
+                        std::size_t ended, std::string_view wanted) {
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        const std::string all = std::string(settings) + "\nload = '" + std::string(mode) + "'";
+        for (const std::string& wav : {ramp_wav(file_frames), adpcm_wav(file_frames)}) {
+            std::string notes;
+            play_notes(wav, points, all, 0, 2 * file_frames, notes, ended);
             CHECK(notes == wanted);
         }
     }
@@ -118,4 +137,27 @@ TEST_CASE("a marker at the end of the file fires when the loop ends there") {
         {.id = 2, .position = 48000, .name = "end"},
     };
     check_notes(points, "loop = true\nloop_start = 30000", 0, 48000 + 18000 + 100, "1 2 1 2 1 ");
+}
+
+TEST_CASE("the markers of the ending fire once, before the end of the instance") {
+    const std::string_view settings = "loop = true\nloop_start = 3000\nloop_end = 13000";
+    // In the first and in the second pass.
+    check_ending_notes(line, settings, 6400, "1 2 3 -2 4 -4 5 ended ");
+    check_ending_notes(line, settings, 16000, "1 2 3 -2 2 3 -2 4 -4 5 ended ");
+}
+
+TEST_CASE("a marker at the loop end fires in the last pass, and a region goes on into the ending") {
+    const std::vector<CuePoint> points{
+        {.id = 1, .position = 3000, .name = "start"},
+        {.id = 2, .position = 16000, .name = "end"},
+        {.id = 3, .position = 12000, .name = "over the end", .length = 8000},
+    };
+    check_ending_notes(points, "loop = true\nloop_start = 3000\nloop_end = 16000", 17000,
+                       "1 3 -3 1 3 2 -3 ended ");
+}
+
+TEST_CASE("a loop with no marker before its end gives the markers of the ending") {
+    const std::vector<CuePoint> points{{.id = 1, .position = 20000, .name = "ending"}};
+    check_ending_notes(points, "loop = true\nloop_start = 3000\nloop_end = 16000", 45000,
+                       "1 ended ");
 }

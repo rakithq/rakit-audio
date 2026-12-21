@@ -1,7 +1,7 @@
 // The voice source: where a voice gets its frames from. The mixer reads
-// decoded samples directly; a voice that decodes while it plays pulls its
-// frames in order from a voice source: a Vorbis or IMA ADPCM file in memory
-// (compressed) or a stream ring.
+// decoded samples directly, until their loop ends; each other voice pulls its
+// frames in order from a voice source: decoded samples, a Vorbis or IMA ADPCM
+// file in memory (compressed) or a stream ring.
 #pragma once
 
 #include "codec/ima_adpcm.hpp"
@@ -101,6 +101,10 @@ struct SourceStart {
     // before the end of the sound, else 0.
     std::uint64_t loop_start = 0;
     std::uint64_t loop_end = 0;
+    // The frames of the whole sound, or 0 when they are not known.
+    std::uint64_t frame_count = 0;
+    // False also for a play of a loop that starts in the ending of its sound.
+    bool loop = false;
 };
 
 // The sample rate of the frames of a source.
@@ -211,6 +215,11 @@ class VoiceSource {
     // `buffer` that gave at least these frames.
     void advance(const SourceBuffer& buffer, std::uint32_t frames) noexcept;
 
+    // Lets a source in memory leave its loop, whose pass ends at `loop_end`: it
+    // goes on to the end of its sound. `frame` is the play position. The
+    // frames of the next pass that the source read already do not play.
+    void leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept;
+
     // The channels of the sound: 1 or 2, or 0 before the start.
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return channel_count_; }
 
@@ -256,6 +265,8 @@ class VoiceSource {
     // left.
     [[nodiscard]] Read next_packet() noexcept;
     [[nodiscard]] Read next_file_packet() noexcept;
+    // Copies decoded samples.
+    [[nodiscard]] Read read_decoded(float* left, float* right, std::uint32_t& count) noexcept;
     [[nodiscard]] Read next_stream_packet() noexcept;
     [[nodiscard]] Read read_ima(Frame& out) noexcept;
     // Moves the reader of IMA ADPCM to `frame`.
@@ -325,6 +336,9 @@ class VoiceSource {
     const float* const* packet_ = nullptr;
     std::uint32_t packet_frames_ = 0;
     std::uint32_t packet_index_ = 0;
+
+    // decoded
+    const codec::DecodedSound* decoded_ = nullptr;
 
     // vorbis
     codec::VorbisReader reader_;

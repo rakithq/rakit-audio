@@ -971,6 +971,13 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     });
 }
 
+std::expected<void, Error> Context::end_instance_loop(std::uint64_t instance) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return instances_.end_loop(instance);
+}
+
 std::expected<void, Error> Context::set_instance_paused(std::uint64_t instance,
                                                         bool paused) noexcept {
     if (in_host_call()) {

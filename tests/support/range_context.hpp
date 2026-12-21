@@ -187,44 +187,6 @@ inline std::string loop_settings(std::string_view mode, const PlayedLoop& loop) 
            "\nloop_end = " + std::to_string(loop.end);
 }
 
-// Plays `range` from its start, from the middle of its intro, from the middle
-// of its loop and from after its loop, and compares each play with the parts
-// of the decoded file.
-inline void check_loop(const RangeContext& range, const PlayedLoop& loop, std::size_t file_frames) {
-    REQUIRE(range.ok());
-    const std::vector<float> whole = range.whole(file_frames);
-    const std::size_t length = loop.end - loop.start;
-    const std::size_t frames = loop.end + (3 * length) + 100;
-    const std::vector<std::size_t> starts{
-        0,
-        loop.start / 2,
-        loop.start,
-        loop.start + 1,
-        loop.end - 1,
-        loop.end,
-        loop.end + (5 * length) + 7,
-    };
-    for (const std::size_t start : starts) {
-        const std::size_t first =
-            start < loop.end ? start : loop.start + ((start - loop.start) % length);
-        const rkau_instance instance = range.play_at(static_cast<double>(start) / 48000.0);
-        CHECK(max_difference(range.render(frames), played_part(whole, first, frames, loop)) <
-              range_tolerance);
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
-        CHECK(rkau_instance_stop(range.context, instance, 0.0F) == RKAU_OK);
-        rkau_context_update(range.context, 0.0F);
-        static_cast<void>(range.render(1));
-    }
-}
-
-// Small blocks, so that a short file has many of them.
-inline void small_blocks(rkau_context_desc& desc) {
-    desc.stream_block_size = 4096;
-    desc.stream_blocks_ahead = 2;
-}
-
-inline void no_change(rkau_context* /*context*/) {}
-
 // Plays the event "sound" of `range` from each of `starts` to its end.
 inline void check_starts(const RangeContext& range, const std::vector<std::size_t>& starts,
                          std::size_t file_frames) {
@@ -238,6 +200,47 @@ inline void check_starts(const RangeContext& range, const std::vector<std::size_
         CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
     }
 }
+
+// Plays `range` from its start, from the middle of its intro and from the
+// middle of its loop, and compares each play with the parts of the decoded
+// file. A start after the loop plays the ending of the sound once. A loop up to
+// the end of the sound has no ending: the play is where the loop is then.
+inline void check_loop(const RangeContext& range, const PlayedLoop& loop, std::size_t file_frames) {
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(file_frames);
+    const std::size_t length = loop.end - loop.start;
+    const std::size_t frames = loop.end + (3 * length) + 100;
+    std::vector<std::size_t> starts{
+        0, loop.start / 2, loop.start, std::min(loop.start + 1, loop.end - 1), loop.end - 1,
+    };
+    if (loop.end == file_frames) {
+        starts.insert(starts.end(), {loop.end, loop.end + (5 * length) + 7});
+    }
+    for (const std::size_t start : starts) {
+        const std::size_t first =
+            start < loop.end ? start : loop.start + ((start - loop.start) % length);
+        const rkau_instance instance = range.play_at(static_cast<double>(start) / 48000.0);
+        CHECK(max_difference(range.render(frames), played_part(whole, first, frames, loop)) <
+              range_tolerance);
+        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+        CHECK(rkau_instance_stop(range.context, instance, 0.0F) == RKAU_OK);
+        rkau_context_update(range.context, 0.0F);
+        static_cast<void>(range.render(1));
+    }
+    if (loop.end < file_frames) {
+        check_starts(range, {loop.end, (loop.end + file_frames) / 2, file_frames - 1}, file_frames);
+        const rkau_instance late = range.play_at(static_cast<double>(file_frames) / 48000.0);
+        CHECK(range.state(late) == RKAU_INSTANCE_STATE_ENDED);
+    }
+}
+
+// Small blocks, so that a short file has many of them.
+inline void small_blocks(rkau_context_desc& desc) {
+    desc.stream_block_size = 4096;
+    desc.stream_blocks_ahead = 2;
+}
+
+inline void no_change(rkau_context* /*context*/) {}
 
 // Plays a loop of `bytes` at a pitch between two frames, and compares the
 // modes that decode while they play with the decoded one, over three jumps.

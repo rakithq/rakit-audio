@@ -1172,6 +1172,32 @@ RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance ins
                                         float fade_seconds);
 
 /**
+ * @brief Ends the loop of an event instance: it leaves its loop, plays the
+ * part of its sound after the loop end once, and ends with its "ended"
+ * notification. The change goes to the audio thread at the next
+ * rkau_context_update.
+ *
+ * The key `loop_exit` of the event tells how the sound leaves the loop. With
+ * `pass_end`, the default, the pass that plays goes on to the loop end. With
+ * `now`, the sound crosses over to the part after the loop end at once, in the
+ * time of the key `loop_exit_fade`. A loop with no part after it ends after
+ * the pass that plays, or fades out in that time.
+ *
+ * A paused instance leaves its loop after the resume. Until it ends, the
+ * instance is a playing one: it counts for `max_instances` of its event, and
+ * rkau_instance_stop fades it out. The call changes nothing for a sound that
+ * does not loop, for one that leaves its loop already and for an instance that
+ * fades out after a stop.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0, for
+ * a handle that rkau_event_play never gave, and from a stream callback) or
+ * RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_end_loop(rkau_context* context, rkau_instance instance);
+
+/**
  * @brief Pauses or resumes one event instance at the next
  * rkau_context_update, with a ramp of 5 ms so that it does not click. The
  * other sounds of its bus play on.

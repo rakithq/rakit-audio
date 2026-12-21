@@ -148,6 +148,8 @@ struct Instance {
     std::uint32_t fade_frames = 0;
     // The stop that waits does not make a fade out longer that runs already.
     bool keeps_shorter_fade = false;
+    // The end of the loop waits for the next update.
+    bool loop_end_requested = false;
     bool in_pending = false;
     std::uint32_t next_pending = 0;
     VoiceState voice = VoiceState::is_virtual;
@@ -337,6 +339,9 @@ class InstancePool {
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle, std::uint32_t fade_frames,
                                                   bool event_fade) noexcept;
+    // Ends the loop of an instance at the next update. Gives the errors of
+    // stop().
+    [[nodiscard]] std::expected<void, Error> end_loop(std::uint64_t handle) noexcept;
     // Pauses or resumes an instance at the next update. Gives the errors of
     // stop().
     [[nodiscard]] std::expected<void, Error> set_paused(std::uint64_t handle, bool paused) noexcept;

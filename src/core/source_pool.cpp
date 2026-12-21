@@ -223,7 +223,11 @@ std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const Loo
                                                const SoundLength& length, std::uint64_t min_frames,
                                                SourceStart& start) noexcept {
     start.first_frame = frame_at(range.start_seconds, length.sample_rate);
+    start.loop = range.loop;
+    start.loop_start = 0;
+    start.loop_end = 0;
     start.pass_end = length.frame_count;
+    start.frame_count = length.frame_count;
     if (!range.loop) {
         const bool after_end = start.first_frame > 0 && length.frame_count > 0 &&
                                start.first_frame >= length.frame_count;
@@ -237,6 +241,14 @@ std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const Loo
     start.loop_start = loop.start;
     start.loop_end = loop.end < length.frame_count || length.frame_count == 0 ? loop.end : 0;
     start.pass_end = loop.end;
+    if (start.loop_end > 0 && start.first_frame >= loop.end) {
+        // It starts in the ending, which plays once.
+        PlayRange once = range;
+        once.loop = false;
+        const std::expected<LoopProblem, Prepare> ending =
+            set_frames(once, points, length, min_frames, start);
+        return ending.transform([&](LoopProblem) noexcept { return loop.problem; });
+    }
     if (loop.end > 0 && start.first_frame >= loop.end) {
         // The place where the loop is after this time.
         start.first_frame =
@@ -323,6 +335,7 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
                                                         const PlayRange& range) noexcept {
     SourceStart start;
     start.kind = sound.kind;
+    start.loop = range.loop;
     const SoundLength length = sound.kind != SourceKind::stream ? length_of(sound) : SoundLength();
     // A sound in memory with no frames ends at once: it has no place for a
     // start or a loop. The length of a stream comes from its file.
@@ -380,6 +393,7 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
         reader.file_size = size;
         reader.pass_end = size;
         reader.loop = range.loop;
+        reader.start.loop = range.loop;
         StreamSlot& opened = memory_.streams[ticket.stream];
         opened.start_skip = 0;
         opened.loop_skip = 0;
@@ -738,7 +752,8 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
         return std::unexpected(problem.error());
     }
     reader.loop_problem = *problem;
-    if (slot.format == StreamFormat::vorbis && range.loop && reader.start.loop_end == 0 &&
+    reader.loop = reader.start.loop;
+    if (slot.format == StreamFormat::vorbis && reader.loop && reader.start.loop_end == 0 &&
         reader.search.cut()) {
         // The voice must not play the frames after the length.
         reader.start.loop_end = reader.start.pass_end;

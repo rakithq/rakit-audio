@@ -159,6 +159,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.phase = InstancePhase::playing;
     instance.start_sent = false;
     instance.stop_requested = false;
+    instance.loop_end_requested = false;
     instance.stop_fade = StopFade{};
     instance.fade_frames = 0;
     instance.voice = VoiceState::is_virtual;
@@ -187,6 +188,16 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
     }
     request_stop(static_cast<std::uint32_t>(*instance - instances_.data()),
                  event_fade ? (*instance)->start.fade_out_frames : fade_frames);
+    return {};
+}
+
+std::expected<void, Error> InstancePool::end_loop(std::uint64_t handle) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
+    }
+    (*instance)->loop_end_requested = true;
+    add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
     return {};
 }
 
@@ -630,7 +641,6 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     VoiceStart start = voice_values(instance);
     start.source = *source;
     start.fade_in_frames = plan.fade_in_frames;
-    start.loop = plan.range.loop;
     start.real = real;
     start.paused = instance.paused;
     // A stream reads its markers when it opens.
@@ -757,6 +767,15 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         if (started != PendingStep::done || !is_live(instance)) {
             return started;
         }
+    }
+    if (instance.loop_end_requested) {
+        Command command;
+        command.type = CommandType::end_loop;
+        command.voice = index;
+        if (!commands_->push(command)) {
+            return PendingStep::queue_full;
+        }
+        instance.loop_end_requested = false;
     }
     if (instance.stop_requested) {
         if (!commands_->push(
