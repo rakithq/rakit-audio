@@ -61,6 +61,8 @@ the choice of the player.
    game sounds off must not hear the echoes of the steps. So a send takes the
    player volume of each parent that it goes past, and of no parent that its
    target is below too, because that one works on the target already.
+   A sound that leaves a parent by a send and comes back below it by another
+   send takes the player volume of that parent each time.
 
 ### The bus stop (`rkau_bus_stop_all`)
 
