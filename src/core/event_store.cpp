@@ -811,7 +811,8 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
     if (sound.data.kind != SourceKind::stream || !can_have_one) {
         return {};
     }
-    // One ring, and the frames of the crossfade in stereo.
+    // One ring, and the frames of the crossfade in stereo. The sample rate is
+    // not known here: a crossfade at a higher one takes a part of the ring.
     constexpr double sample_rate = 48000.0;
     const double fade =
         settings.loop_exit == LoopExit::now ? settings.loop_exit_fade_seconds * sample_rate : 0.0;
@@ -840,7 +841,7 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
     }
     (*ending)->points = points;
     (*ending)->samples = std::span(*memory, samples);
-    (*ending)->rest_samples = settings_.stream_ring_size / sizeof(float);
+    (*ending)->rest_samples = settings_.stream_ring_size / sizeof(float) / 2;
     // The first one for its points wins, so a larger one replaces another.
     (*ending)->next = sound.endings;
     sound.endings = *ending;

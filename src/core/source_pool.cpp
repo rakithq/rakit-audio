@@ -1024,6 +1024,14 @@ std::expected<void, Prepare> SourcePool::start_keep(const SourceTicket& ticket) 
         byte = place.byte;
         slot.start_skip = place.skip;
     }
+    reader.filled = 0;
+    if (byte >= slot.data_end) {
+        // The file is shorter than it tells: it has no ending.
+        reader.filler = VoiceSource();
+        reader.ending->frames = 0;
+        slot.ending_goes_on = false;
+        return {};
+    }
     restart_ring(slot, reader, byte, slot.data_end);
     SourceStart start = reader.start;
     start.kind = SourceKind::stream;
@@ -1033,7 +1041,6 @@ std::expected<void, Prepare> SourcePool::start_keep(const SourceTicket& ticket) 
     start.pass_end = start.frame_count;
     const PluginCall call(slot);
     reader.filler.start(start, false, first_frame, false);
-    reader.filled = 0;
     return {};
 }
 

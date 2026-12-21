@@ -272,7 +272,8 @@ typedef struct rkau_stream_request rkau_stream_request;
  * rkau_context_update).
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_event_play_at,
- * rkau_instance_stop, rkau_instance_set_paused and rkau_bus_stop_all give
+ * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused and
+ * rkau_bus_stop_all give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
  * of a change of the instances and their streams.
  * The host does each read on

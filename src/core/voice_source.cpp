@@ -146,7 +146,7 @@ void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexce
         return;
     }
     ahead_ -= static_cast<std::uint32_t>(frame_ - std::min(frame_, loop_start_));
-    if (stream_->ending_frame > 0) {
+    if (loop_end_ > 0) {
         enter_ending(0);
     } else {
         loop_ = false;
@@ -202,8 +202,8 @@ std::uint32_t VoiceSource::read_ending(float* left, float* right, std::uint32_t 
     }
     std::fill_n(left, count, 0.0F);
     std::fill_n(right, count, 0.0F);
-    const std::uint32_t kept = stream_->ending != nullptr ? stream_->ending->frames : 0;
-    const std::uint32_t copied = std::min(count, kept - std::min(kept, cross_index_));
+    // The crossfade is not longer than the kept frames.
+    const std::uint32_t copied = stream_->ending != nullptr ? count : 0;
     copy_ending(cross_index_, copied, left, right);
     return copied;
 }
@@ -222,9 +222,6 @@ void VoiceSource::enter_ending(std::uint32_t index) noexcept {
     ending_index_ = index;
     frame_ = loop_end_ + index;
     sound_length_ = 0;
-    skip_ = 0;
-    packet_frames_ = 0;
-    packet_index_ = 0;
     ima_frames_left_ = 0;
     // The host may still write into the blocks: the game thread waits for it.
     stream_->ring_use.store(RingUse::left, std::memory_order_release);
@@ -361,9 +358,6 @@ void VoiceSource::advance(const SourceBuffer& buffer, std::uint32_t frames) noex
 VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t& count) noexcept {
     if (loop_ && loop_end_ > 0 && frame_ >= loop_end_) {
         if (leaves_loop_) {
-            if (stream_->ending_frame == 0) {
-                return Read::end;
-            }
             enter_ending(0);
         } else if (const Read result = jump(); result != Read::frame) {
             return result;

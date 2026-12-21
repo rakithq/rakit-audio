@@ -147,6 +147,17 @@ struct SourceStart {
     return 0;
 }
 
+// Whether the sound of `source` goes on after the end of its loop. A stream
+// knows it from the kept frames of its ending, also when its file does not
+// tell its length.
+[[nodiscard]] inline bool has_ending(const SourceStart& source) noexcept {
+    if (source.kind != SourceKind::stream) {
+        return source.loop_end > 0;
+    }
+    const StreamEnding* const kept = source.stream->ending;
+    return source.stream->ending_goes_on || (kept != nullptr && kept->frames > 0);
+}
+
 // The sample rate and the frames of a sound that is not a stream.
 struct SoundLength {
     std::uint32_t sample_rate = 0;

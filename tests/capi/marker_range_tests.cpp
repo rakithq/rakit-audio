@@ -173,12 +173,12 @@ TEST_CASE("markers that an exit at once skips do not fire") {
         {.id = 6, .position = 9000, .name = "skipped"},
         {.id = 7, .position = 10000, .name = "skipped region", .length = 1000},
         {.id = 4, .position = 14000, .name = "entered", .length = 6000},
-        {.id = 1, .position = 16000, .name = "loop end"},
+        {.id = 1, .position = 16000, .name = "loop end", .length = 5000},
         {.id = 5, .position = 24000, .name = "ending"},
     };
-    check_ending_notes(points, settings, 6400, "2 8 -2 -8 4 1 -4 5 ended ");
+    check_ending_notes(points, settings, 6400, "2 8 -2 -8 4 1 -4 -1 5 ended ");
     // Inside a region that goes on in the ending.
-    check_ending_notes(points, settings, 15000, "2 8 -2 6 7 -7 4 -8 1 -4 5 ended ");
+    check_ending_notes(points, settings, 15000, "2 8 -2 6 7 -7 4 -8 1 -4 -1 5 ended ");
 }
 
 TEST_CASE("an exit at once before the first frame plays only the ending") {

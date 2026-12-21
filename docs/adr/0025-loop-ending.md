@@ -58,7 +58,8 @@ part of the event files, and a game counts on the time when a sound ends.
    be long.
 9. A paused instance keeps the change, and leaves its loop after the resume.
    A virtual instance leaves its loop at the same frame as a real one, and
-   ends at the same time.
+   ends at the same time. With `now` and no ending, it ends at once, as after a
+   stop: nobody hears its fade.
 10. A start position in the ending plays the rest of the ending, and the
     instance does not loop. After the end of the sound, the instance ends at
     once. This changes point 5 of ADR 0024, which put such a position back in
@@ -113,11 +114,12 @@ part of the event files, and a game counts on the time when a sound ends.
   memory, also when it has no ending: a load does not read the file, so it
   does not know. Only an event with a `loop_start` and no `loop_end` tells that
   there is none.
-- A stream with a sample rate above 48 kHz can have a shorter crossfade than
-  `loop_exit_fade`, when that is near its limit: its kept samples are for 48
-  kHz.
-- When the host is slow, an update or a read after the first frames of an
-  ending can come late. The stream then plays silence until the read is done,
-  as at each other place.
+- The kept samples of a crossfade are for stereo at 48 kHz. A stream with a
+  higher sample rate also uses up to half of the kept ring for it, and only a
+  crossfade that needs more is shorter than `loop_exit_fade`.
+- The kept samples are 32-bit, so they last a shorter time than a ring of the
+  file: 0.43 seconds in stereo at 48 kHz with the default blocks, against 0.85
+  for 16-bit PCM. A host with slower reads than that can play the loop with no
+  gap and have a gap in the ending.
 - A stream file that changes on the disk needs `rkau_file_changed`, so that
   its next play reads the ending again.
