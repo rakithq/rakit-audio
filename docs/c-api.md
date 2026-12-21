@@ -312,7 +312,7 @@ knows it:
 | State | What it means |
 | --- | --- |
 | `RKAU_INSTANCE_STATE_PLAYING` | It plays with a voice, or starts at the next update. |
-| `RKAU_INSTANCE_STATE_VIRTUAL` | It plays with no voice: it makes no sound, but its play position moves on. |
+| `RKAU_INSTANCE_STATE_VIRTUAL` | It plays with no voice: it makes no sound, but its play position moves on. In a pause of the instance or its bus, the position waits. |
 | `RKAU_INSTANCE_STATE_STOPPING` | It fades out after a stop. |
 | `RKAU_INSTANCE_STATE_ENDED` | It ended. Its handle is stale: other functions give `RKAU_ERROR_STALE_HANDLE` for it. |
 
@@ -408,6 +408,11 @@ with the WAV writer of the desktop helpers:
         } else if (frame == 90) {
             check(rkau_snapshot_set_active(context, pause, 0), "pause off");
             check(rkau_bus_set_paused(context, game, 0), "resume game");
+        } else if (frame == 110) {
+            /* Only the alarm waits. */
+            check(rkau_instance_set_paused(context, alarm_sound, 1), "pause alarm");
+        } else if (frame == 140) {
+            check(rkau_instance_set_paused(context, alarm_sound, 0), "resume alarm");
         } else if (frame == 165) {
             check(rkau_instance_stop(context, car, RKAU_FADE_EVENT), "stop car");
             check(rkau_instance_stop(context, alarm_sound, 0.1f), "stop alarm");
@@ -430,10 +435,47 @@ the render is the same for the same seed and the same calls.
 
 - `rkau_bus_set_paused` pauses or resumes a bus and all buses below it at
   the next update. Paused sounds keep their play position.
+- `rkau_instance_set_paused` pauses or resumes one instance in the same way.
+  An instance plays only when neither it nor its bus is paused.
+- `rkau_bus_set_volume` sets the player volume of a bus, for the sliders of a
+  settings screen.
+- `rkau_bus_stop_all` stops all sounds on a bus and on the buses below it,
+  with a fade as `rkau_instance_stop`. The echoes of a reverb die away.
 - `rkau_snapshot_set_active` turns a snapshot on or off. Its fade moves with
   the time of `rkau_context_update`.
 
-The loop above uses both for a pause menu.
+The loop above uses a snapshot and a bus pause for a pause menu, and pauses
+one alarm.
+
+The player volume goes from 0 (silence) to 1 (the volume of the mix), so a
+player can only make a bus quieter. The bus plays at its volume of the mix
+file, times the player volume. The snapshots, the ducking and a reload of the
+mix file change the first one and leave the player volume as it is. A volume
+is a gain: half of it is only 6 dB quieter. So do not give the position of a
+slider as it is, but its square:
+
+<!-- example: tests/docs/guide.c#volume -->
+```c
+/* Sets the volume of a bus from a slider of the settings screen, which goes
+ * from 0 to 1. The square of the position makes the steps of the slider sound
+ * more even: the middle is 12 dB quieter. */
+static void set_player_volume(rkau_context* context, rkau_bus_id bus, float slider) {
+    check(rkau_bus_set_volume(context, bus, slider * slider), "rkau_bus_set_volume");
+}
+```
+
+The library does not save the volumes. The game keeps the slider positions in
+its settings, and sets the volumes after `rkau_mix_load`.
+
+At the end of a level, the game stops the sounds of its world and lets the
+music play on:
+
+<!-- example: tests/docs/guide.c#level-end -->
+```c
+    /* The level ends: all sounds of the game world fade out in 0.5 s. */
+    check(rkau_bus_stop_all(context, game, 0.5f), "stop game");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+```
 
 ## Streams
 
@@ -559,7 +601,7 @@ get functions read the last complete window:
 - `rkau_debug_get_voices`: one row for each live instance, with its event,
   bus, state, loudness and play position.
 - `rkau_debug_get_bus_levels`: the peak and RMS level of each channel of a
-  bus.
+  bus, and its player volume.
 - `rkau_debug_get_memory`: the memory of the context with one memory tag.
 - `rkau_debug_get_pool`: the use of one fixed-size pool. When a pool is
   often full, give it more room in `rkau_context_desc`.

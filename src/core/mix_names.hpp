@@ -32,6 +32,8 @@ class MixNames {
         // What the game set: the pause of the bus, or that the snapshot is
         // active.
         bool paused_or_active = false;
+        // The player volume that the game set for the bus, as a gain.
+        float player_volume = 1.0F;
 
         [[nodiscard]] std::string_view view() const noexcept { return {text, size}; }
     };

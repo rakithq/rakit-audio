@@ -113,6 +113,15 @@ static void stream_close(void* user_data, void* stream) {
 }
 /* doc-part-end */
 
+/* doc-part: volume */
+/* Sets the volume of a bus from a slider of the settings screen, which goes
+ * from 0 to 1. The square of the position makes the steps of the slider sound
+ * more even: the middle is 12 dB quieter. */
+static void set_player_volume(rkau_context* context, rkau_bus_id bus, float slider) {
+    check(rkau_bus_set_volume(context, bus, slider * slider), "rkau_bus_set_volume");
+}
+/* doc-part-end */
+
 /* doc-part: debug */
 static void print_debug(const rkau_context* context, rkau_bus_id master) {
     rkau_debug_render_times times;
@@ -332,6 +341,11 @@ int main(int argc, char** argv) {
         } else if (frame == 90) {
             check(rkau_snapshot_set_active(context, pause, 0), "pause off");
             check(rkau_bus_set_paused(context, game, 0), "resume game");
+        } else if (frame == 110) {
+            /* Only the alarm waits. */
+            check(rkau_instance_set_paused(context, alarm_sound, 1), "pause alarm");
+        } else if (frame == 140) {
+            check(rkau_instance_set_paused(context, alarm_sound, 0), "resume alarm");
         } else if (frame == 165) {
             check(rkau_instance_stop(context, car, RKAU_FADE_EVENT), "stop car");
             check(rkau_instance_stop(context, alarm_sound, 0.1f), "stop alarm");
@@ -355,6 +369,15 @@ int main(int argc, char** argv) {
     /* doc-part-end */
 
     print_debug(context, master);
+
+    /* The settings of the player: a little quieter. */
+    set_player_volume(context, master, 0.9f);
+
+    /* doc-part: level-end */
+    /* The level ends: all sounds of the game world fade out in 0.5 s. */
+    check(rkau_bus_stop_all(context, game, 0.5f), "stop game");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* doc-part-end */
 
     /* doc-part: destroy */
     check(rkau_context_destroy(context), "rkau_context_destroy");

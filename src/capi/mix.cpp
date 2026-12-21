@@ -3,6 +3,7 @@
 #include "capi/capi.hpp"
 #include "core/error.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -47,6 +48,23 @@ extern "C" rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bu
     }
     const std::expected<void, Error> set = from_handle(context)->set_bus_paused(bus, paused == 1);
     return set ? RKAU_OK : to_result(set.error());
+}
+
+extern "C" rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume) {
+    if (context == nullptr || std::isnan(volume) || volume < 0.0F || volume > 1.0F) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> set = from_handle(context)->set_bus_volume(bus, volume);
+    return set ? RKAU_OK : to_result(set.error());
+}
+
+extern "C" rkau_result rkau_bus_stop_all(rkau_context* context, rkau_bus_id bus,
+                                         float fade_seconds) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> stopped = from_handle(context)->stop_bus(bus, fade_seconds);
+    return stopped ? RKAU_OK : to_result(stopped.error());
 }
 
 extern "C" rkau_result rkau_snapshot_find(rkau_context* context, const char* name,

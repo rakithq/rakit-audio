@@ -329,6 +329,45 @@ write_float_wav("reload_event_volume", 2,
 
 
 # ---------------------------------------------------------------------------
+# Playback control (docs/adr/0022). The sound is a 1 kHz sine of 0.5.
+
+
+# The player volume of its bus goes to 0.25 after 3000 frames and back to 1
+# after 6000 frames, each time in a straight ramp over 20 ms (960 frames).
+def player_gain(frame):
+    down = min(max((frame - 2999) / 960.0, 0.0), 1.0)
+    up = min(max((frame - 5999) / 960.0, 0.0), 1.0)
+    return 1.0 - 0.75 * down + 0.75 * up
+
+
+write_float_wav("control_player_volume", 2,
+                [(sine(0.5, 1000.0, i) * player_gain(i),) * 2 for i in range(9600)])
+
+
+# A stop of its bus after 3000 frames with a fade of 0.05 seconds (2400
+# frames), as a stop of the instance: the volume is 0 at the last frame.
+def stop_gain(frame):
+    return min(max((5399 - frame) / 2400.0, 0.0), 1.0)
+
+
+write_float_wav("control_bus_stop", 2,
+                [(sine(0.5, 1000.0, i) * stop_gain(i),) * 2 for i in range(6000)])
+
+
+# A pause of the instance after 3000 frames and a resume after 5000 frames,
+# each with a straight ramp of 5 ms (240 frames). The sound plays on from the
+# frame after the last one that it played: each frame has a volume above 0.
+RAMP = 240
+paused_tone = [sine(0.5, 1000.0, i) for i in range(3000)]
+paused_tone += [sine(0.5, 1000.0, 3000 + k) * (RAMP - k) / RAMP for k in range(RAMP)]
+paused_tone += [0.0] * (2000 - RAMP)
+paused_tone += [
+    sine(0.5, 1000.0, 3000 + RAMP + k) * min((k + 1) / RAMP, 1.0) for k in range(3000)
+]
+write_float_wav("control_instance_pause", 2, [(value, value) for value in paused_tone])
+
+
+# ---------------------------------------------------------------------------
 # The limiter of the master bus (docs/adr/0010). It delays the output by its
 # look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that
 # the frame needs is ceiling / peak (1 when the peak is not above the

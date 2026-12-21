@@ -19,9 +19,10 @@
  *   room --auto    runs a tour of all parts but hot reload on a timer with
  *                  no window, then stops. It fails on an error or a warning
  *                  in a file, a file that it cannot read, a failed call, a
- *                  dialog line that does not show all of its subtitles, or a
- *                  control that does not play its sounds, so that a test can
- *                  run it with the dummy audio driver of SDL3.
+ *                  dialog line that does not show all of its subtitles, a
+ *                  control that does not play its sounds, or a volume range
+ *                  that does not set the player volume of its bus, so that a
+ *                  test can run it with the dummy audio driver of SDL3.
 
  *   room --screenshot FILE [STEP]...
  *                  runs the steps with no window and draws the last frame to
@@ -813,6 +814,9 @@ static const struct {
     {2400, AUTO_CLICK, 0, "walk-speed", "ui_tick"},
     {2500, AUTO_ACTION, ROOM_WALK_FASTER, NULL, NULL},
     {2600, AUTO_ACTION, ROOM_WALK_FASTER, NULL, NULL},
+    {2700, AUTO_CLICK, 0, "music-volume", "ui_tick"},
+    {2800, AUTO_CLICK, 0, "game-volume", "ui_tick"},
+    {2900, AUTO_CLICK, 0, "ui-volume", "ui_tick"},
     {3000, AUTO_ACTION, ROOM_TOGGLE_MOVE, NULL, NULL},
     {3400, AUTO_ACTION, ROOM_FLY_FASTER, NULL, NULL},
     {3600, AUTO_ACTION, ROOM_PATH_SMALLER, NULL, NULL},
@@ -875,6 +879,33 @@ static int ui_sounds_on_their_bus(rkau_context* audio) {
         found = 1;
     }
     return found;
+}
+
+/* Tells if each bus with a volume range has the player volume of the middle of
+ * its range, and the other buses have the volume of the mix. */
+static int volumes_are_set(rkau_context* audio) {
+    static const struct {
+        const char* bus;
+        float volume;
+    } expected[] = {{"music", 0.25f}, {"game", 0.25f},  {"ui", 0.25f},
+                    {"steps", 1.0f},  {"dialog", 1.0f}, {"master", 1.0f}};
+    size_t index;
+    for (index = 0; index < SDL_arraysize(expected); ++index) {
+        rkau_debug_bus_levels levels;
+        rkau_bus_id bus = 0;
+        SDL_zero(levels);
+        levels.struct_size = sizeof(levels);
+        if (rkau_bus_find(audio, expected[index].bus, strlen(expected[index].bus), &bus) !=
+                RKAU_OK ||
+            rkau_debug_get_bus_levels(audio, bus, &levels) != RKAU_OK ||
+            levels.player_volume != expected[index].volume) {
+            SDL_Log("--auto failed: the bus \"%s\" has the player volume %.3f, not %.3f",
+                    expected[index].bus, (double)levels.player_volume,
+                    (double)expected[index].volume);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* Runs a step of the tour. Gives 0 when a control does not work or does not
@@ -942,6 +973,7 @@ static int run_auto(room_app* app) {
                 app->room.subtitles_shown, ROOM_DIALOG_REGIONS);
         ok = 0;
     }
+    ok = ok && volumes_are_set(app->audio.context);
     return ok;
 }
 

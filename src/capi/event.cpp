@@ -69,6 +69,16 @@ extern "C" rkau_result rkau_instance_stop(rkau_context* context, rkau_instance i
     return stopped ? RKAU_OK : to_result(stopped.error());
 }
 
+extern "C" rkau_result rkau_instance_set_paused(rkau_context* context, rkau_instance instance,
+                                                std::uint32_t paused) {
+    if (context == nullptr || paused > 1) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> set =
+        from_handle(context)->set_instance_paused(instance, paused == 1);
+    return set ? RKAU_OK : to_result(set.error());
+}
+
 extern "C" rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
                                                rkau_instance_state* out_state) {
     if (out_state == nullptr) {

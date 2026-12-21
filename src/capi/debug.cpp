@@ -38,7 +38,7 @@ constexpr std::size_t pool_use_first_size = sizeof(rkau_debug_pool_use);
 constexpr std::size_t debug_desc_first_size = sizeof(rkau_debug_desc);
 constexpr std::size_t render_times_first_size = sizeof(rkau_debug_render_times);
 // The size of rkau_debug_bus_levels in the first version.
-constexpr std::size_t bus_levels_first_size = sizeof(rkau_debug_bus_levels);
+constexpr std::size_t bus_levels_first_size = offsetof(rkau_debug_bus_levels, player_volume);
 // The size of rkau_debug_voice in the first version.
 constexpr std::size_t voice_first_size = sizeof(rkau_debug_voice);
 
@@ -208,6 +208,7 @@ extern "C" rkau_result rkau_debug_get_bus_levels(const rkau_context* context, rk
                             if (!values) {
                                 return rakit::audio::capi::to_result(values.error());
                             }
+                            levels.player_volume = core->bus_volume(bus).value_or(1.0F);
                             levels.channel_count = core->channel_count();
                             std::ranges::copy(values->peak, std::span(levels.peak).begin());
                             std::ranges::copy(values->rms, std::span(levels.rms).begin());

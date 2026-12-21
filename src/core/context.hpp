@@ -225,6 +225,13 @@ class Context {
                                                             bool paused) noexcept {
         return mix_.set_paused(bus, paused);
     }
+    [[nodiscard]] std::expected<void, Error> set_bus_volume(std::uint32_t bus,
+                                                            float volume) noexcept {
+        return mix_.set_player_volume(bus, volume);
+    }
+    [[nodiscard]] std::expected<float, Error> bus_volume(std::uint32_t bus) const noexcept {
+        return mix_.player_volume_of_id(bus);
+    }
     [[nodiscard]] std::expected<std::uint32_t, Error>
     find_snapshot(std::string_view name) const noexcept {
         return mix_.find_snapshot(name);
@@ -235,6 +242,13 @@ class Context {
     }
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
+    // Game thread: pauses or resumes an instance (rkau_instance_set_paused).
+    [[nodiscard]] std::expected<void, Error> set_instance_paused(std::uint64_t instance,
+                                                                 bool paused) noexcept;
+    // Game thread: stops the instances on a bus and the buses below it
+    // (rkau_bus_stop_all).
+    [[nodiscard]] std::expected<void, Error> stop_bus(std::uint32_t bus,
+                                                      float fade_seconds) noexcept;
     // Game thread: sets the listener for the next update
     // (rkau_listener_set).
     [[nodiscard]] std::expected<void, Error> set_listener(const Listener& listener) noexcept;
@@ -298,6 +312,16 @@ class Context {
     [[nodiscard]] SpatialSource spatial_source() noexcept {
         return SpatialSource{.user_data = this, .evaluate = &Context::evaluate_place_for};
     }
+    // The fade of a stop from the C API: its frames, or the fade out of the
+    // event.
+    struct StopRequest {
+        std::uint32_t fade_frames = 0;
+        bool event_fade = false;
+    };
+    // Checks a stop and its fade time. Gives Error::invalid_argument for a
+    // fade that is not valid, and from a host call.
+    [[nodiscard]] std::expected<StopRequest, Error>
+    find_stop_fade(float fade_seconds) const noexcept;
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
     // Sets the sizes and the bytes of the pools.

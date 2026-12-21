@@ -29,6 +29,7 @@
 #include "rakit_audio_debug.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -843,11 +844,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     }
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
-    instances_.update(game_time_, buses_sent, mix_.find_bus_gains());
+    const std::span<const float> bus_gains = mix_.find_bus_gains();
+    instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
         // moves from the first frame of a sound.
-        instances_.find_playing_buses(playing_buses_);
+        instances_.find_playing_buses(playing_buses_, bus_gains);
         mix_.step_ducking(playing_buses_, delta_seconds);
     }
     mix_.step_snapshots(delta_seconds);
@@ -946,16 +948,45 @@ void Context::notify_markers() noexcept {
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
+    return find_stop_fade(fade_seconds).and_then([&](StopRequest stop) noexcept {
+        return instances_.stop(instance, stop.fade_frames, stop.event_fade);
+    });
+}
+
+std::expected<void, Error> Context::set_instance_paused(std::uint64_t instance,
+                                                        bool paused) noexcept {
     if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
-    const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
-    if (!event_fade && (!std::isfinite(fade_seconds) || fade_seconds < 0.0F)) {
+    return instances_.set_paused(instance, paused);
+}
+
+std::expected<void, Error> Context::stop_bus(std::uint32_t bus, float fade_seconds) noexcept {
+    const std::expected<StopRequest, Error> stop = find_stop_fade(fade_seconds);
+    if (!stop) {
+        return std::unexpected(stop.error());
+    }
+    std::array<bool, data::max_buses> buses{};
+    return mix_.find_buses_below(bus, buses).transform([&] noexcept {
+        instances_.stop_buses(buses, stop->fade_frames, stop->event_fade);
+    });
+}
+
+std::expected<Context::StopRequest, Error>
+Context::find_stop_fade(float fade_seconds) const noexcept {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
-    return instances_.stop(instance,
-                           event_fade ? 0 : seconds_to_frames(static_cast<double>(fade_seconds)),
-                           event_fade);
+    if (fade_seconds == RKAU_FADE_EVENT) {
+        return StopRequest{.fade_frames = 0, .event_fade = true};
+    }
+    if (!std::isfinite(fade_seconds) || fade_seconds < 0.0F) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return StopRequest{
+        .fade_frames = seconds_to_frames(static_cast<double>(fade_seconds)),
+        .event_fade = false,
+    };
 }
 
 std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {

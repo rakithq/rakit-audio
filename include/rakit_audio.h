@@ -266,10 +266,12 @@ typedef struct rkau_stream_request rkau_stream_request;
  * The library calls these functions only on the game thread, during
  * rkau_event_file_load, rkau_file_changed, rkau_context_update and
  * rkau_context_destroy. They can call the game thread functions of the
- * context that only read, such as rkau_event_find and rkau_instance_get_state, and
- * rkau_bus_set_paused and rkau_snapshot_set_active (the change goes to the audio thread at the next
- * rkau_context_update). rkau_context_destroy, rkau_context_update, rkau_event_file_load,
- * rkau_mix_load, rkau_file_changed, rkau_event_play and rkau_instance_stop give
+ * context that only read, such as rkau_event_find and rkau_instance_get_state,
+ * and rkau_bus_set_paused, rkau_bus_set_volume and rkau_snapshot_set_active
+ * (the change goes to the audio thread at the next rkau_context_update).
+ * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
+ * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_instance_stop,
+ * rkau_instance_set_paused and rkau_bus_stop_all give
  * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
  * of a change of the instances and their streams.
  * The host does each read on
@@ -1074,8 +1076,8 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief A fade time for rkau_instance_stop: the `fade_out` of the event of
- * the instance.
+ * @brief A fade time for rkau_instance_stop and rkau_bus_stop_all: the
+ * `fade_out` of the event of the instance.
  */
 #define RKAU_FADE_EVENT (-1.0f)
 
@@ -1097,6 +1099,33 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
 RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
                                         float fade_seconds);
 
+/**
+ * @brief Pauses or resumes one event instance at the next
+ * rkau_context_update, with a ramp of 5 ms so that it does not click. The
+ * other sounds of its bus play on.
+ *
+ * A paused instance makes no sound and keeps its play position, and it plays
+ * on from there after the resume. An instance that did not start waits at its
+ * first frame. The pause of the instance and the pause of its bus
+ * (rkau_bus_set_paused) are apart: it plays only when both are off.
+ *
+ * As on a paused bus, a paused instance is virtual
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and gives its voice to other sounds; only a
+ * stream keeps its voice. It counts for `max_instances` of its event, and it
+ * ducks no bus. A stop ends it at once with no fade, and a pause ends an
+ * instance that fades out after a stop.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param paused 1 to pause, 0 to resume. A pause of a paused instance changes
+ * nothing.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0, for
+ * a handle that rkau_event_play never gave, for `paused` other than 0 and 1,
+ * and from a stream callback) or RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_set_paused(rkau_context* context, rkau_instance instance,
+                                              uint32_t paused);
+
 /** @brief The state of an event instance. */
 typedef uint32_t rkau_instance_state;
 enum {
@@ -1114,7 +1143,8 @@ enum {
      * @brief The instance plays with no real voice, so it makes no sound: there
      * are more instances than voices, or the player cannot hear it
      * (rkau_context_update). Its play position, loops and parameters move
-     * on (on a paused bus, the position waits for the resume), it gives
+     * on (for a paused instance and on a paused bus, the position waits for
+     * the resume), it gives
      * its markers and its "ended" notification, and it counts for
      * `max_instances` of its event. It ducks no bus. It gets a voice again
      * with no call of the host. A stop ends it at once. An instance with
@@ -1128,7 +1158,8 @@ enum {
 /**
  * @brief Gives the state of an event instance, as the game thread knows it.
  * The function does no work with the audio thread: the state changes only at
- * rkau_event_play, rkau_instance_stop and rkau_context_update, and at
+ * rkau_event_play, rkau_instance_stop, rkau_bus_stop_all and
+ * rkau_context_update, and at rkau_instance_set_paused and
  * rkau_bus_set_paused for an instance that did not start.
  *
  * @param context The context.
@@ -1403,6 +1434,60 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
  * rkau_bus_find never gave, and for `paused` other than 0 and 1).
  */
 RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus, uint32_t paused);
+
+/**
+ * @brief Sets the player volume of a bus, for example for a volume slider of
+ * a settings screen. The change starts at the next rkau_context_update and
+ * moves in a straight line over 20 ms, so that it does not click.
+ *
+ * The bus plays at its volume of the mix file, times the player volume. So
+ * the snapshots, the ducking and a reload of the mix file change the volume
+ * of the bus as before, and the player volume stays. It works on the output
+ * of the bus: on all sounds of the bus and of the buses below it, and on
+ * what all these buses send to other buses. It starts at 1.
+ *
+ * With the player volume 0, the bus is silent: its instances are virtual
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and play on with no sound, and they duck no
+ * other bus. Only streams keep their voices. The other instances fade out over
+ * the 5 ms of a change to virtual, before the 20 ms end.
+ *
+ * A volume is a gain, so 0.5 is only 6 dB quieter. For a slider, give the
+ * square of its position (0 to 1): its middle is then 12 dB quieter.
+ *
+ * Without a mix, the master bus has a player volume too, which stays when the
+ * mix loads. The library does not save the volumes: the game does.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find.
+ * @param volume The volume from 0 (silence) to 1 (the volume of the mix).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that
+ * rkau_bus_find never gave, and for a volume outside 0 to 1).
+ */
+RKAU_API rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume);
+
+/**
+ * @brief Stops all event instances on a bus and on the buses below it with a
+ * fade out, for example the sounds of a level at its end. The master bus
+ * stops all sounds. The fades start at the next rkau_context_update.
+ *
+ * It stops the instances of now, as rkau_instance_stop does for each one. An
+ * instance that plays after this call is not stopped, also when it plays
+ * before the next update. An instance that fades out already never gets a
+ * longer fade. A paused instance, and one on a paused bus, ends at once with
+ * no fade.
+ *
+ * It stops no effect of a bus: the echoes of a reverb die away.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find. For a bus that a reload removed, it
+ * does nothing: the instances of the bus play on another one now.
+ * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
+ * the `fade_out` of the event of each instance. 0 stops at once.
+ * @return RKAU_OK (also with no instance on the bus), or
+ * RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that rkau_bus_find never
+ * gave, and from a stream callback).
+ */
+RKAU_API rkau_result rkau_bus_stop_all(rkau_context* context, rkau_bus_id bus, float fade_seconds);
 
 /**
  * @brief Finds a snapshot of the mix (rkau_mix_load) by its name. Call it

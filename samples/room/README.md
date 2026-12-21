@@ -38,6 +38,7 @@ and Enter and Space press the focused control. Esc quits.
 | 3D source | Move | O | A drone loop flies on a circle that comes near the listener and goes away again. It gets quieter with distance, its pitch rises as it comes nearer and falls as it goes away (Doppler), and it pans from side to side. The top view shows the listener (square) and the drone (dot), with forward up. |
 | 3D source: speed | Speed range | , and . | A faster drone has a larger change of Doppler pitch. |
 | 3D source: path | Path range | 9 and 0 | The radius of the circle, from 6 m to 30 m. |
+| Player volume | Music, Game and UI ranges | | `rkau_bus_set_volume` with the square of the range position, so the steps sound even. It lowers the bus and all buses below it, and the snapshots, the ducking and a save of `mix.toml` leave it as it is. The dialog has a bus of its own, so the Game range does not change it. |
 | Hall reverb | Hall | H | The `hall` snapshot fades in the `hall` bus, a reverb that the `game` and `dialog` buses send to. |
 | Dialog and ducking | Play the line | L | Six voice lines in one IMA ADPCM WAV file. The `dialog` bus ducks the music by 12 dB while it plays. |
 | Subtitles from markers | (bottom of the window) | | Each line is a region marker in the WAV file. The marker notifications show the name of the region as a subtitle, from the start of the region to its end. |
@@ -88,8 +89,8 @@ room --screenshot FILE [STEP]...
 `--auto` runs a tour of all parts but hot reload on a timer for 13 seconds
 with no window, then stops. It fails on an error or a warning in a file, a
 file that it cannot read, a failed call, a dialog line that does not show
-all of its subtitles, or a control of the tour that does not play its
-sounds. The tests run it with the dummy audio driver of SDL3:
+all of its subtitles, a control of the tour that does not play its sounds, or
+a volume range that does not set the player volume of its bus. The tests run it with the dummy audio driver of SDL3:
 `SDL_AUDIO_DRIVER=dummy room --auto`.
 
 `--screenshot` runs the steps with no window and saves the last frame to

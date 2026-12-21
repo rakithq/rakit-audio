@@ -65,7 +65,10 @@ A mix has at most 256 buses, the master bus included, and at most 16 levels.
 
 The game finds a bus with `rkau_bus_find`, and pauses a bus and all buses
 below it with `rkau_bus_set_paused`, for example the bus `game` in a pause
-menu.
+menu. `rkau_bus_set_volume` gives a bus the volume that the player chose. It
+multiplies the volume here, so the mix keeps its balance and a change of this
+file keeps the choice of the player. `rkau_bus_stop_all` stops all sounds of
+a bus.
 
 ### `limiter`
 
@@ -147,7 +150,8 @@ of dialog plays.
 | `release_ms` | The time back, from 0 to 10000. | 500 |
 
 The bus `when` plays while an instance plays on it or on a bus below it.
-Instances that are paused, virtual, or fade out after a stop do not count.
+Instances that are paused, virtual, or fade out after a stop do not count,
+and neither do the ones on a bus with the player volume 0.
 The bus `target` is not `when`, and neither bus is below the other. Of
 the rules with the same target, the one that makes it the quietest counts.
 The times are game time: they move with the time of `rkau_context_update`,
