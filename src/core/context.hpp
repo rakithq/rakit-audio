@@ -145,8 +145,12 @@ class Context {
     // Game thread: turns the mono output on or off from the next update
     // (rkau_context_set_mono).
     void set_mono(bool mono) noexcept {
-        next_mono_ = mono;
-        mono_changed_ = true;
+        // A game can set it again in each frame: the same value sends no
+        // command.
+        if (mono != next_mono_) {
+            next_mono_ = mono;
+            mono_changed_ = true;
+        }
     }
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return settings_.channel_count; }
     // The render times of the last render call and the last complete window.
@@ -410,7 +414,7 @@ class Context {
     // them on.
     BusMeter* meter_ = nullptr;
     bool debug_changed_ = false;
-    // A mono setting that waits for the next update.
+    // The last mono setting, and whether it waits for the next update.
     bool next_mono_ = false;
     bool mono_changed_ = false;
 };

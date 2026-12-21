@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -32,14 +31,10 @@ Mix::Mix(const HostAllocator& allocator, std::uint32_t sample_rate, std::uint32_
       format_{
           .sample_rate = static_cast<double>(sample_rate),
           .channel_count = channel_count,
-          .ramp_frames =
-              std::max(std::uint32_t{1},
-                       static_cast<std::uint32_t>(std::lround(bus_ramp_seconds * sample_rate))),
+          .ramp_frames = ramp_frames_of(bus_ramp_seconds, sample_rate),
       },
       path_(allocator, RKAU_MEMORY_TAG_MIX), bus_names_(allocator), snapshot_names_(allocator),
-      player_volume_ramp_frames_(std::max(
-          std::uint32_t{1},
-          static_cast<std::uint32_t>(std::lround(player_volume_ramp_seconds * sample_rate)))) {
+      player_volume_ramp_frames_(ramp_frames_of(player_volume_ramp_seconds, sample_rate)) {
     sent_player_volumes_.fill(1.0F);
 }
 

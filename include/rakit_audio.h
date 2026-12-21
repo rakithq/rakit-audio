@@ -813,10 +813,12 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *
  * With the mono output, front left and front right both play one signal:
  * half of the sum of all speakers, without the low frequency channel. So a
- * stereo output never gets a higher peak, and a sound that is on one side
- * gets 3 dB quieter. The low frequency channel plays as before, and the other
- * speakers of 5.1 and 7.1 are silent. The limiter of the master bus works on
- * the mono signal. The change moves over 20 ms, so that it does not click.
+ * stereo output never gets a higher peak. A sound in the middle keeps its
+ * level, and a sound that was on one speaker only plays 6 dB quieter there,
+ * and as loud on the other one. The low frequency channel plays as before,
+ * and the other speakers of 5.1 and 7.1 are silent. The limiter of the master
+ * bus works on the mono signal. The change moves over 20 ms, so that it does
+ * not click.
  *
  * It is off in a new context, and a mix file does not change it. The library
  * does not save it.

@@ -351,8 +351,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames(),
-             std::max(std::uint32_t{1}, static_cast<std::uint32_t>(std::lround(
-                                            mono_ramp_seconds * settings.sample_rate)))),
+             ramp_frames_of(mono_ramp_seconds, settings.sample_rate)),
       streams_(settings.streams),
       sources_(
           SourceMemory{

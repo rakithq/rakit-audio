@@ -271,6 +271,18 @@ TEST_CASE("mono output that finds a full command queue comes at a later update")
     CHECK(context.render(1000) == stereo(1000, 0.5F, 0.5F));
 }
 
+TEST_CASE("mono output that the game sets again in each frame leaves the queue free") {
+    MixContext context(2, 1);
+    load_wide(context);
+    REQUIRE(context.play("wide") != 0);
+    for (int frame = 0; frame < 4; ++frame) {
+        set_mono(context, 1);
+        context.update();
+        context.skip(game_frame);
+    }
+    CHECK(context.render(1000) == stereo(1000, 0.5F, 0.5F));
+}
+
 TEST_CASE("mono output does not allocate") {
     MixContext context;
     load_wide(context);

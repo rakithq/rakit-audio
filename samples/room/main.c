@@ -937,7 +937,7 @@ static int run_auto_step(room_app* app, size_t step) {
     }
     if (auto_steps[step].kind == AUTO_CHECK_MONO) {
         if (!output_is_mono(app->audio.context)) {
-            SDL_Log("--auto failed: the two sides of the mono output differ");
+            SDL_Log("--auto failed: the mono output is silent, or its two sides differ");
             return 0;
         }
         return 1;

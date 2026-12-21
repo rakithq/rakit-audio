@@ -12,6 +12,8 @@
 #include "core/plugins.hpp"
 #include "core/reverb.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 
@@ -32,6 +34,12 @@ constexpr double bus_ramp_seconds = 0.005;
 // game with 60 frames per second, so that a slider that moves gives one
 // smooth change, and not a ramp and a stop in each frame.
 constexpr double player_volume_ramp_seconds = 0.02;
+
+// The frames of a ramp of `seconds`, at least 1.
+[[nodiscard]] inline std::uint32_t ramp_frames_of(double seconds, double sample_rate) noexcept {
+    return std::max(std::uint32_t{1},
+                    static_cast<std::uint32_t>(std::lround(seconds * sample_rate)));
+}
 
 // Where the voices of one bus go in the current block.
 struct VoiceTarget {

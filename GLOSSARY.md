@@ -97,7 +97,7 @@ The volume that the game sets on a bus for the player, from 0 (silence) to 1 (th
 _Avoid_: User volume, bus gain, volume setting
 
 **Mono output**:
-The output with one signal, half of the sum of all speakers, on front left and front right. A player who hears with one ear turns it on.
+The output with one signal, half of the sum of all speakers but the low frequency channel, on front left and front right. A player who hears with one ear turns it on.
 _Avoid_: Downmix, mono mode
 
 **Bus stop**:

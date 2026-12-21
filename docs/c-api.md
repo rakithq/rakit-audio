@@ -481,11 +481,13 @@ static void set_mono_output(rkau_context* context, bool mono) {
 }
 ```
 
-Front left and front right then both play half of the sum of all speakers.
-A stereo output never gets a higher peak, and a sound that is only on one
-side gets 3 dB quieter. The sum of 5.1 or 7.1 speakers can be higher than each
-of them, so give such a mix a [limiter](mix-files.md#limiter): it works on the
-mono signal. The change takes 20 ms, a reload of the mix file does not change
+Front left and front right then both play half of the sum of all speakers. The
+low frequency channel is not in the sum and plays as before, and the other
+speakers of 5.1 and 7.1 are silent. A stereo output never gets a higher peak.
+A sound in the middle keeps its level, and a sound that was on one speaker
+only plays 6 dB quieter there, and as loud on the other one. The sum of 5.1 or
+7.1 speakers can be higher than each of them, so give such a mix a
+[limiter](mix-files.md#limiter): it works on the mono signal. The change takes 20 ms, a reload of the mix file does not change
 it, and the library does not save it.
 
 At the end of a level, the game stops the sounds of its world and lets the

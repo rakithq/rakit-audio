@@ -1,5 +1,7 @@
 #include "core/reverb.hpp"
 
+#include "core/output_format.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -111,11 +113,11 @@ double low_pass_feedback(double gain, double cosine) noexcept {
     return outer / (middle + std::sqrt((middle * middle) - (outer * outer)));
 }
 
-// The places of the channels in a frame (the order of WAV files).
+// The places of the channels in a frame (the order of WAV files), next to
+// low_frequency_channel.
 constexpr std::size_t front_left = 0;
 constexpr std::size_t front_right = 1;
 constexpr std::size_t center = 2;
-constexpr std::size_t low_frequency = 3;
 constexpr std::size_t back_left = 4;
 constexpr std::size_t back_right = 5;
 constexpr std::size_t side_left = 6;
@@ -151,7 +153,7 @@ void play(const std::array<float, line_ms.size()>& lines, std::span<float> chann
     channels[front_right] = right_1 - right_2 + right_3 - right_4;
     if (channels.size() > back_right) {
         channels[center] = 0.0F;
-        channels[low_frequency] = 0.0F;
+        channels[low_frequency_channel] = 0.0F;
         channels[back_left] = left_1 + left_2 - left_3 - left_4;
         channels[back_right] = right_1 + right_2 - right_3 - right_4;
     }
