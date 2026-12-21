@@ -41,7 +41,7 @@ hall = -9.0
 # The sounds of the controls. They do not go to the hall, and nothing ducks
 # or pauses them.
 [bus.ui]
-volume_db = -9.0
+volume_db = -15.0
 
 # The hall is silent until the "hall" snapshot turns it up.
 [bus.hall]
