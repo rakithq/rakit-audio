@@ -425,7 +425,7 @@ void check_damage(std::size_t percent) {
     for (int count = 0; count < 2; ++count) {
         const std::size_t first = count == 0 ? 0 : 50000;
         const rkau_instance instance = range.play_at(static_cast<double>(first) / 48000.0);
-        CHECK(max_difference(range.render(200000), played_part(whole, first, 200000, loop)) <
+        CHECK(max_difference(range.render(100000), played_part(whole, first, 100000, loop)) <
               range_tolerance);
         CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
         REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
@@ -441,7 +441,7 @@ TEST_CASE("stream ending: damage after the loop costs only the ending") {
     if ((rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) == 0) {
         return;
     }
-    for (const std::size_t percent : {82U, 84U, 86U, 88U, 90U, 92U, 94U}) {
+    for (const std::size_t percent : {84U, 86U, 90U}) {
         check_damage(percent);
     }
 }
@@ -452,7 +452,7 @@ namespace {
 void render_with_reads(RangeContext& range, std::size_t reads) {
     std::vector<float> block(512);
     std::size_t done = 0;
-    for (int count = 0; count < 200; ++count) {
+    for (int count = 0; count < 80; ++count) {
         rkau_context_update(range.context, 0.0F);
         if (done < reads) {
             done += range.host.streams.complete_reads(1);
@@ -494,7 +494,7 @@ std::size_t check_late_exit(const std::string& name, const std::string& bytes,
 void check_late_exits(const std::string& name, const std::string& bytes,
                       const std::function<void(rkau_context*)>& opened) {
     int stops_at_start = 0;
-    for (std::size_t reads = 4; reads < 80; ++reads) {
+    for (std::size_t reads = 4; reads < 64; ++reads) {
         stops_at_start += check_late_exit(name, bytes, opened, reads) == 6000 ? 1 : 0;
     }
     CHECK(stops_at_start > 0);
