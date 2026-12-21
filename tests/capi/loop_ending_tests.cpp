@@ -781,7 +781,7 @@ TEST_CASE("loop ending: a stream at 96 kHz has the whole crossfade, up to a limi
 
 TEST_CASE("loop ending: an ending of 2 frames ends on time at a pitch") {
     for (const std::string_view mode : {"decoded", "compressed"}) {
-        const RangeContext range("ramp.wav", ramp_wav(4802),
+        const RangeContext range("line.wav", mode == "decoded" ? ramp_wav(4802) : adpcm_wav(4802),
                                  now_settings(mode, {.start = 1000, .end = 4800}, "0") +
                                      "\npitch_semitones = 12");
         REQUIRE(range.ok());

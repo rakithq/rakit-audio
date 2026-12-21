@@ -741,9 +741,9 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
             return found;
         }
         const SourceStart& start = reader.start;
-        const bool has_ending =
+        const bool can_have_ending =
             start.loop && start.loop_end > 0 && start.loop_end != start.frame_count;
-        reader.range_step = has_ending ? RangeStep::ending : RangeStep::start;
+        reader.range_step = can_have_ending ? RangeStep::ending : RangeStep::start;
     }
     if (reader.range_step < RangeStep::start) {
         if (const std::expected<void, Prepare> prepared = prepare_ending(ticket); !prepared) {
@@ -906,34 +906,26 @@ std::expected<void, Prepare> SourcePool::prepare_ending(const SourceTicket& tick
     using RangeStep = StreamReader::RangeStep;
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
-    if (reader.range_step == RangeStep::ending) {
-        if (const std::expected<void, Prepare> found = find_ending(ticket); !found) {
-            return found;
+    if (reader.range_step != RangeStep::ending_kept) {
+        const std::expected<void, Prepare> read = read_ending(ticket);
+        if (!read && read.error() == Prepare::wait) {
+            return read;
         }
-        const bool keeps = reader.ending != nullptr && !reader.ending->ready;
-        reader.range_step = keeps ? RangeStep::ending_start : RangeStep::start;
-    }
-    if (reader.range_step == RangeStep::ending_start) {
-        if (const std::expected<void, Prepare> started = start_keep(ticket); !started) {
-            return started;
+        if (reader.ending != nullptr && reader.ending->filler == &reader) {
+            reader.ending->filler = nullptr;
         }
-        reader.range_step = RangeStep::keep_ending;
-    }
-    if (reader.range_step == RangeStep::keep_ending) {
-        const std::expected<void, Prepare> kept = keep_ending(ticket);
-        if (!kept && kept.error() == Prepare::wait) {
-            return kept;
-        }
-        reader.ending->filler = nullptr;
-        if (!kept) {
-            // The host cannot read the ending: this play has none.
+        if (!read) {
+            // The host cannot read the ending, or it is broken: this play has
+            // none.
             reader.ending = nullptr;
             slot.ending_goes_on = false;
         }
-        reader.range_step = RangeStep::ending_kept;
+        if (reader.range_step != RangeStep::ending) {
+            reader.range_step = RangeStep::ending_kept;
+        }
     }
     if (reader.range_step == RangeStep::ending_kept) {
-        // The next search and the start use the ring.
+        // The next search and the start use the ring, which has the ending.
         reader.on_hold = true;
         if (has_request(slot)) {
             return std::unexpected(Prepare::wait);
@@ -942,6 +934,27 @@ std::expected<void, Prepare> SourcePool::prepare_ending(const SourceTicket& tick
     }
     slot.ending = reader.ending;
     return {};
+}
+
+std::expected<void, Prepare> SourcePool::read_ending(const SourceTicket& ticket) noexcept {
+    using RangeStep = StreamReader::RangeStep;
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (reader.range_step == RangeStep::ending) {
+        if (const std::expected<void, Prepare> found = find_ending(ticket); !found) {
+            return found;
+        }
+        if (reader.ending == nullptr || reader.ending->ready) {
+            return {};
+        }
+        reader.range_step = RangeStep::ending_start;
+    }
+    if (reader.range_step == RangeStep::ending_start) {
+        if (const std::expected<void, Prepare> started = start_keep(ticket); !started) {
+            return started;
+        }
+        reader.range_step = RangeStep::keep_ending;
+    }
+    return keep_ending(ticket);
 }
 
 std::expected<void, Prepare> SourcePool::find_ending(const SourceTicket& ticket) noexcept {

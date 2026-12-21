@@ -187,9 +187,9 @@ void Mixer::leave_loop(VoiceSlot& slot) noexcept {
                                              voice.cross_frames, voice.frame_count - loop_end)));
         }
         skip_markers(voice, loop_end);
-        voice.frame = loop_end;
+        voice.frame = loop_end + voice.behind;
     } else if (real) {
-        voice.source.leave_loop(voice.frame, loop_end);
+        voice.source.leave_loop(voice.frame, loop_end, voice.behind);
     }
     voice.loop = false;
     voice.sound_frames = voice.frame_count;

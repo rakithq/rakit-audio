@@ -234,9 +234,10 @@ class VoiceSource {
     void advance(const SourceBuffer& buffer, std::uint32_t frames) noexcept;
 
     // Lets the source leave its loop, whose pass ends at `loop_end`: it goes on
-    // to the end of its sound. `frame` is the play position. The frames of the
-    // next pass that the source read already do not play.
-    void leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept;
+    // to the end of its sound. `frame` is the play position, which is `behind`
+    // frames after the last advance(). The frames of the next pass that the
+    // source read already do not play, unless the play position is there.
+    void leave_loop(std::uint64_t frame, std::uint64_t loop_end, std::uint32_t behind) noexcept;
     // Lets the source leave its loop at once: from the play position
     // on, the loop crosses over in `cross_frames` frames to the ending, the
     // frames from `ending` on.
@@ -383,6 +384,8 @@ class VoiceSource {
 
     // A stream leaves its loop at the end of the pass.
     bool leaves_loop_ = false;
+    // The same, for the pass after the one that ends now.
+    bool leaves_next_pass_ = false;
     // A stream plays the start of its ending from memory: its next frame.
     bool plays_ending_ = false;
     std::uint32_t ending_index_ = 0;

@@ -225,8 +225,10 @@ class SourcePool {
     // Finds the ending of the loop, and gets its first frames into memory when
     // no play did it before. Gives Prepare::wait while it reads.
     [[nodiscard]] std::expected<void, Prepare> prepare_ending(const SourceTicket& ticket) noexcept;
-    // The first steps of prepare_ending(): the byte after the kept frames, and
-    // the start of the ring at the ending.
+    // prepare_ending(), up to the end of the reads.
+    [[nodiscard]] std::expected<void, Prepare> read_ending(const SourceTicket& ticket) noexcept;
+    // The steps of read_ending(): the byte after the kept frames, the start of
+    // the ring at the ending, and its frames.
     [[nodiscard]] std::expected<void, Prepare> find_ending(const SourceTicket& ticket) noexcept;
     [[nodiscard]] std::expected<void, Prepare> start_keep(const SourceTicket& ticket) noexcept;
     [[nodiscard]] std::expected<void, Prepare> keep_ending(const SourceTicket& ticket) noexcept;

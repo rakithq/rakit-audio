@@ -69,6 +69,9 @@ class VorbisSearch {
     // Moves low_ near the last page that ends at or before `frame`.
     [[nodiscard]] std::expected<void, Prepare> go_near(const StreamFile& file,
                                                        std::uint64_t frame) noexcept;
+    // find(), up to its result.
+    [[nodiscard]] std::expected<VorbisPlace, Prepare>
+    walk_to(const StreamFile& file, std::uint64_t frame, std::span<std::byte> out_state) noexcept;
     // Puts the decoder at low_offset_, for the walk to the frame.
     [[nodiscard]] std::expected<void, Prepare> start_walk(const StreamFile& file) noexcept;
     // count_first_page(): adds the packet, which ended.

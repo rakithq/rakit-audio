@@ -269,6 +269,17 @@ std::expected<void, Prepare> VorbisSearch::start_walk(const StreamFile& file) no
 
 std::expected<VorbisPlace, Prepare> VorbisSearch::find(const StreamFile& file, std::uint64_t frame,
                                                        std::span<std::byte> out_state) noexcept {
+    const std::expected<VorbisPlace, Prepare> place = walk_to(file, frame, out_state);
+    if (place || place.error() == Prepare::failed) {
+        // The next search starts from the header.
+        step_ = Step::begin;
+    }
+    return place;
+}
+
+std::expected<VorbisPlace, Prepare> VorbisSearch::walk_to(const StreamFile& file,
+                                                          std::uint64_t frame,
+                                                          std::span<std::byte> out_state) noexcept {
     if (step_ != Step::walk) {
         if (const std::expected<void, Prepare> near = go_near(file, frame); !near) {
             return std::unexpected(near.error());
@@ -308,7 +319,6 @@ std::expected<VorbisPlace, Prepare> VorbisSearch::find(const StreamFile& file, s
             if (!out_state.empty()) {
                 std::ranges::copy(state(from), out_state.begin());
             }
-            step_ = Step::begin;
             return place;
         }
         position_ += packet->frame_count;

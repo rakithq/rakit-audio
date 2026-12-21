@@ -18,6 +18,20 @@
 
 namespace rakit::audio {
 
+namespace {
+
+// Splits interleaved frames. A mono sound plays the same on both sides.
+void split_channels(const float* from, std::uint32_t channel_count, std::uint32_t count,
+                    float* left, float* right) noexcept {
+    for (std::uint32_t frame = 0; frame < count; ++frame) {
+        left[frame] = from[0];
+        right[frame] = from[channel_count - 1];
+        from += channel_count;
+    }
+}
+
+} // namespace
+
 void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame,
                         bool later_pass) noexcept {
     *this = VoiceSource();
@@ -127,7 +141,8 @@ void VoiceSource::seek_ima(std::uint64_t frame) noexcept {
     }
 }
 
-void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexcept {
+void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end,
+                             std::uint32_t behind) noexcept {
     if (kind_ != SourceKind::stream) {
         loop_ = false;
         if (frame + ahead_ > loop_end) {
@@ -138,7 +153,13 @@ void VoiceSource::leave_loop(std::uint64_t frame, std::uint64_t loop_end) noexce
     }
     // Only a source that ended a pass has a sound length. The mixer does not
     // know each stream length, so the frame of the source tells the pass.
-    const bool in_next_pass = sound_length_ > 0 && frame_ < loop_start_ + ahead_;
+    const bool in_next_pass = sound_length_ > 0 && frame_ + behind < loop_start_ + ahead_;
+    if (frame_ >= loop_end && ahead_ <= behind) {
+        // The host is late: the play position is in the next pass already, and
+        // the source has no frame of it.
+        leaves_next_pass_ = true;
+        return;
+    }
     if (!in_next_pass) {
         // The end of the bytes ends a pass with no known end.
         leaves_loop_ = true;
@@ -234,11 +255,7 @@ void VoiceSource::copy_ending(std::uint32_t index, std::uint32_t count, float* l
     }
     const float* from =
         stream_->ending->samples.subspan(std::size_t{index} * channel_count_).data();
-    for (std::uint32_t frame = 0; frame < count; ++frame) {
-        left[frame] = from[0];
-        right[frame] = from[channel_count_ - 1];
-        from += channel_count_;
-    }
+    split_channels(from, channel_count_, count, left, right);
 }
 
 VoiceSource::Read VoiceSource::read_stream_ending(float* left, float* right,
@@ -411,11 +428,7 @@ VoiceSource::Read VoiceSource::read_decoded(float* left, float* right,
     count = static_cast<std::uint32_t>(
         std::min<std::uint64_t>(frames_left(count), frame_count - frame_));
     const float* from = decoded_->samples() + (frame_ * channel_count_);
-    for (std::uint32_t frame = 0; frame < count; ++frame) {
-        left[frame] = from[0];
-        right[frame] = from[channel_count_ - 1];
-        from += channel_count_;
-    }
+    split_channels(from, channel_count_, count, left, right);
     frame_ += count;
     return Read::frame;
 }
@@ -648,6 +661,11 @@ VoiceSource::Read VoiceSource::next_pass() noexcept {
         sound_length_ = frame_;
     }
     start_part(loop_start_, stream_->loop_skip, stream_->loop_state);
+    if (leaves_next_pass_) {
+        leaves_next_pass_ = false;
+        leaves_loop_ = true;
+        loop_ = loop_end_ > 0;
+    }
     return Read::frame;
 }
 
