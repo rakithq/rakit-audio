@@ -511,6 +511,19 @@ std::size_t control_playback(rkau_context* context, std::size_t step, rkau_insta
     return unexpected_results;
 }
 
+// Finds the events e0, e1 and so on. Gives the count of results that are not
+// allowed.
+std::size_t find_events(rkau_context* context, std::vector<rkau_event_id>& events) {
+    std::size_t unexpected_results = 0;
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        const std::string name = "e" + std::to_string(index);
+        if (rkau_event_find(context, name.data(), name.size(), &events[index]) != RKAU_OK) {
+            ++unexpected_results;
+        }
+    }
+    return unexpected_results;
+}
+
 // The game thread of the mix test: loads the mix in the middle, plays on
 // three buses, pauses and resumes them, changes the playback of the buses and
 // the instances, turns two snapshots on and off, and updates, for at least
@@ -519,12 +532,7 @@ std::size_t control_playback(rkau_context* context, std::size_t step, rkau_insta
 std::size_t play_and_pause(rkau_context* context, const std::atomic<std::size_t>& blocks) {
     std::size_t unexpected_results = 0;
     std::vector<rkau_event_id> events(3);
-    for (std::size_t index = 0; index < events.size(); ++index) {
-        const std::string name = "e" + std::to_string(index);
-        if (rkau_event_find(context, name.data(), name.size(), &events[index]) != RKAU_OK) {
-            ++unexpected_results;
-        }
-    }
+    unexpected_results += find_events(context, events);
     std::vector<rkau_bus_id> buses;
     std::vector<rkau_instance> paused;
     for (std::size_t step = 0; step < 4000 || blocks.load(std::memory_order_relaxed) < 2000;

@@ -599,9 +599,9 @@ float Mixer::ramp_fades(Voice& voice, const VoiceTarget& target,
     if (voice.presence_level < ramp_frames_) {
         presence = static_cast<float>(voice.presence_level) / static_cast<float>(ramp_frames_);
     }
-    const auto at = static_cast<float>(frame);
-    return presence * std::min(target.pause_start + (target.pause_step * at), 1.0F) *
-           std::min(target.voice_pause_start + (target.voice_pause_step * at), 1.0F);
+    const auto position = static_cast<float>(frame);
+    return presence * std::min(target.pause_start + (target.pause_step * position), 1.0F) *
+           std::min(target.voice_pause_start + (target.voice_pause_step * position), 1.0F);
 }
 
 float Mixer::ramp_gain(Voice& voice, const VoiceTarget& target,

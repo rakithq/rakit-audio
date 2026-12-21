@@ -11,7 +11,6 @@
 #include "wav_bytes.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -63,6 +62,22 @@ rkau_result stop_all(const MixContext& context, std::string_view bus, float fade
 
 rkau_result set_paused(const MixContext& context, rkau_instance instance, std::uint32_t paused) {
     return rkau_instance_set_paused(context.get(), instance, paused);
+}
+
+void pause(const MixContext& context, rkau_instance instance) {
+    REQUIRE(set_paused(context, instance, 1) == RKAU_OK);
+}
+
+void resume(const MixContext& context, rkau_instance instance) {
+    REQUIRE(set_paused(context, instance, 0) == RKAU_OK);
+}
+
+void pause_bus(const MixContext& context, rkau_bus_id bus) {
+    REQUIRE(rkau_bus_set_paused(context.get(), bus, 1) == RKAU_OK);
+}
+
+void resume_bus(const MixContext& context, rkau_bus_id bus) {
+    REQUIRE(rkau_bus_set_paused(context.get(), bus, 0) == RKAU_OK);
 }
 
 // The left channel of ramp.wav from frame `first` on, with the ramp in of a
@@ -317,10 +332,10 @@ TEST_CASE("the playback control does not allocate") {
     const std::size_t heap_allocations = rakit::test::global_new_calls();
     const rkau_bus_id sfx = context.bus("sfx");
     REQUIRE(rkau_bus_set_volume(context.get(), sfx, 0.5F) == RKAU_OK);
-    REQUIRE(rkau_instance_set_paused(context.get(), one, 1) == RKAU_OK);
+    pause(context, one);
     REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
     rkau_context_render(context.get(), samples.data(), game_frame);
-    REQUIRE(rkau_instance_set_paused(context.get(), one, 0) == RKAU_OK);
+    resume(context, one);
     REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
     rkau_context_render(context.get(), samples.data(), game_frame);
     REQUIRE(rkau_bus_stop_all(context.get(), sfx, 0.005F) == RKAU_OK);
@@ -472,7 +487,7 @@ TEST_CASE("bus stop ends the sounds of a paused bus at once, also a new one") {
     const rkau_instance one = context.play("one");
     context.update();
     context.skip(100);
-    REQUIRE(rkau_bus_set_paused(context.get(), context.bus("sfx"), 1) == RKAU_OK);
+    pause_bus(context, context.bus("sfx"));
     context.update();
     context.skip(1000);
     const rkau_instance next = context.play("one");
@@ -550,7 +565,7 @@ TEST_CASE("bus stop rejects bad arguments and stops nothing") {
 TEST_CASE("bus stop and instance pause from a stream callback give an error and do nothing") {
     // The host calls the library while it opens a stream, in the update.
     struct StoppingStreams {
-        rkau_stream_interface inner;
+        rkau_stream_interface inner{};
         rkau_context* context = nullptr;
         rkau_instance instance = 0;
         rkau_result stopped = RKAU_OK;
@@ -567,11 +582,11 @@ TEST_CASE("bus stop and instance pause from a stream callback give an error and 
         }
         static rkau_result read(void* user_data, void* stream, std::uint64_t offset, void* buffer,
                                 std::size_t size, rkau_stream_request* request) noexcept {
-            auto& self = *static_cast<StoppingStreams*>(user_data);
+            const auto& self = *static_cast<const StoppingStreams*>(user_data);
             return self.inner.read(self.inner.user_data, stream, offset, buffer, size, request);
         }
         static void close(void* user_data, void* stream) noexcept {
-            auto& self = *static_cast<StoppingStreams*>(user_data);
+            const auto& self = *static_cast<const StoppingStreams*>(user_data);
             self.inner.close(self.inner.user_data, stream);
         }
     };
@@ -617,9 +632,9 @@ TEST_CASE("instance pause and resume of a tone (golden)") {
         audio.samples.insert(audio.samples.end(), samples.begin(), samples.end());
     };
     add(3000);
-    REQUIRE(set_paused(context, tone, 1) == RKAU_OK);
+    pause(context, tone);
     add(2000);
-    REQUIRE(set_paused(context, tone, 0) == RKAU_OK);
+    resume(context, tone);
     add(3000);
     CHECK(matches_golden_wav(RAKIT_AUDIO_GOLDEN_DIR, "control_instance_pause", audio));
 }
@@ -631,7 +646,7 @@ TEST_CASE("instance pause keeps the position of one sound while the bus plays on
     const rkau_instance one = context.play("one");
     context.update();
     context.skip(1000);
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    pause(context, ramp);
     // From the next update.
     CHECK(near(static_cast<double>(context.render_left(100).back()),
                1.0 + static_cast<double>(ramp_at(1099))));
@@ -644,10 +659,10 @@ TEST_CASE("instance pause keeps the position of one sound while the bus plays on
     CHECK(state_of(context, one) == RKAU_INSTANCE_STATE_PLAYING);
     context.skip(5000);
     // A second pause changes nothing.
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    pause(context, ramp);
     context.update();
     context.skip(100);
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    resume(context, ramp);
     REQUIRE(rkau_instance_stop(context.get(), one, 0.0F) == RKAU_OK);
     context.update();
     CHECK(state_of(context, ramp) == RKAU_INSTANCE_STATE_PLAYING);
@@ -659,13 +674,13 @@ TEST_CASE("instance pause before the start waits at the first frame, and starts 
     MixContext context;
     load(context, "[bus.sfx]\n");
     const rkau_instance ramp = context.play("ramp");
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    pause(context, ramp);
     CHECK(state_of(context, ramp) == RKAU_INSTANCE_STATE_VIRTUAL);
     context.update();
     CHECK(is_silent(context.render_left(1000)));
     context.update();
     CHECK(state_of(context, ramp) == RKAU_INSTANCE_STATE_VIRTUAL);
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    resume(context, ramp);
     context.update();
     const std::vector<float> samples = context.render_left(1000);
     CHECK(samples.front() == ramp_at(0));
@@ -677,10 +692,10 @@ TEST_CASE("instance pause between the start and the first render waits at the fi
     load(context, "[bus.sfx]\n");
     const rkau_instance ramp = context.play("ramp");
     context.update();
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    pause(context, ramp);
     context.update();
     CHECK(is_silent(context.render_left(1000)));
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    resume(context, ramp);
     context.update();
     CHECK(context.render_left(1).front() == ramp_at(0));
 }
@@ -691,8 +706,8 @@ TEST_CASE("instance pause and resume in one update changes nothing") {
     const rkau_instance ramp = context.play("ramp");
     context.update();
     context.skip(100);
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    pause(context, ramp);
+    resume(context, ramp);
     context.update();
     const std::vector<float> samples = context.render_left(500);
     CHECK(samples.front() == ramp_at(100));
@@ -705,10 +720,10 @@ TEST_CASE("instance resume during the ramp out goes up again from the volume of 
     const rkau_instance one = context.play("one");
     context.update();
     context.skip(1000);
-    REQUIRE(set_paused(context, one, 1) == RKAU_OK);
+    pause(context, one);
     context.update();
     context.skip(120);
-    REQUIRE(set_paused(context, one, 0) == RKAU_OK);
+    resume(context, one);
     context.update();
     const std::vector<float> samples = context.render_left(200);
     for (std::size_t frame = 0; frame < samples.size(); ++frame) {
@@ -726,21 +741,21 @@ TEST_CASE("instance pause and bus pause: the sound plays only when both are off"
         context.update();
         context.skip(1000);
         // Both pauses in one update: one ramp out.
-        REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
-        REQUIRE(rkau_bus_set_paused(context.get(), sfx, 1) == RKAU_OK);
+        pause(context, ramp);
+        pause_bus(context, sfx);
         context.update();
         context.skip(1000);
         if (bus_first) {
-            REQUIRE(rkau_bus_set_paused(context.get(), sfx, 0) == RKAU_OK);
+            resume_bus(context, sfx);
         } else {
-            REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+            resume(context, ramp);
         }
         context.update();
         CHECK(is_silent(context.render_left(1000)));
         if (bus_first) {
-            REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+            resume(context, ramp);
         } else {
-            REQUIRE(rkau_bus_set_paused(context.get(), sfx, 0) == RKAU_OK);
+            resume_bus(context, sfx);
         }
         context.update();
         CHECK(count_differences(context.render_left(1000),
@@ -755,20 +770,20 @@ TEST_CASE("a paused instance stays silent when its pause changes places with the
     const rkau_instance ramp = context.play("ramp");
     context.update();
     context.skip(1000);
-    REQUIRE(rkau_bus_set_paused(context.get(), sfx, 1) == RKAU_OK);
+    pause_bus(context, sfx);
     context.update();
     context.skip(1000);
     // In one update, the bus plays again and the instance pauses, and then
     // the other way round.
-    REQUIRE(rkau_bus_set_paused(context.get(), sfx, 0) == RKAU_OK);
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    resume_bus(context, sfx);
+    pause(context, ramp);
     context.update();
     CHECK(is_silent(context.render_left(1000)));
-    REQUIRE(rkau_bus_set_paused(context.get(), sfx, 1) == RKAU_OK);
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    pause_bus(context, sfx);
+    resume(context, ramp);
     context.update();
     CHECK(is_silent(context.render_left(1000)));
-    REQUIRE(rkau_bus_set_paused(context.get(), sfx, 0) == RKAU_OK);
+    resume_bus(context, sfx);
     context.update();
     CHECK(count_differences(context.render_left(1000), resumed_ramp(1000 + bus_ramp_frames, 1000),
                             1e-6F) == 0);
@@ -780,16 +795,16 @@ TEST_CASE("a stop ends a paused instance at once, also with a resume in the same
         load(context, "[bus.sfx]\n");
         const rkau_instance one = context.play("one");
         const rkau_instance next = context.play("one");
-        REQUIRE(set_paused(context, next, 1) == RKAU_OK);
+        pause(context, next);
         context.update();
         context.skip(100);
-        REQUIRE(set_paused(context, one, 1) == RKAU_OK);
+        pause(context, one);
         context.update();
         context.skip(1000);
         for (const rkau_instance instance : {one, next}) {
             REQUIRE(rkau_instance_stop(context.get(), instance, 5.0F) == RKAU_OK);
             if (resumed) {
-                REQUIRE(set_paused(context, instance, 0) == RKAU_OK);
+                resume(context, instance);
             }
         }
         context.update();
@@ -809,7 +824,7 @@ TEST_CASE("a pause ends an instance that fades out after a stop") {
     REQUIRE(rkau_instance_stop(context.get(), one, 5.0F) == RKAU_OK);
     context.update();
     context.skip(100);
-    REQUIRE(set_paused(context, one, 1) == RKAU_OK);
+    pause(context, one);
     context.update();
     context.skip(bus_ramp_frames);
     CHECK(is_silent(context.render_left(100)));
@@ -829,11 +844,11 @@ TEST_CASE("a paused instance counts for max_instances and ducks no bus") {
     const rkau_instance single = context.play("single");
     static_cast<void>(settled_level(context));
     CHECK(near(settled_level(context), 0.1));
-    REQUIRE(set_paused(context, single, 1) == RKAU_OK);
+    pause(context, single);
     static_cast<void>(settled_level(context));
     CHECK(near(settled_level(context), 1.0));
     CHECK(context.play("single") == 0);
-    REQUIRE(set_paused(context, single, 0) == RKAU_OK);
+    resume(context, single);
     static_cast<void>(settled_level(context));
     CHECK(near(settled_level(context), 0.1));
 }
@@ -854,23 +869,23 @@ TEST_CASE("instance pause of a stream keeps its frames and counts no underrun") 
                                 "long.toml") == RKAU_OK);
     const rkau_instance stream = context.play("long");
     // It waits at its first frame, and starts as it is.
-    REQUIRE(set_paused(context, stream, 1) == RKAU_OK);
+    pause(context, stream);
     for (int frame = 0; frame < 4; ++frame) {
         context.update(0.01F);
         CHECK(is_silent(context.render_left(game_frame)));
     }
-    REQUIRE(set_paused(context, stream, 0) == RKAU_OK);
+    resume(context, stream);
     context.update();
     std::vector<float> expected = resumed_ramp(0, 480);
     const std::vector<float> start = context.render_left(480);
     CHECK(near(static_cast<double>(start[0]), static_cast<double>(ramp_at(0)) * 0.1));
     CHECK(near(static_cast<double>(start[100]), static_cast<double>(ramp_at(100)) * 0.1));
-    REQUIRE(set_paused(context, stream, 1) == RKAU_OK);
+    pause(context, stream);
     context.update();
     context.skip(96000);
     context.update();
     CHECK(is_silent(context.render_left(480)));
-    REQUIRE(set_paused(context, stream, 0) == RKAU_OK);
+    resume(context, stream);
     context.update();
     expected = resumed_ramp(480 + bus_ramp_frames, 960);
     std::vector<float> resumed = context.render_left(960);
@@ -894,13 +909,13 @@ TEST_CASE("instance pause keeps the position of a virtual instance") {
     REQUIRE(set_volume(context, "sfx", 0.0F) == RKAU_OK);
     context.update();
     context.skip(2000);
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    pause(context, ramp);
     context.update();
     context.skip(5000);
     REQUIRE(set_volume(context, "sfx", 1.0F) == RKAU_OK);
     context.update();
     context.skip(5000);
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    resume(context, ramp);
     context.update();
     CHECK(count_differences(context.render_left(1000), resumed_ramp(3000 + bus_ramp_frames, 1000),
                             1e-6F) == 0);
@@ -912,13 +927,13 @@ TEST_CASE("instance pause stays over a mix reload") {
     const rkau_instance ramp = context.play("ramp");
     context.update();
     context.skip(1000);
-    REQUIRE(set_paused(context, ramp, 1) == RKAU_OK);
+    pause(context, ramp);
     context.update();
     context.skip(1000);
     REQUIRE(change_file(context, "mix.toml", "[bus.first]\n[bus.sfx]\n") == RKAU_OK);
     context.update();
     CHECK(is_silent(context.render_left(1000)));
-    REQUIRE(set_paused(context, ramp, 0) == RKAU_OK);
+    resume(context, ramp);
     context.update();
     CHECK(count_differences(context.render_left(1000), resumed_ramp(1000 + bus_ramp_frames, 1000),
                             1e-6F) == 0);
@@ -928,6 +943,7 @@ TEST_CASE("instance pauses that find a full command queue go at a later update")
     MixContext context(2, 2);
     load(context, "[bus.sfx]\n");
     std::vector<rkau_instance> instances;
+    instances.reserve(5);
     for (int count = 0; count < 5; ++count) {
         instances.push_back(context.play("one"));
     }
@@ -940,12 +956,12 @@ TEST_CASE("instance pauses that find a full command queue go at a later update")
     run();
     CHECK(near(settled_level(context), 5.0));
     for (const rkau_instance instance : instances) {
-        REQUIRE(set_paused(context, instance, 1) == RKAU_OK);
+        pause(context, instance);
     }
     run();
     CHECK(near(settled_level(context), 0.0));
     for (const rkau_instance instance : instances) {
-        REQUIRE(set_paused(context, instance, 0) == RKAU_OK);
+        resume(context, instance);
     }
     run();
     CHECK(near(settled_level(context), 5.0));
@@ -967,7 +983,7 @@ TEST_CASE("instance pause rejects bad arguments and changes nothing") {
     CHECK(near(settled_level(context), 1.0));
     // The slot of an ended instance keeps no pause for the next one.
     const rkau_instance paused = context.play("one");
-    REQUIRE(set_paused(context, paused, 1) == RKAU_OK);
+    pause(context, paused);
     REQUIRE(rkau_instance_stop(context.get(), paused, 0.0F) == RKAU_OK);
     context.update();
     context.update();

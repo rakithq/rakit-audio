@@ -827,9 +827,12 @@ TEST_CASE("virtual voices: a resumed Vorbis sound does not start its file again"
         std::size_t frames;
         bool of_bus;
     };
-    for (const Pause pause :
-         {Pause{.frames = 512, .of_bus = true}, Pause{.frames = 4096, .of_bus = true},
-          Pause{.frames = 512, .of_bus = false}, Pause{.frames = 4096, .of_bus = false}}) {
+    for (const Pause pause : {
+             Pause{.frames = 512, .of_bus = true},
+             Pause{.frames = 4096, .of_bus = true},
+             Pause{.frames = 512, .of_bus = false},
+             Pause{.frames = 4096, .of_bus = false},
+         }) {
         const std::string keys = "sounds = ['loop.ogg']\nloop = true\n";
         Scene scene(Limits{.voices = 1}, "[events.a]\nbus = 'game'\n" + keys, "[bus.game]\n");
         Scene reference(Limits{.voices = 1}, "[events.a]\n" + keys);

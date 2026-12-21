@@ -3,6 +3,7 @@
 #include "capi/capi.hpp"
 #include "core/error.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -50,8 +51,7 @@ extern "C" rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bu
 }
 
 extern "C" rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume) {
-    // Not a number is outside each range.
-    if (context == nullptr || !(volume >= 0.0F && volume <= 1.0F)) {
+    if (context == nullptr || std::isnan(volume) || volume < 0.0F || volume > 1.0F) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     const std::expected<void, Error> set = from_handle(context)->set_bus_volume(bus, volume);

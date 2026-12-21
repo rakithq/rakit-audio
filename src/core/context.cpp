@@ -29,6 +29,7 @@
 #include "rakit_audio_debug.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
