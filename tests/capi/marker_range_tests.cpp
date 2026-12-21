@@ -188,9 +188,13 @@ TEST_CASE("an exit at once before the first frame plays only the ending") {
         {.id = 5, .position = 24000, .name = "ending"},
     };
     // Also a virtual instance.
-    for (const std::string_view mode :
-         {"decoded'", "compressed'", "stream'", "decoded'\nvolume_db = -96",
-          "compressed'\nvolume_db = -96"}) {
+    for (const std::string_view mode : {
+             "decoded'",
+             "compressed'",
+             "stream'",
+             "decoded'\nvolume_db = -96",
+             "compressed'\nvolume_db = -96",
+         }) {
         std::string notes;
         const RangeContext range(
             "line.wav", with_chunks(adpcm_wav(file_frames), marker_chunks(points)),

@@ -978,16 +978,18 @@ void check_loop_points(const TomlValue& table, const EventSettings& settings,
 
 // Warns about a key for the end of the loop that does nothing in `table`.
 void check_loop_exit(const TomlValue& table, const EventSettings& settings,
-                     Reporter& reporter) noexcept {
+                     const Reporter& reporter) noexcept {
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         const bool fade = key->key == "loop_exit_fade";
         if (key->key != "loop_exit" && !fade) {
             continue;
         }
-        const std::string_view missing = !settings.loop ? "'loop = true'"
-                                         : fade && settings.loop_exit != LoopExit::now
-                                             ? "\"loop_exit = 'now'\""
-                                             : "";
+        std::string_view missing;
+        if (!settings.loop) {
+            missing = "'loop = true'";
+        } else if (fade && settings.loop_exit != LoopExit::now) {
+            missing = "\"loop_exit = 'now'\"";
+        }
         if (!missing.empty()) {
             reporter.warning(key->key_position, MessageBuilder()
                                                     .append("'")

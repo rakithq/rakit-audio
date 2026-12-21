@@ -232,6 +232,21 @@ void restart_ring(StreamSlot& slot, StreamReader& reader, std::uint64_t byte,
     reader.on_hold = false;
 }
 
+// Sets the frames of a play with no loop. Gives Prepare::failed for a start
+// after the end of the sound.
+std::expected<void, Prepare> set_frames_once(const SoundLength& length,
+                                             SourceStart& start) noexcept {
+    start.loop = false;
+    start.loop_start = 0;
+    start.loop_end = 0;
+    start.pass_end = length.frame_count;
+    if (start.first_frame > 0 && length.frame_count > 0 &&
+        start.first_frame >= length.frame_count) {
+        return std::unexpected(Prepare::failed);
+    }
+    return {};
+}
+
 // Sets the frames that a play of `range` plays of a sound of `length`.
 // `points` are the loop points of its file, and a loop has at least
 // `min_frames`. Gives the problem with the loop points, or Prepare::failed for
@@ -240,31 +255,22 @@ std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const Loo
                                                const SoundLength& length, std::uint64_t min_frames,
                                                SourceStart& start) noexcept {
     start.first_frame = frame_at(range.start_seconds, length.sample_rate);
-    start.loop = range.loop;
-    start.loop_start = 0;
-    start.loop_end = 0;
-    start.pass_end = length.frame_count;
     start.frame_count = length.frame_count;
+    const auto once = [&](LoopProblem problem) noexcept {
+        return set_frames_once(length, start).transform([problem] noexcept { return problem; });
+    };
     if (!range.loop) {
-        const bool after_end = start.first_frame > 0 && length.frame_count > 0 &&
-                               start.first_frame >= length.frame_count;
-        if (after_end) {
-            return std::unexpected(Prepare::failed);
-        }
-        return LoopProblem::none;
+        return once(LoopProblem::none);
     }
     const ResolvedLoop loop =
         resolve_loop(range.points.value_or(points), length.frame_count, min_frames);
+    start.loop = true;
     start.loop_start = loop.start;
     start.loop_end = loop.end < length.frame_count || length.frame_count == 0 ? loop.end : 0;
     start.pass_end = loop.end;
     if (start.loop_end > 0 && start.first_frame >= loop.end) {
         // It starts in the ending, which plays once.
-        PlayRange once = range;
-        once.loop = false;
-        const std::expected<LoopProblem, Prepare> ending =
-            set_frames(once, points, length, min_frames, start);
-        return ending.transform([&](LoopProblem) noexcept { return loop.problem; });
+        return once(loop.problem);
     }
     if (loop.end > 0 && start.first_frame >= loop.end) {
         // The place where the loop is after this time.
@@ -862,16 +868,14 @@ std::expected<void, Prepare> SourcePool::find_vorbis_loop(const SourceTicket& ti
         }
         reader.range_step = RangeStep::loop_end;
     }
-    if (reader.range_step == RangeStep::loop_end) {
-        if (start.loop_end > 0) {
-            // The pass ends after the packet of its last frame.
-            const std::expected<VorbisPlace, Prepare> last =
-                reader.search.find(reader.search_file, start.loop_end - 1, {});
-            if (!last) {
-                return std::unexpected(last.error());
-            }
-            reader.loop_end = last->end;
+    if (reader.range_step == RangeStep::loop_end && start.loop_end > 0) {
+        // The pass ends after the packet of its last frame.
+        const std::expected<VorbisPlace, Prepare> last =
+            reader.search.find(reader.search_file, start.loop_end - 1, {});
+        if (!last) {
+            return std::unexpected(last.error());
         }
+        reader.loop_end = last->end;
     }
     return {};
 }
@@ -1051,11 +1055,12 @@ std::expected<void, Prepare> SourcePool::keep_ending(const SourceTicket& ticket)
             ended = read.ended && count == read.frames;
             reader.filler.advance(buffer, count);
         }
-        float* to = ending.samples.subspan(std::size_t{reader.filled} * slot.channel_count).data();
+        float* kept =
+            ending.samples.subspan(std::size_t{reader.filled} * slot.channel_count).data();
         for (std::uint32_t frame = 0; frame < count; ++frame) {
-            to[0] = std::span(buffer.left)[frame + 1];
-            to[slot.channel_count - 1] = std::span(buffer.right)[frame + 1];
-            to += slot.channel_count;
+            kept[0] = std::span(buffer.left)[frame + 1];
+            kept[slot.channel_count - 1] = std::span(buffer.right)[frame + 1];
+            kept += slot.channel_count;
         }
         reader.filled += count;
         if (count > 0) {

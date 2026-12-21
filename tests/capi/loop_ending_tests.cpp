@@ -200,6 +200,143 @@ void check_golden(const std::string& name, const std::string& bytes, std::string
     }
 }
 
+void check_virtual_end(std::string_view mode) {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                             loop_settings(mode, loop));
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(6000);
+    rkau_bus_id master = 0;
+    REQUIRE(rkau_bus_find(range.context, "master", 6, &master) == RKAU_OK);
+    const rkau_instance instance = range.play_at(0.0);
+    static_cast<void>(range.render(512));
+    REQUIRE(rkau_bus_set_volume(range.context, master, 0.0F) == RKAU_OK);
+    range.settle();
+    static_cast<void>(range.render(1536));
+    REQUIRE(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.update();
+    // To frame 4608, which is in the ending.
+    static_cast<void>(range.render(2560));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
+    CHECK(range.position(instance) == 4608.0 / rate);
+    // It sounds again in its ending, after the ramps.
+    REQUIRE(rkau_bus_set_volume(range.context, master, 1.0F) == RKAU_OK);
+    range.settle();
+    static_cast<void>(range.render(1024));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
+    const std::vector<float> played = range.render(256);
+    const std::vector<float> wanted(whole.begin() + (std::ptrdiff_t{5632} * 2),
+                                    whole.begin() + (std::ptrdiff_t{5888} * 2));
+    CHECK(max_difference(played, wanted) < range_tolerance);
+    static_cast<void>(range.render(112));
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+void check_paused_end(std::string_view mode) {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                             loop_settings(mode, loop));
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(6000);
+    const rkau_instance instance = range.play_at(0.0);
+    static_cast<void>(range.render(2048));
+    REQUIRE(rkau_instance_set_paused(range.context, instance, 1) == RKAU_OK);
+    range.update();
+    static_cast<void>(range.render(1024));
+    const double paused_at = range.position(instance);
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.update();
+    static_cast<void>(range.render(9600));
+    CHECK(range.position(instance) == paused_at);
+    REQUIRE(rkau_instance_set_paused(range.context, instance, 0) == RKAU_OK);
+    range.update();
+    // The rest of the sound from there, after the ramp of the resume.
+    const auto first = static_cast<std::size_t>(std::llround(paused_at * rate));
+    const std::vector<float> played = range.render(6000 - first);
+    const auto from = static_cast<std::ptrdiff_t>((first + 256) * 2);
+    const std::vector<float> rest(played.begin() + 512, played.end());
+    const std::vector<float> wanted(whole.begin() + from, whole.end());
+    CHECK(max_difference(rest, wanted) < range_tolerance);
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+void check_virtual_exit(std::string_view mode, bool has_ending) {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                             has_ending ? now_settings(mode, loop, "0.01")
+                                        : "loop = true\nloop_exit = 'now'\nload = '" +
+                                              std::string(mode) + "'");
+    REQUIRE(range.ok());
+    rkau_bus_id master = 0;
+    REQUIRE(rkau_bus_find(range.context, "master", 6, &master) == RKAU_OK);
+    REQUIRE(rkau_bus_set_volume(range.context, master, 0.0F) == RKAU_OK);
+    range.settle();
+    const rkau_instance instance = range.play_at(0.0);
+    static_cast<void>(range.render(512));
+    REQUIRE(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.update();
+    static_cast<void>(range.render(256));
+    if (has_ending) {
+        CHECK(range.position(instance) == (4321.0 + 256.0) / rate);
+        static_cast<void>(range.render(1423));
+    }
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
+void check_other_end(int updates, bool stops) {
+    const PlayedLoop loop{.start = 6000, .end = 30000};
+    RangeContext range("ramp.wav", ramp_wav(48000), loop_settings("stream", loop), small_blocks,
+                       no_change);
+    REQUIRE(range.ok());
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    const rkau_event_id event = range.event();
+    rkau_instance first = 0;
+    REQUIRE(rkau_event_play(range.context, event, &first) == RKAU_OK);
+    for (int count = 0; count < updates; ++count) {
+        range.update();
+    }
+    if (stops) {
+        CHECK(rkau_instance_stop(range.context, first, 0.0F) == RKAU_OK);
+    } else {
+        range.host.streams.fail_reads(true);
+        range.update();
+        range.host.streams.fail_reads(false);
+        range.settle();
+        static_cast<void>(rkau_instance_end_loop(range.context, first));
+        static_cast<void>(range.render(std::size_t{3} * 48000));
+        CHECK(range.state(first) == RKAU_INSTANCE_STATE_ENDED);
+    }
+    check_ending(range, loop, 48000);
+}
+
+void check_paused_exit(std::string_view mode) {
+    const PlayedLoop loop{.start = 1500, .end = 4321};
+    const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
+                             now_settings(mode, loop, "0.01"));
+    REQUIRE(range.ok());
+    const std::vector<float> whole = range.whole(6000);
+    const rkau_instance instance = range.play_at(0.0);
+    static_cast<void>(range.render(2048));
+    REQUIRE(rkau_instance_set_paused(range.context, instance, 1) == RKAU_OK);
+    range.update();
+    static_cast<void>(range.render(1024));
+    const double paused_at = range.position(instance);
+    REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
+    range.update();
+    static_cast<void>(range.render(1024));
+    CHECK(range.position(instance) == paused_at);
+    REQUIRE(rkau_instance_set_paused(range.context, instance, 0) == RKAU_OK);
+    range.update();
+    const std::vector<float> played = range.render(6000 - 4321);
+    // The ending, after the crossfade and the ramp of the resume.
+    const std::vector<float> rest(played.begin() + 1024, played.end());
+    const std::vector<float> wanted(whole.begin() + (std::ptrdiff_t{4321 + 512} * 2), whole.end());
+    CHECK(max_difference(rest, wanted) < range_tolerance);
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+}
+
 } // namespace
 
 TEST_CASE("loop ending: a sound in memory plays its last pass, then its ending, and ends") {
@@ -261,66 +398,13 @@ TEST_CASE("loop ending: an Ogg Vorbis file in memory plays its ending") {
 
 TEST_CASE("loop ending: a virtual instance leaves its loop and ends at the same time") {
     for (const std::string_view mode : {"decoded", "compressed"}) {
-        const PlayedLoop loop{.start = 1500, .end = 4321};
-        const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
-                                 loop_settings(mode, loop));
-        REQUIRE(range.ok());
-        const std::vector<float> whole = range.whole(6000);
-        rkau_bus_id master = 0;
-        REQUIRE(rkau_bus_find(range.context, "master", 6, &master) == RKAU_OK);
-        const rkau_instance instance = range.play_at(0.0);
-        static_cast<void>(range.render(512));
-        REQUIRE(rkau_bus_set_volume(range.context, master, 0.0F) == RKAU_OK);
-        range.settle();
-        static_cast<void>(range.render(1536));
-        REQUIRE(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
-        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
-        range.update();
-        // To frame 4608, which is in the ending.
-        static_cast<void>(range.render(2560));
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
-        CHECK(range.position(instance) == 4608.0 / rate);
-        // It sounds again in its ending, after the ramps.
-        REQUIRE(rkau_bus_set_volume(range.context, master, 1.0F) == RKAU_OK);
-        range.settle();
-        static_cast<void>(range.render(1024));
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
-        const std::vector<float> played = range.render(256);
-        const std::vector<float> wanted(whole.begin() + (std::ptrdiff_t{5632} * 2),
-                                        whole.begin() + (std::ptrdiff_t{5888} * 2));
-        CHECK(max_difference(played, wanted) < range_tolerance);
-        static_cast<void>(range.render(112));
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+        check_virtual_end(mode);
     }
 }
 
 TEST_CASE("loop ending: a paused instance leaves its loop after the resume") {
     for (const std::string_view mode : {"decoded", "compressed"}) {
-        const PlayedLoop loop{.start = 1500, .end = 4321};
-        const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
-                                 loop_settings(mode, loop));
-        REQUIRE(range.ok());
-        const std::vector<float> whole = range.whole(6000);
-        const rkau_instance instance = range.play_at(0.0);
-        static_cast<void>(range.render(2048));
-        REQUIRE(rkau_instance_set_paused(range.context, instance, 1) == RKAU_OK);
-        range.update();
-        static_cast<void>(range.render(1024));
-        const double paused_at = range.position(instance);
-        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
-        range.update();
-        static_cast<void>(range.render(9600));
-        CHECK(range.position(instance) == paused_at);
-        REQUIRE(rkau_instance_set_paused(range.context, instance, 0) == RKAU_OK);
-        range.update();
-        // The rest of the sound from there, after the ramp of the resume.
-        const auto first = static_cast<std::size_t>(std::llround(paused_at * rate));
-        const std::vector<float> played = range.render(6000 - first);
-        const auto from = static_cast<std::ptrdiff_t>((first + 256) * 2);
-        const std::vector<float> rest(played.begin() + 512, played.end());
-        const std::vector<float> wanted(whole.begin() + from, whole.end());
-        CHECK(max_difference(rest, wanted) < range_tolerance);
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+        check_paused_end(mode);
     }
 }
 
@@ -456,29 +540,9 @@ TEST_CASE("loop ending: a loop with no ending fades out at once") {
 }
 
 TEST_CASE("loop ending: a virtual instance goes to its ending at once") {
-    const PlayedLoop loop{.start = 1500, .end = 4321};
     for (const std::string_view mode : {"decoded", "compressed"}) {
         for (const bool has_ending : {true, false}) {
-            const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
-                                     has_ending ? now_settings(mode, loop, "0.01")
-                                                : "loop = true\nloop_exit = 'now'\nload = '" +
-                                                      std::string(mode) + "'");
-            REQUIRE(range.ok());
-            rkau_bus_id master = 0;
-            REQUIRE(rkau_bus_find(range.context, "master", 6, &master) == RKAU_OK);
-            REQUIRE(rkau_bus_set_volume(range.context, master, 0.0F) == RKAU_OK);
-            range.settle();
-            const rkau_instance instance = range.play_at(0.0);
-            static_cast<void>(range.render(512));
-            REQUIRE(range.state(instance) == RKAU_INSTANCE_STATE_VIRTUAL);
-            REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
-            range.update();
-            static_cast<void>(range.render(256));
-            if (has_ending) {
-                CHECK(range.position(instance) == (4321.0 + 256.0) / rate);
-                static_cast<void>(range.render(1423));
-            }
-            CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+            check_virtual_exit(mode, has_ending);
         }
     }
 }
@@ -591,7 +655,7 @@ TEST_CASE("loop ending: a stream plays the start of its ending while the host is
         rkau_context_update(range.context, 0.0F);
         rkau_context_render(range.context, played.data() + (frame * 2), 256);
     }
-    const auto ending = whole.begin() + (30000 * 2);
+    const auto ending = whole.begin() + (std::ptrdiff_t{30000} * 2);
     // The last block needs 2 frames that the ring did not get.
     CHECK(max_difference({played.begin(), played.end() - 512},
                          {ending, ending + (kept * 2) - 512}) < range_tolerance);
@@ -603,31 +667,9 @@ TEST_CASE("loop ending: a stream plays the start of its ending while the host is
 }
 
 TEST_CASE("loop ending: a stop or a failed read while a stream reads its ending") {
-    const PlayedLoop loop{.start = 6000, .end = 30000};
     for (int updates = 0; updates < 16; ++updates) {
         for (const bool stops : {true, false}) {
-            RangeContext range("ramp.wav", ramp_wav(48000), loop_settings("stream", loop),
-                               small_blocks, no_change);
-            REQUIRE(range.ok());
-            range.host.streams.set_mode(MemoryStreams::Mode::deferred);
-            const rkau_event_id event = range.event();
-            rkau_instance first = 0;
-            REQUIRE(rkau_event_play(range.context, event, &first) == RKAU_OK);
-            for (int count = 0; count < updates; ++count) {
-                range.update();
-            }
-            if (stops) {
-                CHECK(rkau_instance_stop(range.context, first, 0.0F) == RKAU_OK);
-            } else {
-                range.host.streams.fail_reads(true);
-                range.update();
-                range.host.streams.fail_reads(false);
-                range.settle();
-                static_cast<void>(rkau_instance_end_loop(range.context, first));
-                static_cast<void>(range.render(3 * 48000));
-                CHECK(range.state(first) == RKAU_INSTANCE_STATE_ENDED);
-            }
-            check_ending(range, loop, 48000);
+            check_other_end(updates, stops);
         }
     }
 }
@@ -710,8 +752,8 @@ TEST_CASE("loop ending: an instance that fades out after a stop stays in its loo
         for (std::size_t sample = 0; sample < wanted.size(); ++sample) {
             // With the fade in of played_part() for a start in the middle.
             const std::size_t frame = sample / 2;
-            const float in = std::min(static_cast<float>(frame + 1) / 240.0F, 1.0F);
-            wanted[sample] *= static_cast<float>(959 - frame) / 960.0F / in;
+            const float fade_in = std::min(static_cast<float>(frame + 1) / 240.0F, 1.0F);
+            wanted[sample] *= static_cast<float>(959 - frame) / 960.0F / fade_in;
         }
         CHECK(max_difference(range.render(960), wanted) < 1e-5F);
         static_cast<void>(range.render(1));
@@ -720,29 +762,7 @@ TEST_CASE("loop ending: an instance that fades out after a stop stays in its loo
 }
 
 TEST_CASE("loop ending: a paused instance crosses over to its ending after the resume") {
-    const PlayedLoop loop{.start = 1500, .end = 4321};
     for (const std::string_view mode : {"decoded", "compressed"}) {
-        const RangeContext range("line.wav", golden_bytes("input_adpcm_loop_stereo.wav"),
-                                 now_settings(mode, loop, "0.01"));
-        REQUIRE(range.ok());
-        const std::vector<float> whole = range.whole(6000);
-        const rkau_instance instance = range.play_at(0.0);
-        static_cast<void>(range.render(2048));
-        REQUIRE(rkau_instance_set_paused(range.context, instance, 1) == RKAU_OK);
-        range.update();
-        static_cast<void>(range.render(1024));
-        const double paused_at = range.position(instance);
-        REQUIRE(rkau_instance_end_loop(range.context, instance) == RKAU_OK);
-        range.update();
-        static_cast<void>(range.render(1024));
-        CHECK(range.position(instance) == paused_at);
-        REQUIRE(rkau_instance_set_paused(range.context, instance, 0) == RKAU_OK);
-        range.update();
-        const std::vector<float> played = range.render(6000 - 4321);
-        // The ending, after the crossfade and the ramp of the resume.
-        const std::vector<float> rest(played.begin() + 1024, played.end());
-        const std::vector<float> wanted(whole.begin() + ((4321 + 512) * 2), whole.end());
-        CHECK(max_difference(rest, wanted) < range_tolerance);
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+        check_paused_exit(mode);
     }
 }

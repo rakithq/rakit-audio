@@ -15,6 +15,7 @@
 #include "core/markers.hpp"
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
+#include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -848,7 +849,7 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
 }
 
 void EventStore::name_endings() noexcept {
-    for (Sound* sound : sounds_.span()) {
+    for (const Sound* sound : sounds_.span()) {
         for (StreamEnding* ending = sound->endings; ending != nullptr; ending = ending->next) {
             ending->named = false;
             has_unused_endings_ = true;

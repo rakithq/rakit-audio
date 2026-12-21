@@ -58,6 +58,7 @@ enum class LoopExit : std::uint8_t {
 
 // The longest crossfade of LoopExit::now.
 constexpr double max_loop_exit_fade_seconds = 1.0;
+constexpr double default_loop_exit_fade_seconds = 0.01;
 
 struct EventSettings {
     PickMode pick = PickMode::random;
@@ -72,7 +73,7 @@ struct EventSettings {
     // The loop points for all variants, in place of those of the sound files.
     std::optional<LoopPoints> loop_points;
     LoopExit loop_exit = LoopExit::pass_end;
-    double loop_exit_fade_seconds = 0.01;
+    double loop_exit_fade_seconds = default_loop_exit_fade_seconds;
     // From 0 to 255. Higher wins when all voices play.
     std::uint8_t priority = default_priority;
     // The most playing instances of the event, or 0 for no limit.
