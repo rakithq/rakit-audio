@@ -105,8 +105,9 @@ parts of the library in one window, with on-screen controls from
 [Rakit UI](https://github.com/rakithq/rakit-ui) and the debug data of the
 context: streamed music with a pause snapshot, footsteps with surface and
 speed parameters, a 3D source with Doppler, a hall reverb, dialog that ducks
-the music and shows subtitles from markers, and hot reload. The `samples`
-preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`, which downloads Rakit UI):
+the music and shows subtitles from markers, controls that play sound events,
+and hot reload. The `samples` preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`,
+which downloads Rakit UI):
 
 ```sh
 build/samples/samples/room/room

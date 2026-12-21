@@ -25,7 +25,7 @@
 static const double pi = 3.14159265358979323846;
 
 static const char* const meter_bus_names[ROOM_METERS] = {"master", "music",  "game", "steps",
-                                                         "world",  "dialog", "hall"};
+                                                         "world",  "dialog", "hall", "ui"};
 
 static void write_log(room_state* room, const char* text) {
     if (room->log != NULL) {
@@ -53,6 +53,11 @@ static void copy_text(char* out, size_t capacity, const char* text, size_t lengt
     out[length] = '\0';
 }
 
+/* Tells if `text` of `length` bytes is `expected`. */
+static bool is_text(const char* text, size_t length, const char* expected) {
+    return strlen(expected) == length && memcmp(text, expected, length) == 0;
+}
+
 static double clamp(double value, double low, double high) {
     return value < low ? low : (value > high ? high : value);
 }
@@ -68,16 +73,14 @@ static room_problem* find_problem(room_state* room, const char* source, size_t s
         room_problem* slot = &room->problems[index];
         if (!slot->used) {
             free_row = free_row == NULL ? slot : free_row;
-        } else if (strlen(slot->source) == source_length &&
-                   memcmp(slot->source, source, source_length) == 0) {
+        } else if (is_text(source, source_length, slot->source)) {
             return slot;
         }
     }
     return free_row;
 }
 
-/* Puts the first problem in the panel, with the number of the other files
- * that have one. */
+/* Puts the first problem in the panel, with the number of the others. */
 static void show_problems(room_state* room) {
     const room_problem* first = NULL;
     int others = 0;
@@ -98,7 +101,7 @@ static void show_problems(room_state* room) {
     } else {
         /* The text of the first problem gives room to the count. */
         snprintf(room->problem, sizeof(room->problem), "%.280s (and %d more %s)", first->text,
-                 others, others == 1 ? "file" : "files");
+                 others, others == 1 ? "problem" : "problems");
     }
 }
 
@@ -119,6 +122,10 @@ static void keep_problem(room_state* room, const char* source, size_t source_len
 
 /* The problem of the music: the stream stopped before the music ended. */
 static const char music_source[] = "music";
+/* The start of the source of a UI sound problem: room.css names an event that
+ * events.toml does not have. The name of the sound follows it, so each name
+ * has its own row. */
+static const char ui_sound_source[] = "UI sound ";
 
 /* ---- Start ---- */
 
@@ -612,6 +619,44 @@ void room_update(room_state* room, float delta_time) {
     }
 }
 
+/* ---- The sounds of the UI ---- */
+
+/* Rakit UI only gives the name of a sound. The room finds the event of that
+ * name at each sound, so a saved events.toml can add or remove events. An
+ * input gives a few sounds at most, so the search costs nothing that a player
+ * can notice. */
+void room_play_ui_sound(void* user_data, const rkui_sound* sound) {
+    room_state* room = user_data;
+    rkau_event_id event = 0;
+    char text[160];
+    char source[80];
+    size_t used;
+    /* A name of more than 60 bytes is cut in the panel and the log, but not
+     * inside a UTF-8 character: the bytes 10xxxxxx continue one. */
+    int shown = sound->name_length < 60 ? (int)sound->name_length : 60;
+    while (shown > 0 && (size_t)shown < sound->name_length &&
+           ((unsigned char)sound->name[shown] & 0xC0u) == 0x80u) {
+        --shown;
+    }
+    if (rkau_event_find(room->audio, sound->name, sound->name_length, &event) != RKAU_OK) {
+        snprintf(text, sizeof(text),
+                 "Warning: room.css names the sound \"%.*s\", but events.toml has no event with "
+                 "that name.",
+                 shown, sound->name);
+        snprintf(source, sizeof(source), "%s%.*s", ui_sound_source, shown, sound->name);
+        keep_problem(room, source, strlen(source), text);
+        ++room->file_problems;
+        write_log(room, text);
+        return;
+    }
+    check(room, rkau_event_play(room->audio, event, NULL), "play a UI sound");
+    used = strlen(room->ui_sounds);
+    snprintf(room->ui_sounds + used, sizeof(room->ui_sounds) - used, "%s%.*s", used == 0 ? "" : " ",
+             shown, sound->name);
+    snprintf(text, sizeof(text), "ui sound: %.*s", shown, sound->name);
+    write_log(room, text);
+}
+
 /* ---- Notifications and files ---- */
 
 void room_notify(void* user_data, const rkau_notification* notification) {
@@ -693,6 +738,9 @@ void room_show_problem(room_state* room, const char* source, size_t source_lengt
 
 void room_show_reload(room_state* room, const char* source, size_t source_length, int loaded) {
     char quoted[100];
+    /* Only these files can fix the name of a UI sound. */
+    const bool has_ui_sounds = is_text(source, source_length, "events.toml") ||
+                               is_text(source, source_length, ROOM_UI_FILES);
     size_t index;
     snprintf(room->reload_status, sizeof(room->reload_status), "%s %.*s",
              loaded ? "Loaded again:" : "Kept the old data of", (int)source_length, source);
@@ -702,9 +750,16 @@ void room_show_reload(room_state* room, const char* source, size_t source_length
     snprintf(quoted, sizeof(quoted), "'%.*s'", (int)source_length, source);
     for (index = 0; index < ROOM_PROBLEM_FILES; ++index) {
         room_problem* slot = &room->problems[index];
-        const bool same = strlen(slot->source) == source_length &&
-                          memcmp(slot->source, source, source_length) == 0;
-        if (loaded && slot->used && !slot->fresh && (same || strstr(slot->text, quoted) != NULL)) {
+        const bool same = is_text(source, source_length, slot->source);
+        /* A load does not report the problem of a UI sound, so that problem is
+         * always from before the load. It shows again at the next sound when
+         * the load did not fix it. */
+        const bool of_ui_sound =
+            strncmp(slot->source, ui_sound_source, sizeof(ui_sound_source) - 1) == 0;
+        const bool fixed = of_ui_sound
+                               ? has_ui_sounds
+                               : !slot->fresh && (same || strstr(slot->text, quoted) != NULL);
+        if (loaded && slot->used && fixed) {
             slot->used = false;
         }
         slot->fresh = false;

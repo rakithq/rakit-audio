@@ -1,7 +1,7 @@
 # The sound test room
 
 A tour of Rakit Audio in one window. The on-screen controls come from
-[Rakit UI](https://github.com/rakithq/rakit-ui) 0.1.1: only this sample uses
+[Rakit UI](https://github.com/rakithq/rakit-ui) 0.2.0: only this sample uses
 Rakit UI, the library does not. The debug data of the audio context is on
 the right.
 
@@ -9,7 +9,7 @@ the right.
 
 ## Build and run
 
-The room needs SDL3 3.2 or later. CMake downloads Rakit UI 0.1.1 and what it
+The room needs SDL3 3.2 or later. CMake downloads Rakit UI 0.2.0 and what it
 needs to build (HarfBuzz, FreeType, Wuffs and the Slang shader compiler).
 
 ```sh
@@ -41,6 +41,7 @@ and Enter and Space press the focused control. Esc quits.
 | Hall reverb | Hall | H | The `hall` snapshot fades in the `hall` bus, a reverb that the `game` and `dialog` buses send to. |
 | Dialog and ducking | Play the line | L | Six voice lines in one IMA ADPCM WAV file. The `dialog` bus ducks the music by 12 dB while it plays. |
 | Subtitles from markers | (bottom of the window) | | Each line is a region marker in the WAV file. The marker notifications show the name of the region as a subtitle, from the start of the region to its end. |
+| Sounds of the controls | Each button, checkbox and range | | A sound when the pointer goes onto a button, when Tab or an arrow key moves the focus, when a button or a checkbox goes down, when a checkbox changes and when a range changes. The `ui` bus plays them, so they do not stop in the pause. The keys of this table have no sound. |
 | Hot reload | Hot reload panel | | Save `events.toml`, `mix.toml`, `room.html` or `room.css` next to the program: the change applies at once. An event or mix file with an error, or an HTML file that cannot load, keeps the old data. The panel shows the problem with its file, line and column until that file loads again with no problem. Rakit UI applies a style sheet with mistakes and gives warnings for the parts that it cannot read. |
 | Debug data | Debug data panel | | Ten times in a second: the render time and load, a peak and RMS meter for each bus, the live instances with their bus, state, priority, loudness and distance, the pools, the memory and the counters (`rakit_audio_debug.h`). |
 
@@ -48,6 +49,34 @@ For example, play the drone (O), then open `events.toml` next to the program,
 set `volume_db = -12.0` in `[events.drone]` and save: the drone that plays
 gets quieter at once. Or set `amount_db = 24.0` in the `[[ducking]]` rule of
 `mix.toml`, save, and play the line (L).
+
+## The sounds of the controls
+
+![The sounds of the controls](../../docs/images/room-ui-sounds.gif)
+
+*The labels at the bottom right are the sound events that play.*
+
+Rakit UI plays no sound: it gives the name of a sound from the style sheet
+to a function of the game. The room plays the sound event with the same
+name:
+
+```css
+/* room.css */
+.button { -rk-sound-press: "ui_press"; }
+```
+
+```toml
+# events.toml
+[events.ui_press]
+sounds = ["sounds/ui_press.ogg"]
+bus = "ui"
+```
+
+`room_play_ui_sound` in `room.c` is the link: it finds the event by its name
+and plays it. `main.c` gives this function to Rakit UI in
+`rkui_context_desc.sounds`. A name with no event shows a problem in the hot
+reload panel. So you can change the sound of a control while the room runs:
+save another name in `room.css`, or another file or volume in `events.toml`.
 
 ## Other ways to run it
 
@@ -58,8 +87,9 @@ room --screenshot FILE [STEP]...
 
 `--auto` runs a tour of all parts but hot reload on a timer for 13 seconds
 with no window, then stops. It fails on an error or a warning in a file, a
-file that it cannot read, a failed call, or a dialog line that does not show
-all of its subtitles. The tests run it with the dummy audio driver of SDL3:
+file that it cannot read, a failed call, a dialog line that does not show
+all of its subtitles, or a control of the tour that does not play its
+sounds. The tests run it with the dummy audio driver of SDL3:
 `SDL_AUDIO_DRIVER=dummy room --auto`.
 
 `--screenshot` runs the steps with no window and saves the last frame to
@@ -77,9 +107,11 @@ room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
   loop. Its stream interface reads each block at once on the game thread; a
   game with large files reads them on a thread of its own.
 - `room.c`, `room.h`: the game side, with no SDL: the actions of the
-  controls, the logic of each frame, the marker notifications and the values
-  that the page shows.
+  controls, their sounds, the logic of each frame, the marker notifications
+  and the values that the page shows.
 - `problems_test.c`: a test of the problems that the hot reload panel shows.
+- `ui_sounds_test.c`: a test of the link from the names of the UI sounds to
+  the sound events.
 - `room.html`, `room.css`: the page of Rakit UI.
 - `events.toml`, `mix.toml`: the sound events and the mix.
 - `sounds/`: the sounds. They are all CC0; `sounds/CREDITS.txt` names each

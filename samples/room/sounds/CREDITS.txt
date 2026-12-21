@@ -31,3 +31,9 @@ dialog.wav
     Male/war_watch_my_back, Female/objective_achieved and
     Male/mission_completed (.ogg): joined with silence between them, as
     22,050 Hz mono IMA ADPCM, with a region marker for each line.
+
+ui_hover.ogg, ui_move.ogg, ui_press.ogg, ui_tick.ogg, ui_toggle.ogg
+    "Interface Sounds" by Kenney (www.kenney.nl), CC0 1.0
+    https://kenney.nl/assets/interface-sounds
+    Files Audio/tick_002, select_001, click_002, tick_004 and toggle_001
+    (.ogg), in this order, not changed.
