@@ -11,7 +11,7 @@ A named sound action that the game starts, for example "footstep". An event file
 _Avoid_: Cue, sound, effect
 
 **Event file**:
-A TOML file with one or more sound events, each in a table `[events.NAME]`. The paths of its sounds are relative to its folder.
+A TOML file with sound events, each in a table `[events.NAME]`, and pieces of music, each in a table `[music.NAME]`. The paths of its sounds are relative to its folder.
 _Avoid_: Sound bank, event bank
 
 **Event instance**:
@@ -78,10 +78,32 @@ _Avoid_: Outro, tail, release
 A message from the library to the game, delivered on the game thread inside the update: "ended", "marker reached" or "marker end".
 _Avoid_: Callback, event
 
+### Music
+
+**Piece of music**:
+Music with one tempo and one or more sections, in a table `[music.NAME]` of an event file. A context plays one piece at a time.
+_Avoid_: Song, track, score, playlist
+
+**Section**:
+A part of a piece of music with a length in bars, for example "calm" or "battle". It repeats until the game asks for another one, or plays once.
+_Avoid_: Segment, music state, part
+
+**Layer**:
+One sound file of a section. All layers of a section start in the same frame and stay together, and each one has its own volume.
+_Avoid_: Stem, track, channel
+
+**Beat**:
+The unit of time of a piece of music. The tempo gives the beats per minute.
+_Avoid_: Tick, pulse
+
+**Bar**:
+A group of beats, 4 by default. The length of a section is a number of bars.
+_Avoid_: Measure
+
 ### Mix
 
 **Voice**:
-One sound file that the mixer plays now. An event instance can have more than one voice.
+One sound file that the mixer plays now, for an event instance or for a layer of the music.
 _Avoid_: Channel, source
 
 **Virtual voice**:
@@ -231,6 +253,7 @@ _Avoid_: CPU percent, DSP usage
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
 - An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
 - A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
+- A **Piece of music** has one or more **Sections**, and a **Section** has one to eight **Layers**; each **Layer** that plays has one **Voice**
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
 - A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**
 - A **Snapshot** and a **Ducking** rule change **Bus** values over time; active **Snapshots** apply in priority order
