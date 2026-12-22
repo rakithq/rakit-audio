@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,6 +80,11 @@ class MusicContext {
         host.files.add(name, bytes);
         host.streams.add(name, bytes);
     }
+    // Puts `bytes` in the file `name` and tells the context.
+    rkau_result change(const std::string& name, const std::string& bytes) {
+        add(name, bytes);
+        return rkau_file_changed(context, name.data(), name.size());
+    }
     rkau_result load(std::string_view toml, const std::string& path = "events.toml") {
         host.files.add(path, std::string(toml));
         return rkau_event_file_load(context, path.data(), path.size());
@@ -120,18 +126,19 @@ class MusicContext {
             update();
         }
     }
+    // One update and 10 ms of the left channel, with no complete reads.
+    [[nodiscard]] std::vector<float> late_frame() const {
+        CHECK(rkau_context_update(context, 0.01F) == RKAU_OK);
+        std::vector<float> left(game_frame);
+        render_block(left);
+        return left;
+    }
     // Renders the left channel of `frames` frames, with an update after each
     // game frame of 10 ms.
     [[nodiscard]] std::vector<float> render(std::size_t frames) {
-        constexpr std::size_t game_frame = 480;
         std::vector<float> left(frames);
-        std::vector<float> block(game_frame * 2);
         for (std::size_t first = 0; first < frames; first += game_frame) {
-            const std::size_t count = std::min(game_frame, frames - first);
-            rkau_context_render(context, block.data(), static_cast<std::uint32_t>(count));
-            for (std::size_t frame = 0; frame < count; ++frame) {
-                left[first + frame] = block[frame * 2];
-            }
+            render_block(std::span(left).subspan(first, std::min(game_frame, frames - first)));
             update(0.01F);
         }
         return left;
@@ -139,18 +146,19 @@ class MusicContext {
 
     TestHost host;
     rkau_context* context = nullptr;
-};
 
-// The largest step between two samples that follow each other: a click is a
-// large one.
-inline float largest_step(const std::vector<float>& samples) {
-    float largest = 0.0F;
-    for (std::size_t index = 1; index < samples.size(); ++index) {
-        largest = std::max(largest, samples[index] > samples[index - 1]
-                                        ? samples[index] - samples[index - 1]
-                                        : samples[index - 1] - samples[index]);
+  private:
+    static constexpr std::size_t game_frame = 480;
+
+    // Renders at most one game frame, and gives its left channel.
+    void render_block(std::span<float> left) const {
+        std::vector<float> block(left.size() * 2);
+        CHECK(rkau_context_render(context, block.data(), static_cast<std::uint32_t>(left.size())) ==
+              RKAU_OK);
+        for (std::size_t frame = 0; frame < left.size(); ++frame) {
+            left[frame] = block[frame * 2];
+        }
     }
-    return largest;
-}
+};
 
 } // namespace rakit::test

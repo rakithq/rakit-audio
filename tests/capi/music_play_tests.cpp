@@ -9,6 +9,7 @@
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
 #include "test_host.hpp"
+#include "tone_measure.hpp"
 #include "wav_bytes.hpp"
 
 #include <algorithm>
@@ -304,12 +305,8 @@ TEST_CASE("the layers wait for the stream that is ready last") {
     // The host completes one read for each update.
     std::vector<float> samples;
     for (int count = 0; count < 40; ++count) {
-        std::vector<float> block(std::size_t{480} * 2);
-        rkau_context_update(context.get(), 0.01F);
-        rkau_context_render(context.get(), block.data(), 480);
-        for (std::size_t frame = 0; frame < 480; ++frame) {
-            samples.push_back(block[frame * 2]);
-        }
+        const std::vector<float> block = context.late_frame();
+        samples.insert(samples.end(), block.begin(), block.end());
         context.host.streams.complete_reads(1);
     }
     const auto start = std::ranges::find_if(samples, [](float sample) { return sample != 0.0F; });
@@ -375,6 +372,36 @@ TEST_CASE("the music starts again while the last one fades out") {
     CHECK(rakit::test::peak(context.render(1000)) == 0.0F);
 }
 
+TEST_CASE("music that is stopped before it starts plays with the next call") {
+    for (const std::string_view mode : load_modes) {
+        MusicContext context;
+        context.add("one.wav", constant_wav(0.25, section_length));
+        REQUIRE(context.load(piece("fight", load_key(mode)) +
+                             section("fight", "calm", layer("one.wav"))) == RKAU_OK);
+        REQUIRE(context.play() == RKAU_OK);
+        REQUIRE(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+        REQUIRE(context.play() == RKAU_OK);
+        context.settle();
+        CHECK(context.render(1000).back() == 0.25F);
+    }
+}
+
+TEST_CASE("music whose bus stops while its files open plays with the next call") {
+    MusicContext context;
+    context.add("one.wav", constant_wav(0.25, section_length));
+    REQUIRE(context.load(piece("fight", load_key("stream")) +
+                         section("fight", "calm", layer("one.wav"))) == RKAU_OK);
+    context.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(context.play() == RKAU_OK);
+    CHECK(rakit::test::peak(context.late_frame()) == 0.0F);
+    rkau_bus_id master = 0;
+    REQUIRE(rkau_bus_find(context.get(), "master", 6, &master) == RKAU_OK);
+    REQUIRE(rkau_bus_stop_all(context.get(), master, 0.0F) == RKAU_OK);
+    REQUIRE(context.play() == RKAU_OK);
+    context.settle();
+    CHECK(context.render(1000).back() == 0.25F);
+}
+
 TEST_CASE("a play of the section that plays does nothing") {
     MusicContext context;
     context.add("ramp.wav", ramp_wav(section_length));
@@ -402,11 +429,29 @@ TEST_CASE("another section follows the one that plays, which fades out") {
     REQUIRE(context.play("battle") == RKAU_OK);
     context.update();
     const std::vector<float> change = context.render(4800);
-    CHECK(std::abs(change.front() - 0.25F - ramp_at(0)) < tolerance);
+    // The fade starts with the first frame of the new section.
+    CHECK(change.front() < 0.25F + ramp_at(0));
+    CHECK(std::abs(change.front() - 0.25F - ramp_at(0)) < 0.0001F);
     CHECK(largest_step(change) < 0.0002F);
     // The fade takes 0.4 seconds.
     static_cast<void>(context.render(19200));
     CHECK(max_difference(context.render(100), ramp_from(0, 100)) < tolerance);
+}
+
+TEST_CASE("the fade of the old section starts with the new section, in one update") {
+    MusicContext context;
+    context.add("one.wav", constant_wav(0.25, section_length));
+    context.add("two.wav", constant_wav(0.5, section_length));
+    context.start(piece("fight") + section("fight", "calm", layer("one.wav")) +
+                  section("fight", "battle", layer("two.wav")));
+    static_cast<void>(context.render(480));
+    REQUIRE(context.play("battle") == RKAU_OK);
+    context.update();
+    // 0.4 seconds with no update of the game.
+    std::vector<float> block(std::size_t{19200} * 2);
+    REQUIRE(rkau_context_render(context.get(), block.data(), 19200) == RKAU_OK);
+    CHECK(block.front() > 0.7F);
+    CHECK(std::abs(block.back() - 0.5F) < 0.0001F);
 }
 
 TEST_CASE("the last play wins while the files of another section are not ready") {
@@ -419,24 +464,18 @@ TEST_CASE("the last play wins while the files of another section are not ready")
                   section("fight", "win", layer("ramp.wav")));
     static_cast<void>(context.render(1000));
     context.host.streams.set_mode(MemoryStreams::Mode::deferred);
-    const auto late_frame = [&context] {
-        rkau_context_update(context.get(), 0.01F);
-        std::vector<float> block(std::size_t{480} * 2);
-        rkau_context_render(context.get(), block.data(), 480);
-        return block;
-    };
     // The old section plays on, and a call for it cancels the other one.
     REQUIRE(context.play("battle") == RKAU_OK);
-    CHECK(late_frame().back() == 0.25F);
+    CHECK(context.late_frame().back() == 0.25F);
     REQUIRE(context.play("calm") == RKAU_OK);
-    CHECK(late_frame().back() == 0.25F);
+    CHECK(context.late_frame().back() == 0.25F);
     context.settle();
     CHECK(context.render(4800).back() == 0.25F);
     // Only the section of the last call starts.
     REQUIRE(context.play("battle") == RKAU_OK);
-    CHECK(late_frame().back() == 0.25F);
+    CHECK(context.late_frame().back() == 0.25F);
     REQUIRE(context.play("win") == RKAU_OK);
-    CHECK(late_frame().back() == 0.25F);
+    CHECK(context.late_frame().back() == 0.25F);
     context.settle();
     static_cast<void>(context.render(section_length));
     CHECK(max_difference(context.render(1000), looped_ramp(1000, section_length, 1.0F)) <

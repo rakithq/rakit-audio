@@ -28,13 +28,18 @@ std::expected<void, Error> MusicPlayer::play(const MusicStore& store, std::uint3
         return std::unexpected(section.error());
     }
     take_started();
-    if (next_.is(piece_id, (*section)->id)) {
+    // A stop can end a play before the next update sees it.
+    const auto plays = [&](const Play& play) noexcept {
+        return play.is(piece_id, (*section)->id) && instances_->plays_music(play.group);
+    };
+    if (plays(next_)) {
         return {};
     }
-    if (current_.is(piece_id, (*section)->id) && instances_->plays_music(current_.group)) {
-        if (next_.group != 0) {
-            instances_->stop_music(std::exchange(next_, Play()).group, 0);
-        }
+    // The last call wins, also when the pools have no room for its section.
+    if (next_.group != 0) {
+        instances_->stop_music(std::exchange(next_, Play()).group, 0);
+    }
+    if (plays(current_)) {
         return {};
     }
     // 0 is the group of an instance with no music.
@@ -69,20 +74,28 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                                                      const MusicSection& section,
                                                      const Play& play) noexcept {
     // All layers or none: a section with a part of its layers is not the
-    // section that the composer made.
+    // section that the composer made. An empty file plays nothing, and must
+    // not tell the sample rate of the section.
     const std::span<const MusicLayer> layers = store.layers(section);
     std::uint32_t streams = 0;
     std::uint32_t decoders = 0;
+    std::uint32_t count = 0;
     for (const MusicLayer& layer : layers) {
+        if (is_empty(*layer.sound)) {
+            continue;
+        }
+        ++count;
         const SourceKind kind = layer.sound->data.kind;
         streams += kind == SourceKind::stream ? 1U : 0U;
         decoders += needs_decoder(kind) ? 1U : 0U;
     }
-    if (streams > sources_->free_streams() ||
-        !instances_->has_room_for_music(static_cast<std::uint32_t>(layers.size()), decoders)) {
+    if (streams > sources_->free_streams() || !instances_->has_room_for_music(count, decoders)) {
         return std::unexpected(Error::pool_full);
     }
     for (const MusicLayer& layer : layers) {
+        if (is_empty(*layer.sound)) {
+            continue;
+        }
         const std::expected<SourceTicket, Error> source = sources_->reserve(layer.sound->data);
         if (!source) {
             return std::unexpected(source.error());
@@ -106,7 +119,12 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                 },
             .fade_out_frames = fade_out_frames_,
             .curve = CurveValues(),
-            .music = MusicPlace{.group = play.group, .piece = play.piece},
+            .music =
+                MusicPlace{
+                    .group = play.group,
+                    .piece = play.piece,
+                    .bus_load_number = piece.bus_load_number,
+                },
         };
         apply_curve_values(start.voice, start.curve);
         instances_->play(InstancePool::PlayPlan(), start, InstanceParams(), *source);

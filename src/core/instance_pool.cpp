@@ -202,13 +202,6 @@ bool InstancePool::has_room_for_music(std::uint32_t layers, std::uint32_t decode
            decoders <= limits_.decoders - fixed_decoder_count_;
 }
 
-void InstancePool::open_music(std::uint32_t group) noexcept {
-    if (opening_group_ != 0) {
-        stop_music(opening_group_, 0);
-    }
-    opening_group_ = group;
-}
-
 bool InstancePool::plays_music(std::uint32_t group) const noexcept {
     return std::ranges::any_of(instances_, [group](const Instance& instance) noexcept {
         return instance.phase == InstancePhase::playing && is_music(instance) &&
@@ -277,6 +270,8 @@ void InstancePool::send_music_start() noexcept {
         }
     }
     opening_group_ = 0;
+    // The fades start with the new section, not one update later.
+    send_pending();
 }
 
 std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_t fade_frames,
@@ -628,6 +623,11 @@ void InstancePool::update(double time, bool send, std::span<const float> bus_gai
     if (!send_losers()) {
         return;
     }
+    send_pending();
+    send_music_start();
+}
+
+void InstancePool::send_pending() noexcept {
     // A walk over the pending list that keeps the instances that wait.
     std::uint32_t previous = no_index;
     std::uint32_t index = first_pending_;
@@ -654,7 +654,6 @@ void InstancePool::update(double time, bool send, std::span<const float> bus_gai
         instance.in_pending = false;
         index = next;
     }
-    send_music_start();
 }
 
 std::uint64_t InstancePool::step_of(const Instance& instance) const noexcept {

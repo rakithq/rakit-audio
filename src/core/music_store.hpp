@@ -63,6 +63,9 @@ struct Piece {
     // The index of the bus in the bus graph, which the context sets from the
     // bus name.
     std::uint32_t bus = 0;
+    // The load that gave the piece its bus name: music that plays stays on the
+    // bus of its start when a later load gives another name.
+    std::uint32_t bus_load_number = 0;
     // The sections: `section_count` items of the section list of the store
     // from `first_section`, in file order. The first one is the start section.
     std::uint32_t first_section = 0;

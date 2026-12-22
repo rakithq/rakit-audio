@@ -10,9 +10,9 @@
 #include "range_context.hpp"
 #include "reload_support.hpp"
 #include "test_host.hpp"
-#include "wav_bytes.hpp"
 #include "wav_chunks.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -81,18 +81,6 @@ std::uint64_t underruns(const MusicContext& context) {
     counters.struct_size = sizeof(counters);
     CHECK(rkau_debug_get_counters(context.get(), &counters) == RKAU_OK);
     return counters.stream_underruns;
-}
-
-// One update and 10 ms of output, with no complete reads.
-std::vector<float> late_frame(const MusicContext& context) {
-    CHECK(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
-    std::vector<float> block(std::size_t{480} * 2);
-    CHECK(rkau_context_render(context.get(), block.data(), 480) == RKAU_OK);
-    std::vector<float> left(480);
-    for (std::size_t frame = 0; frame < left.size(); ++frame) {
-        left[frame] = block[frame * 2];
-    }
-    return left;
 }
 
 } // namespace
@@ -204,6 +192,24 @@ TEST_CASE("a section starts only when the pools have room for all of its layers"
     full("stream", [](rkau_context_desc& desc) { desc.max_streams = 2; });
 }
 
+TEST_CASE("a section that waits does not start when the last call has no room") {
+    MusicContext context([](rkau_context_desc& desc) { desc.max_streams = 3; });
+    context.add("one.wav", constant_wav(0.25, section_length));
+    context.add("two.wav", constant_wav(0.5, section_length));
+    context.add("ramp.wav", ramp_wav(section_length));
+    context.start(piece("fight", load_key("stream")) +
+                  section("fight", "calm", "{ sound = 'one.wav' }") +
+                  section("fight", "battle", "{ sound = 'two.wav' }") +
+                  section("fight", "win", "{ sound = 'ramp.wav' }, { sound = 'ramp.wav' }"));
+    REQUIRE(context.play("battle") == RKAU_OK);
+    CHECK(context.play("win") == RKAU_ERROR_POOL_FULL);
+    context.settle();
+    const std::vector<float> played = context.render(24000);
+    CHECK(std::ranges::all_of(played, [](float sample) { return sample == 0.25F; }));
+    // The section that waited gave its stream back.
+    CHECK(context.play("win") == RKAU_OK);
+}
+
 TEST_CASE("the music takes the decoders of the sounds of the game") {
     MusicContext context([](rkau_context_desc& desc) { desc.max_decoders = 2; });
     context.add("tone.ogg", golden_bytes("input_vorbis_tone_mono.ogg"));
@@ -236,7 +242,7 @@ TEST_CASE("a layer whose stream is late is silent and then in its place again") 
         std::size_t place = 0;
         bool silent = false;
         for (int count = 0; count < late_frames; ++count, place += 480) {
-            const std::vector<float> played = late_frame(context);
+            const std::vector<float> played = context.late_frame();
             const std::vector<float> wanted = ramps_from(place, 480);
             for (std::size_t frame = 0; frame < played.size(); ++frame) {
                 const bool zero = played[frame] == 0.0F;
@@ -251,6 +257,22 @@ TEST_CASE("a layer whose stream is late is silent and then in its place again") 
         static_cast<void>(context.render(9600));
         place += 9600;
         CHECK(max_difference(context.render(60000), ramps_from(place, 60000)) < tolerance);
+    }
+}
+
+TEST_CASE("a late layer with a high sample rate comes back in its place") {
+    for (const std::uint32_t times : {4U, 8U}) {
+        MusicContext context;
+        context.add("fast.wav", constant_wav(0.25, section_length * times, 48000 * times));
+        context.start(piece("fight", load_key("stream")) +
+                      section("fight", "calm", "{ sound = 'fast.wav' }"));
+        context.host.streams.set_mode(MemoryStreams::Mode::deferred);
+        for (int count = 0; count < 40; ++count) {
+            static_cast<void>(context.late_frame());
+        }
+        CHECK(underruns(context) >= 1);
+        static_cast<void>(context.render(48000));
+        CHECK(std::abs(context.render(480).back() - 0.25F) < tolerance);
     }
 }
 
@@ -270,13 +292,7 @@ TEST_CASE("a layer whose reads fail does not stop the others") {
 TEST_CASE("a stream with another sample rate than the first layer does not play") {
     MusicContext context;
     context.add("ramp.wav", ramp_wav(section_length));
-    context.add("long.wav", rakit::test::make_wav(
-                                rakit::test::WavSpec{
-                                    .encoding = rakit::test::WavEncoding::float32,
-                                    .channel_count = 1,
-                                    .sample_rate = 44100,
-                                },
-                                std::vector<double>(44100, 0.5)));
+    context.add("long.wav", constant_wav(0.5, 44100, 44100));
     context.start(ramps("stream"));
     std::vector<float> wanted = ramps_from(0, 30000);
     for (float& sample : wanted) {
@@ -403,7 +419,7 @@ TEST_CASE("the music starts a ducking rule only when it plays") {
     context.host.streams.set_mode(MemoryStreams::Mode::deferred);
     REQUIRE(context.play() == RKAU_OK);
     int waits = 0;
-    while (std::abs(late_frame(context).back() - 0.25F) < 0.001F && waits < 100) {
+    while (std::abs(context.late_frame().back() - 0.25F) < 0.001F && waits < 100) {
         ++waits;
         context.host.streams.complete_reads(1);
     }
@@ -411,7 +427,7 @@ TEST_CASE("the music starts a ducking rule only when it plays") {
     CHECK(waits > 1);
     const std::vector<rkau_debug_voice> voices = debug_voices(context);
     REQUIRE(voices.size() == 3);
-    static_cast<void>(late_frame(context));
+    static_cast<void>(context.late_frame());
     for (const rkau_debug_voice& voice : voices) {
         double seconds = 0.0;
         CHECK(rkau_instance_get_play_position(context.get(), voice.instance, &seconds) == RKAU_OK);
@@ -451,17 +467,47 @@ TEST_CASE("a render after a long delay decodes only a short part of the music") 
                   "[music.fight.sections.calm]\nbars = 5\nlayers = [{ sound = 'music.tst' }]\n");
     context.host.streams.set_mode(MemoryStreams::Mode::deferred);
     while (underruns(context) == 0) {
-        static_cast<void>(late_frame(context));
+        static_cast<void>(context.late_frame());
     }
     for (int count = 0; count < 300; ++count) {
-        static_cast<void>(late_frame(context));
+        static_cast<void>(context.late_frame());
     }
     // The render of 480 frames after the reads.
     context.host.streams.complete_reads();
     decoder.decoded_frames = 0;
-    static_cast<void>(late_frame(context));
+    static_cast<void>(context.late_frame());
     CHECK(decoder.decoded_frames > 0);
     CHECK(decoder.decoded_frames < 8192);
+}
+
+TEST_CASE("the music goes back to its bus when the bus is in the mix again") {
+    MusicContext context;
+    context.add("one.wav", constant_wav(0.25, section_length));
+    const std::string layers = section("fight", "calm", "{ sound = 'one.wav' }");
+    REQUIRE(context.load_mix("[bus.music]\nvolume_db = -96\n[bus.other]\n") == RKAU_OK);
+    context.start(piece("fight", "load = 'decoded'\nbus = 'music'\n") + layers);
+    const auto level = [&context] {
+        static_cast<void>(context.render(9600));
+        return context.render(480).back();
+    };
+    CHECK(level() < 0.0001F);
+    // A change of the event file that keeps the bus does not count.
+    CHECK(context.change("events.toml",
+                         piece("fight", "load = 'decoded'\nbus = 'music'\nvolume_db = -1\n") +
+                             layers) == RKAU_OK);
+    CHECK(context.change("mix.toml", "[bus.musik]\nvolume_db = -96\n[bus.other]\n") == RKAU_OK);
+    CHECK(level() == 0.25F);
+    CHECK(context.change("mix.toml", "[bus.music]\nvolume_db = -96\n[bus.other]\n") == RKAU_OK);
+    CHECK(level() < 0.0001F);
+    // Another bus of the piece counts from its next start on.
+    CHECK(context.change("events.toml",
+                         piece("fight", "load = 'decoded'\nbus = 'other'\n") + layers) == RKAU_OK);
+    CHECK(context.change("mix.toml", "[bus.other]\n[bus.music]\nvolume_db = -96\n") == RKAU_OK);
+    CHECK(level() < 0.0001F);
+    REQUIRE(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+    REQUIRE(context.play() == RKAU_OK);
+    context.update();
+    CHECK(level() == 0.25F);
 }
 
 TEST_CASE("the music plays on over a reload of the mix") {

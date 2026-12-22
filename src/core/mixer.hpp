@@ -395,9 +395,10 @@ class Mixer {
     // Counts an underrun once for each time that a stream voice has no data.
     void underrun(Voice& voice) noexcept;
     // True when a voice of a group, whose stream had a long delay, made
-    // `reads` reads in this block that only move it on. The limit keeps the
-    // render call short.
-    [[nodiscard]] static bool moved_enough(const Voice& voice, std::uint32_t reads) noexcept;
+    // `reads` reads in this block of `frames` frames that only move it on. The
+    // limit keeps the render call short.
+    [[nodiscard]] static bool moved_enough(const Voice& voice, std::uint32_t reads,
+                                           std::uint32_t frames) noexcept;
     // Moves the fades of a voice over the `silent_frames` that it does not
     // play, and the play position of a voice of a group.
     void skip_frames(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;

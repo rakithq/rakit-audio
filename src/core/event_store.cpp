@@ -384,6 +384,19 @@ std::expected<void, Error> EventStore::make_music(std::uint32_t file,
     return {};
 }
 
+namespace {
+
+// True when `sound` cannot play with `layers`, the layers of its section: the
+// first one that is not empty tells the sample rate.
+bool has_other_rate(const Sound& sound, std::span<const MusicLayer> layers) noexcept {
+    const auto first = std::ranges::find_if(
+        layers, [](const MusicLayer& layer) noexcept { return !is_empty(*layer.sound); });
+    return !is_empty(sound) && first != layers.end() &&
+           length_of(first->sound->data).sample_rate != length_of(sound.data).sample_rate;
+}
+
+} // namespace
+
 std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadMode mode,
                                                  const data::LayerDefinition& definition,
                                                  MusicSection& section, Fresh& fresh,
@@ -400,21 +413,12 @@ std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadM
         return {};
     }
     if (sound->data.kind != SourceKind::stream) {
-        // A stream reads its header when it plays.
+        // A stream reads its header when it plays. A layer with another rate
+        // stays in the list: it can play after a change of its file.
         const SoundLength length = length_of(sound->data);
-        if (section.layer_count > 0 &&
-            length_of(fresh.music.layers[section.first_layer].sound->data).sample_rate !=
-                length.sample_rate) {
-            sink.report(Severity::warning, position,
-                        MessageBuilder()
-                            .append("the sound file '")
-                            .append(sound->path())
-                            .append("' has ")
-                            .append(other_layer_rate_text)
-                            .view());
-            return {};
-        }
-        if (length.frame_count < section_frames(section.seconds(), length.sample_rate)) {
+        if (has_other_rate(*sound, fresh.music.layers.span().subspan(section.first_layer))) {
+            report_other_layer_rate(*sound, position, sink);
+        } else if (length.frame_count < section_frames(section.seconds(), length.sample_rate)) {
             report_problem_text(*sound, LoopProblem::shorter_than_section, position, sink);
         }
     }
@@ -895,7 +899,7 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
             layer.sound = sound;
         }
     }
-    report_short_layers(*sound, sink);
+    report_layer_problems(*sound, sink);
     for (MissingSound& missing : lists_.missing.span()) {
         if (missing.sound == old) {
             missing.sound = sound;
@@ -1005,10 +1009,10 @@ void EventStore::release_ending(StreamEnding* ending) const noexcept {
 
 std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view event_file,
                                                             data::LoadMode mode,
-                                                            const data::SoundDefinition& variant,
+                                                            const data::SoundDefinition& definition,
                                                             const DiagnosticSink& sink) noexcept {
     if (mode == data::LoadMode::stream && !settings_.streams->available()) {
-        sink.report(Severity::warning, variant.position,
+        sink.report(Severity::warning, definition.position,
                     "the load mode 'stream' needs a stream interface; the sound loads with "
                     "the mode 'compressed'");
         mode = data::LoadMode::compressed;
@@ -1016,7 +1020,7 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     // The key is the mode, then the sound path relative to the folder of
     // the event file.
     const std::string_view folder = event_file.substr(0, folder_length(event_file));
-    const std::size_t size = 1 + folder.size() + variant.path.size();
+    const std::size_t size = 1 + folder.size() + definition.path.size();
     const std::expected<char*, Error> joined =
         allocator_.allocate_array<char>(size, RKAU_MEMORY_TAG_TEMPORARY);
     if (!joined) {
@@ -1024,7 +1028,7 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     }
     (*joined)[0] = mode_key(mode);
     std::memcpy(*joined + 1, folder.data(), folder.size());
-    std::memcpy(*joined + 1 + folder.size(), variant.path.data(), variant.path.size());
+    std::memcpy(*joined + 1 + folder.size(), definition.path.data(), definition.path.size());
     const std::string_view key(*joined, size);
     const auto release_joined = [&] noexcept {
         allocator_.deallocate_array(*joined, size, RKAU_MEMORY_TAG_TEMPORARY);
@@ -1061,9 +1065,9 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     }
     release_joined();
     if (sound->problem == SoundProblem::none) {
-        report_marker_problems(*sound, variant.position, sink);
+        report_marker_problems(*sound, definition.position, sink);
     } else {
-        report_problem(*sound, variant.position, {}, sink);
+        report_problem(*sound, definition.position, {}, sink);
     }
     return sound;
 }
@@ -1202,23 +1206,45 @@ void EventStore::report_loop_problem(const Sound& sound, const EventSettings& se
     }
 }
 
-void EventStore::report_short_layers(const Sound& sound,
-                                     const DiagnosticSink& sink) const noexcept {
+void EventStore::report_layer_problems(const Sound& sound,
+                                       const DiagnosticSink& sink) const noexcept {
     if (sound.data.kind == SourceKind::stream) {
         return;
     }
     const SoundLength length = length_of(sound.data);
+    bool reported = false;
     for (const Piece& piece : music_.pieces()) {
         for (const MusicSection& section : music_.sections(piece)) {
-            if (std::ranges::contains(music_.layers(section), &sound, &MusicLayer::sound) &&
+            const std::span<const MusicLayer> layers = music_.layers(section);
+            // One section is enough for a file of many sections.
+            if (reported || !std::ranges::contains(layers, &sound, &MusicLayer::sound)) {
+                continue;
+            }
+            // The changed layer can be the one that tells the rate.
+            for (const MusicLayer& layer : layers) {
+                if (has_other_rate(*layer.sound, layers)) {
+                    report_other_layer_rate(*layer.sound, SourcePosition(), sink);
+                    reported = true;
+                }
+            }
+            if (!has_other_rate(sound, layers) &&
                 length.frame_count < section_frames(section.seconds(), length.sample_rate)) {
-                // One warning is enough for a file of many sections.
                 report_problem_text(sound, LoopProblem::shorter_than_section, SourcePosition(),
                                     sink);
-                return;
+                reported = true;
             }
         }
     }
+}
+
+void EventStore::report_other_layer_rate(const Sound& sound, SourcePosition position,
+                                         const DiagnosticSink& sink) noexcept {
+    MessageBuilder message;
+    message.append("the sound file '")
+        .append(sound.path())
+        .append("' has ")
+        .append(other_layer_rate_text);
+    sink.report(Severity::warning, position, message.view());
 }
 
 void EventStore::report_problem_text(const Sound& sound, LoopProblem problem,

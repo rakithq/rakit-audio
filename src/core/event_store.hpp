@@ -188,6 +188,12 @@ struct Event {
     data::SpatialDefinition spatial;
 };
 
+// True for a sound file with no frames. The length of a stream is not known
+// before it opens.
+[[nodiscard]] inline bool is_empty(const Sound& sound) noexcept {
+    return sound.data.kind != SourceKind::stream && length_of(sound.data).frame_count == 0;
+}
+
 // A sound that an event file names and that cannot play. Its event file
 // loads again when the sound file changes.
 struct MissingSound {
@@ -488,11 +494,12 @@ class EventStore {
     void release_unused_endings(Sound& sound) const noexcept;
     void release_ending(StreamEnding* ending) const noexcept;
 
-    // The sound of `variant` of the event file at `event_file`. Gives a
+    // The sound of `definition` of the event file at `event_file`. Gives a
     // warning for a sound with a problem, which cannot play.
     [[nodiscard]] std::expected<Sound*, Error>
     find_or_load_sound(std::string_view event_file, data::LoadMode mode,
-                       const data::SoundDefinition& variant, const DiagnosticSink& sink) noexcept;
+                       const data::SoundDefinition& definition,
+                       const DiagnosticSink& sink) noexcept;
     // Reads the sound with `key` (mode and path) into `sound`. A file that
     // the host cannot give or the decoder does not take sets the problem of
     // the sound; only Error::out_of_memory fails.
@@ -527,9 +534,11 @@ class EventStore {
     // `settings` are bad.
     static void report_loop_problem(const Sound& sound, const EventSettings& settings,
                                     SourcePosition position, const DiagnosticSink& sink) noexcept;
-    // Gives a warning when `sound` is a layer of a section and too short for
-    // it.
-    void report_short_layers(const Sound& sound, const DiagnosticSink& sink) const noexcept;
+    // Gives a warning when a section with the changed layer `sound` has a layer
+    // that it plays without, or when `sound` is too short for it.
+    void report_layer_problems(const Sound& sound, const DiagnosticSink& sink) const noexcept;
+    static void report_other_layer_rate(const Sound& sound, SourcePosition position,
+                                        const DiagnosticSink& sink) noexcept;
     // Gives the warning about `problem` of `sound` (loop_problem_text()).
     static void report_problem_text(const Sound& sound, LoopProblem problem,
                                     SourcePosition position, const DiagnosticSink& sink) noexcept;

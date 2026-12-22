@@ -4,25 +4,24 @@
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
-#include "wav_bytes.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <string_view>
-#include <vector>
 
 using rakit::test::change_file;
 using rakit::test::constant_wav;
 using rakit::test::file_changed;
 using rakit::test::find_music;
 using rakit::test::find_section;
-using rakit::test::make_wav;
+using rakit::test::load_key;
 using rakit::test::MixContext;
+using rakit::test::MusicContext;
 using rakit::test::one_layer;
 using rakit::test::piece;
 using rakit::test::section;
-using rakit::test::WavEncoding;
-using rakit::test::WavSpec;
+using rakit::test::section_length;
 
 namespace {
 
@@ -30,6 +29,31 @@ namespace {
 std::string fight() {
     return piece("fight") + section("fight", "calm", one_layer) +
            section("fight", "battle", one_layer);
+}
+
+// Changes the sample rate of `changed`, whose frames have the value `value`, in
+// a section with the layers one.wav (0.25) and two.wav (0.5), and back.
+void check_changed_rate(std::string_view mode, const std::string& changed, double value) {
+    MusicContext context;
+    context.add("one.wav", constant_wav(0.25, section_length));
+    context.add("two.wav", constant_wav(0.5, section_length));
+    REQUIRE(context.load(piece("fight", load_key(mode)) +
+                         section("fight", "calm",
+                                 "{ sound = 'one.wav' }, { sound = 'two.wav' }")) == RKAU_OK);
+    CHECK(context.change(changed, constant_wav(value, 22050, 44100)) == RKAU_OK);
+    CHECK(context.host.diagnostics.text() ==
+          "warning " + changed +
+              ":0:0 the sound file 'two.wav' has another sample rate than the first layer of its "
+              "section; the section plays without it\n");
+    REQUIRE(context.play() == RKAU_OK);
+    context.settle();
+    CHECK(std::abs(context.render(1000).back() - 0.25F) < 0.0001F);
+    REQUIRE(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+    context.update();
+    CHECK(context.change(changed, constant_wav(value, section_length)) == RKAU_OK);
+    REQUIRE(context.play() == RKAU_OK);
+    context.settle();
+    CHECK(context.render(1000).back() == 0.75F);
 }
 
 } // namespace
@@ -175,13 +199,7 @@ TEST_CASE("a layer that does not fit its section gives a warning in both memory 
         MixContext context;
         context.host.files.add("short.wav", constant_wav(0.5, 23999));
         context.host.files.add("exact.wav", constant_wav(0.5, 24000));
-        context.host.files.add("slow.wav", make_wav(
-                                               WavSpec{
-                                                   .encoding = WavEncoding::float32,
-                                                   .channel_count = 1,
-                                                   .sample_rate = 44100,
-                                               },
-                                               std::vector<double>(44100, 0.5)));
+        context.host.files.add("slow.wav", constant_wav(0.5, 44100, 44100));
         REQUIRE(context.load_events(piece("fight", "load = '" + std::string(mode) + "'\n") +
                                     section("fight", "calm",
                                             "{ sound = 'exact.wav' },\n{ sound = 'short.wav' },\n"
@@ -201,6 +219,43 @@ TEST_CASE("a sound file that becomes shorter than its section gives a warning") 
     CHECK(context.host.diagnostics.text() ==
           "warning tone.wav:0:0 the sound file 'tone.wav' has fewer frames than the bars of its "
           "section; the rest of the section is silent\n");
+}
+
+TEST_CASE("a layer that gets another sample rate gives a warning, and is back after a repair") {
+    for (const std::string_view mode : {"decoded", "compressed"}) {
+        // The first layer tells the rate: when it changes, the other one does
+        // not play.
+        check_changed_rate(mode, "one.wav", 0.25);
+        check_changed_rate(mode, "two.wav", 0.5);
+    }
+}
+
+TEST_CASE("a layer that has another sample rate at the load plays after a repair") {
+    MusicContext context;
+    context.add("one.wav", constant_wav(0.25, section_length));
+    context.add("two.wav", constant_wav(0.5, 22050, 44100));
+    REQUIRE(context.load(piece("fight") +
+                         section("fight", "calm",
+                                 "{ sound = 'one.wav' }, { sound = 'two.wav' }")) == RKAU_OK);
+    CHECK(context.change("two.wav", constant_wav(0.5, section_length)) == RKAU_OK);
+    REQUIRE(context.play() == RKAU_OK);
+    context.settle();
+    CHECK(context.render(1000).back() == 0.75F);
+}
+
+TEST_CASE("an empty sound file does not tell the sample rate of its section") {
+    for (const std::string_view mode : {"decoded", "compressed", "stream"}) {
+        MusicContext context;
+        context.add("empty.wav", constant_wav(0.0, 0, 44100));
+        context.add("one.wav", constant_wav(0.25, section_length));
+        REQUIRE(context.load(piece("fight", load_key(mode)) +
+                             section("fight", "calm",
+                                     "{ sound = 'empty.wav' }, { sound = 'one.wav' }")) == RKAU_OK);
+        REQUIRE(context.play() == RKAU_OK);
+        context.settle();
+        CHECK(context.render(1000).back() == 0.25F);
+        CHECK(!context.host.diagnostics.text().contains("another sample rate"));
+    }
 }
 
 TEST_CASE("a piece of music whose bus is not in the mix gives a warning") {

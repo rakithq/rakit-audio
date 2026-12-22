@@ -22,6 +22,7 @@
 #include "core/mono_mix.hpp"
 #include "core/music_player.hpp"
 #include "core/music_settings.hpp"
+#include "core/music_store.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
@@ -500,8 +501,12 @@ std::expected<void, Error> Context::reload_mix() noexcept {
         VoicePlan& plan = instance.start.voice;
         instance.sent_bus = Instance::unknown_bus;
         if (!has_event(instance)) {
-            // The music that plays stays on its bus.
-            plan.bus = mix_.moved_bus(plan.bus);
+            // The music that plays stays on its bus, also when another bus name
+            // waits for the next start of the piece.
+            const MusicPlace& place = instance.start.music;
+            const Piece& piece = events_.music().found_piece(place.piece);
+            const bool has_bus = !piece.removed && piece.bus_load_number == place.bus_load_number;
+            plan.bus = has_bus ? piece.bus : mix_.moved_bus(plan.bus);
             return;
         }
         const Event& event = events_.found_event(instance.start.rules.event);

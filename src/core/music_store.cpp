@@ -115,6 +115,7 @@ MusicStore::make_piece(std::uint32_t file, const data::PieceDefinition& definiti
         .bus_position = definition.bus_position,
         .file = file,
         .bus = 0,
+        .bus_load_number = load_count_,
         .first_section = 0,
         .section_count = definition.section_count,
     };
@@ -139,8 +140,13 @@ void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
     for (const Piece& piece : fresh.pieces.span()) {
         if (const std::uint32_t found = piece_index_.find(piece.name.view());
             found != decltype(piece_index_)::not_found) {
-            release_texts(pieces_[found]);
-            pieces_[found] = piece;
+            Piece& old = pieces_[found];
+            const std::uint32_t bus_load_number = old.bus_name.view() == piece.bus_name.view()
+                                                      ? old.bus_load_number
+                                                      : piece.bus_load_number;
+            release_texts(old);
+            old = piece;
+            old.bus_load_number = bus_load_number;
         } else {
             pieces_.push_back_within_capacity(piece);
             piece_index_.insert(static_cast<std::uint32_t>(pieces_.size() - 1));

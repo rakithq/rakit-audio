@@ -95,8 +95,10 @@ struct MusicPlace {
     // The number of the play of the section, or 0 for an instance of an event.
     // The layers with one number start on the same frame.
     std::uint32_t group = 0;
-    // The id of the piece.
+    // The id of the piece, and the number of its bus name at the start
+    // (Piece::bus_load_number).
     std::uint32_t piece = 0;
+    std::uint32_t bus_load_number = 0;
 };
 
 // All that a new instance needs. An instance of the music has the event 0,
@@ -276,8 +278,8 @@ class InstancePool {
                                           std::uint32_t decoders) const noexcept;
     // Starts the instances of the music group `group`, which play() made, in
     // one frame, when all of them are ready. The other music then fades out.
-    // It stops the group before it that did not start.
-    void open_music(std::uint32_t group) noexcept;
+    // The caller stops the group before it that did not start.
+    void open_music(std::uint32_t group) noexcept { opening_group_ = group; }
     // True while an instance of the music group `group` plays or waits for its
     // start, and does not fade out after a stop.
     [[nodiscard]] bool plays_music(std::uint32_t group) const noexcept;
@@ -530,6 +532,9 @@ class InstancePool {
     // Sends the start of the music group that waits for it, when the voices of
     // all of its instances are in the mixer.
     void send_music_start() noexcept;
+    // Sends the changes of the instances in the pending list, up to a full
+    // command queue.
+    void send_pending() noexcept;
     // True while a voice of the music group that waits for its start is not in
     // the mixer yet, or must still go.
     [[nodiscard]] bool waits_for_layers() const noexcept;

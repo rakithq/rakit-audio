@@ -1016,7 +1016,7 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
             (std::uint64_t{voice.behind} << position_fraction_bits) | voice.position;
         SourcePart part{.first = done, .end = target.frames, .position = start};
         if (start > max_position) {
-            if (moved_enough(voice, moves++)) {
+            if (moved_enough(voice, moves++, target.frames)) {
                 skip_frames(slot, target.frames - done);
                 return;
             }
@@ -1073,9 +1073,11 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
     }
 }
 
-bool Mixer::moved_enough(const Voice& voice, std::uint32_t reads) noexcept {
-    constexpr std::uint32_t max_reads = 2;
-    return voice.group != 0 && reads >= max_reads;
+bool Mixer::moved_enough(const Voice& voice, std::uint32_t reads, std::uint32_t frames) noexcept {
+    // The place of the layer moves on in each block too: these reads only
+    // hold it, and two more reads bring the layer nearer.
+    const std::uint64_t moved = (voice.step * frames) >> position_fraction_bits;
+    return voice.group != 0 && reads >= 2 + (moved / SourceBuffer::max_advance);
 }
 
 void Mixer::underrun(Voice& voice) noexcept {

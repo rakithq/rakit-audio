@@ -272,9 +272,10 @@ typedef struct rkau_stream_request rkau_stream_request;
  * rkau_context_update).
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_event_play_at,
- * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused and
- * rkau_bus_stop_all give RKAU_ERROR_INVALID_ARGUMENT and do nothing: the
- * library is in the middle of a change of the instances and their streams.
+ * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused,
+ * rkau_bus_stop_all, rkau_music_play and rkau_music_stop give
+ * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle of
+ * a change of the instances and their streams.
  * The host does each read on any thread it chooses, and then calls
  * rkau_stream_read_complete, also from any thread. It can also complete a
  * read inside `read`.
@@ -1732,7 +1733,8 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  *
  * A call for the section that plays does nothing, so a game can call this in
  * each frame. When it calls it for another section before the last one
- * started, only the section of the last call starts.
+ * started, only the section of the last call starts. When no file of the
+ * section can play, the music that plays goes on.
  *
  * The layers use instances, voices, streams and decoders of the pools of the
  * context, for as long as they play. They give no notification.
@@ -1745,7 +1747,9 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  * library never gave, and from a stream callback), RKAU_ERROR_NOT_FOUND (a
  * reload removed the piece, or the piece does not have the section) or
  * RKAU_ERROR_POOL_FULL (the pools do not have room for all layers of the
- * section: the music that plays goes on).
+ * section: the music that plays goes on, and a section that waited for its
+ * files does not start). The section before the new one and a section that
+ * waited use the pools until they ended, so a later call can have room.
  */
 RKAU_API rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
                                      rkau_music_section_id section);

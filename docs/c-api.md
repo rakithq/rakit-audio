@@ -401,8 +401,10 @@ seconds from there. A call for the section that plays does nothing.
 
 The layers use instances, voices, streams and decoders of the pools of the
 context. They always keep their voices, and `rkau_music_play` gives
-`RKAU_ERROR_POOL_FULL` when the pools do not have room for all layers. The
-music gives no notifications. A pause of its bus and `rkau_bus_stop_all` work
+`RKAU_ERROR_POOL_FULL` when the pools do not have room for all layers: the
+music that plays goes on, and a section that waited does not start. During a
+change, the old and the new section both use the pools: two sections with 8
+stream layers each need all 16 streams of the default settings. The music gives no notifications. A pause of its bus and `rkau_bus_stop_all` work
 for it as for all sounds.
 
 ## Notifications
