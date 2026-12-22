@@ -230,6 +230,29 @@ TEST_CASE("a layer that gets another sample rate gives a warning, and is back af
     }
 }
 
+TEST_CASE("each layer that its section plays without gives one warning") {
+    MixContext context;
+    for (const char* const name : {"one.wav", "two.wav", "three.wav"}) {
+        context.host.files.add(name, constant_wav(0.25, 24000));
+    }
+    REQUIRE(context.load_events(
+                piece("fight") +
+                section("fight", "calm", "{ sound = 'one.wav' }, { sound = 'two.wav' }") +
+                section("fight", "battle", "{ sound = 'one.wav' }, { sound = 'three.wav' }") +
+                section("fight", "win", "{ sound = 'one.wav' }, { sound = 'two.wav' }")) ==
+            RKAU_OK);
+    // The first layer of all sections changes, and is too short now.
+    CHECK(change_file(context, "one.wav", constant_wav(0.25, 100, 44100)) == RKAU_OK);
+    const std::string other =
+        "' has another sample rate than the first layer of its section; the section plays "
+        "without it\n";
+    CHECK(context.host.diagnostics.text() ==
+          "warning one.wav:0:0 the sound file 'two.wav" + other +
+              "warning one.wav:0:0 the sound file 'three.wav" + other +
+              "warning one.wav:0:0 the sound file 'one.wav' has fewer frames than the bars of its "
+              "section; the rest of the section is silent\n");
+}
+
 TEST_CASE("a layer that has another sample rate at the load plays after a repair") {
     MusicContext context;
     context.add("one.wav", constant_wav(0.25, section_length));

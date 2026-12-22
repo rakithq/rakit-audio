@@ -95,10 +95,11 @@ struct MusicPlace {
     // The number of the play of the section, or 0 for an instance of an event.
     // The layers with one number start on the same frame.
     std::uint32_t group = 0;
-    // The id of the piece, and the number of its bus name at the start
-    // (Piece::bus_load_number).
+    // The id of the piece.
     std::uint32_t piece = 0;
-    std::uint32_t bus_load_number = 0;
+    // The hash (hash_name()) of the bus name of the piece at the start: the
+    // piece can get another bus name while it plays.
+    std::uint64_t bus_name_hash = 0;
 };
 
 // All that a new instance needs. An instance of the music has the event 0,

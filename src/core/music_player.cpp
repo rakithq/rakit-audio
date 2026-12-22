@@ -6,6 +6,7 @@
 #include "core/instance_pool.hpp"
 #include "core/loop_points.hpp"
 #include "core/music_store.hpp"
+#include "core/name_index.hpp"
 #include "core/parameters.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
@@ -123,7 +124,7 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                 MusicPlace{
                     .group = play.group,
                     .piece = play.piece,
-                    .bus_load_number = piece.bus_load_number,
+                    .bus_name_hash = hash_name(piece.bus_name.view()),
                 },
         };
         apply_curve_values(start.voice, start.curve);

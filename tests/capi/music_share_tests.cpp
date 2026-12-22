@@ -10,6 +10,7 @@
 #include "range_context.hpp"
 #include "reload_support.hpp"
 #include "test_host.hpp"
+#include "wav_bytes.hpp"
 #include "wav_chunks.hpp"
 
 #include <algorithm>
@@ -26,6 +27,7 @@ using rakit::test::constant_wav;
 using rakit::test::find_music;
 using rakit::test::golden_bytes;
 using rakit::test::load_key;
+using rakit::test::make_wav;
 using rakit::test::max_difference;
 using rakit::test::MemoryStreams;
 using rakit::test::MusicContext;
@@ -36,6 +38,8 @@ using rakit::test::ramp_wav;
 using rakit::test::section;
 using rakit::test::section_length;
 using rakit::test::small_blocks;
+using rakit::test::WavEncoding;
+using rakit::test::WavSpec;
 
 namespace {
 
@@ -263,7 +267,18 @@ TEST_CASE("a layer whose stream is late is silent and then in its place again") 
 TEST_CASE("a late layer with a high sample rate comes back in its place") {
     for (const std::uint32_t times : {4U, 8U}) {
         MusicContext context;
-        context.add("fast.wav", constant_wav(0.25, section_length * times, 48000 * times));
+        // The place of a frame of the output in the ramp is exact.
+        std::vector<double> ramp(section_length * times);
+        for (std::size_t frame = 0; frame < ramp.size(); ++frame) {
+            ramp[frame] = static_cast<double>(frame) / static_cast<double>(ramp.size());
+        }
+        context.add("fast.wav", make_wav(
+                                    WavSpec{
+                                        .encoding = WavEncoding::float32,
+                                        .channel_count = 1,
+                                        .sample_rate = 48000 * times,
+                                    },
+                                    ramp));
         context.start(piece("fight", load_key("stream")) +
                       section("fight", "calm", "{ sound = 'fast.wav' }"));
         context.host.streams.set_mode(MemoryStreams::Mode::deferred);
@@ -272,7 +287,14 @@ TEST_CASE("a late layer with a high sample rate comes back in its place") {
         }
         CHECK(underruns(context) >= 1);
         static_cast<void>(context.render(48000));
-        CHECK(std::abs(context.render(480).back() - 0.25F) < tolerance);
+        // 40 game frames of 480 frames, and 48000 frames.
+        const std::size_t place = ((40 * 480) + 48000) % section_length;
+        const std::vector<float> played = context.render(480);
+        std::vector<float> wanted(played.size());
+        for (std::size_t frame = 0; frame < wanted.size(); ++frame) {
+            wanted[frame] = static_cast<float>(place + frame) / static_cast<float>(section_length);
+        }
+        CHECK(max_difference(played, wanted) < tolerance);
     }
 }
 
@@ -480,6 +502,23 @@ TEST_CASE("a render after a long delay decodes only a short part of the music") 
     CHECK(decoder.decoded_frames < 8192);
 }
 
+TEST_CASE("the music goes back to its bus when its piece is in the event file again") {
+    MusicContext context;
+    context.add("one.wav", constant_wav(0.25, section_length));
+    const std::string music = piece("fight", "load = 'decoded'\nbus = 'music'\n") +
+                              section("fight", "calm", "{ sound = 'one.wav' }");
+    REQUIRE(context.load_mix("[bus.music]\nvolume_db = -96\n") == RKAU_OK);
+    context.start(music);
+    static_cast<void>(context.render(9600));
+    CHECK(context.change("events.toml", "") == RKAU_OK);
+    CHECK(context.change("mix.toml", "[bus.other]\n") == RKAU_OK);
+    CHECK(context.change("mix.toml", "[bus.music]\nvolume_db = -96\n") == RKAU_OK);
+    static_cast<void>(context.render(9600));
+    CHECK(context.change("events.toml", music) == RKAU_OK);
+    static_cast<void>(context.render(9600));
+    CHECK(context.render(480).back() < 0.0001F);
+}
+
 TEST_CASE("the music goes back to its bus when the bus is in the mix again") {
     MusicContext context;
     context.add("one.wav", constant_wav(0.25, section_length));
@@ -495,6 +534,11 @@ TEST_CASE("the music goes back to its bus when the bus is in the mix again") {
     CHECK(context.change("events.toml",
                          piece("fight", "load = 'decoded'\nbus = 'music'\nvolume_db = -1\n") +
                              layers) == RKAU_OK);
+    // Also when the piece had another bus for a moment.
+    CHECK(context.change("events.toml",
+                         piece("fight", "load = 'decoded'\nbus = 'other'\n") + layers) == RKAU_OK);
+    CHECK(context.change("events.toml",
+                         piece("fight", "load = 'decoded'\nbus = 'music'\n") + layers) == RKAU_OK);
     CHECK(context.change("mix.toml", "[bus.musik]\nvolume_db = -96\n[bus.other]\n") == RKAU_OK);
     CHECK(level() == 0.25F);
     CHECK(context.change("mix.toml", "[bus.music]\nvolume_db = -96\n[bus.other]\n") == RKAU_OK);

@@ -23,6 +23,7 @@
 #include "core/music_player.hpp"
 #include "core/music_settings.hpp"
 #include "core/music_store.hpp"
+#include "core/name_index.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
@@ -501,12 +502,8 @@ std::expected<void, Error> Context::reload_mix() noexcept {
         VoicePlan& plan = instance.start.voice;
         instance.sent_bus = Instance::unknown_bus;
         if (!has_event(instance)) {
-            // The music that plays stays on its bus, also when another bus name
-            // waits for the next start of the piece.
-            const MusicPlace& place = instance.start.music;
-            const Piece& piece = events_.music().found_piece(place.piece);
-            const bool has_bus = !piece.removed && piece.bus_load_number == place.bus_load_number;
-            plan.bus = has_bus ? piece.bus : mix_.moved_bus(plan.bus);
+            const Piece* const piece = piece_with_bus(instance);
+            plan.bus = piece != nullptr ? piece->bus : mix_.moved_bus(plan.bus);
             return;
         }
         const Event& event = events_.found_event(instance.start.rules.event);
@@ -528,10 +525,20 @@ std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexce
     return reloaded;
 }
 
+const Piece* Context::piece_with_bus(const Instance& instance) const noexcept {
+    const MusicPlace& place = instance.start.music;
+    const Piece& piece = events_.music().found_piece(place.piece);
+    const bool same_bus = !piece.removed && hash_name(piece.bus_name.view()) == place.bus_name_hash;
+    return same_bus ? &piece : nullptr;
+}
+
 void Context::use_events(std::uint32_t file) noexcept {
     find_buses(file);
     instances_.change_instances([&](Instance& instance) noexcept {
         if (!has_event(instance)) {
+            if (const Piece* const piece = piece_with_bus(instance); piece != nullptr) {
+                instance.start.voice.bus = piece->bus;
+            }
             return;
         }
         const Event& event = events_.found_event(instance.start.rules.event);

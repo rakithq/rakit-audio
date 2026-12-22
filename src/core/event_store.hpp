@@ -85,6 +85,8 @@ struct Sound {
     std::uint32_t load_number = 0;
     // Work value of EventStore::drop_sounds().
     bool named = false;
+    // Work value of EventStore::report_layer_problems().
+    bool reported = false;
 
     // The path without the mode.
     [[nodiscard]] std::string_view path() const noexcept {
@@ -534,9 +536,14 @@ class EventStore {
     // `settings` are bad.
     static void report_loop_problem(const Sound& sound, const EventSettings& settings,
                                     SourcePosition position, const DiagnosticSink& sink) noexcept;
-    // Gives a warning when a section with the changed layer `sound` has a layer
-    // that it plays without, or when `sound` is too short for it.
-    void report_layer_problems(const Sound& sound, const DiagnosticSink& sink) const noexcept;
+    // Gives a warning for each layer that a section with the changed layer
+    // `sound` plays without, and when `sound` is too short for a section. A
+    // file of many sections gets each warning once.
+    void report_layer_problems(const Sound& sound, const DiagnosticSink& sink) noexcept;
+    // Gives the warnings about the sample rates of `layers`, the layers of a
+    // section, except for a sound that has one (Sound::reported).
+    static void report_layer_rates(std::span<const MusicLayer> layers,
+                                   const DiagnosticSink& sink) noexcept;
     static void report_other_layer_rate(const Sound& sound, SourcePosition position,
                                         const DiagnosticSink& sink) noexcept;
     // Gives the warning about `problem` of `sound` (loop_problem_text()).

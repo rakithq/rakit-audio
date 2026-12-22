@@ -13,6 +13,7 @@
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
 #include "core/music_player.hpp"
+#include "core/music_store.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
@@ -380,6 +381,9 @@ class Context {
     // Loads the event file with the index `file` again, and gives the
     // instances of its events the new values.
     [[nodiscard]] std::expected<void, Error> reload_event_file(std::uint32_t file) noexcept;
+    // The piece of the music layer `instance` when it has the bus name that it
+    // had at the start of the layer, else nullptr.
+    [[nodiscard]] const Piece* piece_with_bus(const Instance& instance) const noexcept;
     // Finds the buses of the events that the event file with the index `file`
     // gave now, and gives their instances the new values.
     void use_events(std::uint32_t file) noexcept;

@@ -1206,33 +1206,40 @@ void EventStore::report_loop_problem(const Sound& sound, const EventSettings& se
     }
 }
 
-void EventStore::report_layer_problems(const Sound& sound,
-                                       const DiagnosticSink& sink) const noexcept {
+void EventStore::report_layer_problems(const Sound& sound, const DiagnosticSink& sink) noexcept {
     if (sound.data.kind == SourceKind::stream) {
         return;
     }
+    for (Sound* item : sounds_.span()) {
+        item->reported = false;
+    }
     const SoundLength length = length_of(sound.data);
-    bool reported = false;
+    bool too_short = false;
     for (const Piece& piece : music_.pieces()) {
         for (const MusicSection& section : music_.sections(piece)) {
             const std::span<const MusicLayer> layers = music_.layers(section);
-            // One section is enough for a file of many sections.
-            if (reported || !std::ranges::contains(layers, &sound, &MusicLayer::sound)) {
+            if (!std::ranges::contains(layers, &sound, &MusicLayer::sound)) {
                 continue;
             }
-            // The changed layer can be the one that tells the rate.
-            for (const MusicLayer& layer : layers) {
-                if (has_other_rate(*layer.sound, layers)) {
-                    report_other_layer_rate(*layer.sound, SourcePosition(), sink);
-                    reported = true;
-                }
-            }
-            if (!has_other_rate(sound, layers) &&
-                length.frame_count < section_frames(section.seconds(), length.sample_rate)) {
-                report_problem_text(sound, LoopProblem::shorter_than_section, SourcePosition(),
-                                    sink);
-                reported = true;
-            }
+            // The changed layer can be the one that tells the rate, so another
+            // one can be the layer that does not play.
+            report_layer_rates(layers, sink);
+            too_short = too_short || (!has_other_rate(sound, layers) &&
+                                      length.frame_count <
+                                          section_frames(section.seconds(), length.sample_rate));
+        }
+    }
+    if (too_short) {
+        report_problem_text(sound, LoopProblem::shorter_than_section, SourcePosition(), sink);
+    }
+}
+
+void EventStore::report_layer_rates(std::span<const MusicLayer> layers,
+                                    const DiagnosticSink& sink) noexcept {
+    for (const MusicLayer& layer : layers) {
+        if (!layer.sound->reported && has_other_rate(*layer.sound, layers)) {
+            report_other_layer_rate(*layer.sound, SourcePosition(), sink);
+            layer.sound->reported = true;
         }
     }
 }
