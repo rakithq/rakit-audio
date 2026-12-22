@@ -33,6 +33,16 @@ struct SectionDefinition {
     std::uint32_t bars = 0;
     std::uint32_t beats_per_bar = default_beats_per_bar;
     double bpm = 0.0;
+    // When the music can go to the section, its fade in, and its fade out when
+    // the music leaves it before its end.
+    ChangeAt change_at = ChangeAt::bar;
+    double fade_in_seconds = 0.0;
+    double fade_out_seconds = default_section_fade_seconds;
+    // False when the section plays once. Then the section `next` of the piece
+    // follows, or the music ends when it is empty.
+    bool loop = true;
+    std::string_view next;
+    SourcePosition next_position{};
     // The layers: `layer_count` items of MusicDefinitions::layers from
     // `first_layer`, in file order.
     std::uint32_t first_layer = 0;

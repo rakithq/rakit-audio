@@ -19,8 +19,12 @@ constexpr std::uint32_t max_beats_per_bar = 16;
 constexpr std::uint32_t max_section_bars = 1024;
 // A stream needs this time for a pass.
 constexpr double min_section_seconds = min_stream_loop_seconds;
-// The fade out of a section that another one follows.
+// The fade out of a section that the music leaves before its end.
 constexpr double default_section_fade_seconds = 0.4;
+
+// When the music can go to a section: at the next bar, the next beat or the end
+// of the section that plays, or at once.
+enum class ChangeAt : std::uint8_t { bar, beat, end, now };
 
 // The end of the warning "<the sound> has " for a layer that cannot stay with
 // the others.
