@@ -401,12 +401,14 @@ on the exact frame that its key
 next bar line, and the old section fades out under it. All layers of a section
 start on the same frame. The game thread does not need to be in time: the
 mixer finds the bar line itself. When the files are not ready at the bar line,
-the old section plays on up to the next one.
+the old section plays on up to the next one. Only a section with `loop = false`
+does not: the music is then silent after its end, up to the start of the new
+section.
 
 The last call wins, so the game can call `rkau_music_play` in each frame with
 the section that it wants now. A call for the section that plays takes back a
 change that did not come yet, and does nothing else. Ask only one time for a
-section that plays once (`loop = false` or `next`), such as a victory part:
+section that plays once (`loop = false` or `next`), such as a victory section:
 after its end, a call starts it again.
 
 The layers use instances, voices, streams and decoders of the pools of the

@@ -43,7 +43,8 @@ are part of the event files, and composers cut their files by these rules.
    - `fade_out`: seconds, 0.4 by default, when the music leaves the section
      before its end.
    - `loop`: with `false`, the section plays once, and then the music ends.
-   - `next`: the section that follows with no gap. The section plays once.
+   - `next`: the section that follows with no gap. The section plays once, and
+     again only when `next` cannot start yet.
    - `bpm` and `beats_per_bar`: another tempo for this section.
 5. The keys of a layer are `sound` (required), `volume_db`, and `curves` with
    the target `volume_db`.
@@ -99,7 +100,10 @@ are part of the event files, and composers cut their files by these rules.
 18. The game thread opens the streams of the new section at the call. The
     audio thread finds the bar line itself, and cuts its block there. When the
     files are not ready, the old section plays on, and the change comes at the
-    next bar, beat or end. There is never a gap. Music on a paused bus does
+    next bar, beat or end, so there is no gap. Only after a section with
+    `loop = false` the music is silent until the files are ready: that section
+    must not play two times. A section that needs the room of music that fades
+    out waits for it. Music on a paused bus does
     not get to a bar line, so a section on a bus that is not paused starts at
     once then: a pause menu can have its own music.
 19. The new section starts at its first bar, at full volume. The old one fades

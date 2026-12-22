@@ -966,7 +966,8 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  *   (seconds, the default is 0), `fade_out` (seconds, when the music leaves
  *   the section before its end, the default is 0.4), `loop` (with false the
  *   section plays once and the music ends, the default is true) and `next`
- *   (the name of the section of the piece that follows after one pass).
+ *   (the name of the section of the piece that follows after one pass; `loop`
+ *   cannot be true then).
  *
  * A section repeats after `bars` * `beats_per_bar` * 60 / `bpm` seconds,
  * rounded down to a whole frame of its sound files. The part of a file after
@@ -1732,18 +1733,19 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  * @brief Plays a section of a piece of music from its first bar, or changes
  * the music to it. The section repeats after its last bar, until the game
  * plays another one or stops the music. With the key `next` or `loop = false`
- * it plays once.
+ * it plays once. It plays again when the section `next` cannot start yet.
  *
  * A context plays one section at a time. With no music, the section starts as
  * soon as the files of all its layers are ready. Else it starts on the exact
  * frame that its key `change_at` tells: at the next bar or beat of the section
  * that plays, at the end of that section, or at once. The old section plays
- * on until then, and fades out under the new one over its `fade_out`, or plays
- * the part of its files after its last bar when the change is at its end. When
- * the files are not ready in time, the change comes at the next bar, beat or
- * end. All layers of the section start on the same frame. A section of another
- * piece follows by the same rules. While the bus of the old section is paused,
- * a section on a bus that is not paused starts at once.
+ * on until then, and fades out under the new one over its `fade_out`. When the
+ * change is at its end, it plays the part of its files after its last bar in
+ * place of the fade. When the files are not ready in time, the change comes at
+ * the next bar, beat or end, but a section with `loop = false` ends the music
+ * at its end. All layers of the section start on the same frame. A section of
+ * another piece follows by the same rules. While the bus of the old section is
+ * paused, a section on a bus that is not paused starts at once.
  *
  * The last call wins, so a game can call this in each frame: a call for the
  * section that plays does nothing, but it cancels a change that did not come
@@ -1807,7 +1809,8 @@ RKAU_API rkau_result rkau_music_stop(rkau_context* context, float fade_seconds);
  * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
  *
  * The pieces of music of an event file change at the next start of a section:
- * the music that plays goes on with the old values.
+ * the music that plays goes on with the old values, and so does a section
+ * that waits for its start.
  *
  * The mix file (rkau_mix_load): all of it can change, and it applies to all
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active

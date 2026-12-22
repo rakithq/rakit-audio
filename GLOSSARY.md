@@ -71,7 +71,7 @@ The first frame of a loop, and the frame after its last one. The sound before th
 _Avoid_: Loop region, loop markers
 
 **Ending**:
-The part of a sound after its loop end. It plays once, after the game ends the loop.
+The part of a sound after its loop end. It plays once, after the game ends the loop, or when the music leaves its section at the end.
 _Avoid_: Outro, tail, release
 
 **Notification**:

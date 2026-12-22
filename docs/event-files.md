@@ -473,7 +473,7 @@ event can have the same name.
 | `change_at` | When the music can go to this section: `bar`, `beat`, `end` or `now`. | `bar` |
 | `fade_in` | Seconds, 0 or more, from the start of the section. | 0 |
 | `fade_out` | Seconds, 0 or more, when the music leaves the section before its end. | 0.4 |
-| `loop` | `false`: the section plays once. | `true` |
+| `loop` | `false`: the section plays once. `true` is an error in a section with `next`. | `true` |
 | `next` | The name of the section of the piece that follows this one, which then plays once. | None. |
 
 A layer is a table with `sound`, the path of its sound file, and
@@ -499,8 +499,10 @@ at the end of the old section, it does not fade: the part of its files after
 the last bar plays under the new section, for example a last echo.
 
 When the files of the new section are not ready at that time, the old section
-plays on, and the change comes at the next bar, beat or end. There is never a
-gap. A section of another piece follows by the same rules. With no music, or
+plays on, and the change comes at the next bar, beat or end, so there is no
+gap. Only an old section with `loop = false` ends the music at its end, and
+the new section starts as soon as its files are ready. A section of another
+piece follows by the same rules. With no music, or
 with music that fades out after `rkau_music_stop`, the section starts at once.
 
 During a change, the streams of both sections are open. An event file whose
@@ -508,8 +510,9 @@ piece needs more streams than the context has (`rkau_context_desc.max_streams`)
 gives a warning.
 
 A section with `next` plays once, and the section `next` follows with no gap,
-also when the `change_at` of that one is not `end`. When its files are not
-ready, the section plays again. A section that the game asks for goes before
+also when the `change_at` of that one is not `end`. When that one
+cannot start yet, because its files are not ready or the pools have no room,
+the section plays again. It repeats when no file of `next` can play. A section that the game asks for goes before
 `next`. So an intro is a section of its own:
 
 <!-- example: tests/docs/data/events.toml#town -->
