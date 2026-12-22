@@ -9,6 +9,7 @@
 
 #ifdef RAKIT_SIMD_X64
 
+#include <cstddef>
 #include <cstdint>
 #include <emmintrin.h>
 
@@ -16,7 +17,11 @@
 
 namespace rakit::simd {
 
-struct Sse2 {
+// A file with loops over Avx2 that also needs 4 lanes takes Sse2BesideAvx2: the
+// same operations with other names. A compiler that does not put them inline
+// makes AVX instructions from them there, and they must not get into the loops
+// over Sse2.
+template <bool BesideAvx2> struct Sse2Operations {
     static constexpr std::uint32_t float_lanes = 4;
     static constexpr std::uint32_t double_lanes = 2;
 
@@ -30,6 +35,9 @@ struct Sse2 {
         }
         friend RAKIT_SIMD_INLINE Floats operator*(Floats left, Floats right) noexcept {
             return {_mm_mul_ps(left.lanes, right.lanes)};
+        }
+        friend RAKIT_SIMD_INLINE Floats operator-(Floats value) noexcept {
+            return {_mm_xor_ps(value.lanes, _mm_set1_ps(-0.0F))};
         }
     };
     struct Doubles {
@@ -71,6 +79,14 @@ struct Sse2 {
     }
 
     // left * right + sum, with one rounding or with two.
+    static RAKIT_SIMD_INLINE Floats multiply_add(Floats left, Floats right, Floats sum) noexcept {
+        return (left * right) + sum;
+    }
+    // value - left * right, with one rounding or with two.
+    static RAKIT_SIMD_INLINE Floats subtract_product(Floats value, Floats left,
+                                                     Floats right) noexcept {
+        return value - (left * right);
+    }
     static RAKIT_SIMD_INLINE Doubles multiply_add(Doubles left, Doubles right,
                                                   Doubles sum) noexcept {
         return (left * right) + sum;
@@ -109,6 +125,40 @@ struct Sse2 {
         fourth = load(from[3]);
         _MM_TRANSPOSE4_PS(first.lanes, second.lanes, third.lanes, fourth.lanes);
     }
+    // The lanes in the other order.
+    static RAKIT_SIMD_INLINE Floats reversed(Floats value) noexcept {
+        return {_mm_shuffle_ps(value.lanes, value.lanes, _MM_SHUFFLE(0, 1, 2, 3))};
+    }
+    // The floats 0, 2, 4 and so on of the 2 * float_lanes floats at `from`.
+    static RAKIT_SIMD_INLINE Floats load_even(const float* from) noexcept {
+        return {
+            _mm_shuffle_ps(_mm_loadu_ps(from), _mm_loadu_ps(from + float_lanes),
+                           _MM_SHUFFLE(2, 0, 2, 0)),
+        };
+    }
+    // The floats 1, 3, 5 and so on of them.
+    static RAKIT_SIMD_INLINE Floats load_odd(const float* from) noexcept {
+        return {
+            _mm_shuffle_ps(_mm_loadu_ps(from), _mm_loadu_ps(from + float_lanes),
+                           _MM_SHUFFLE(3, 1, 3, 1)),
+        };
+    }
+    // Stores the first lane of `left`, the first one of `right`, the second one
+    // of `left` and so on.
+    static RAKIT_SIMD_INLINE void store_interleaved(float* out, Floats left,
+                                                    Floats right) noexcept {
+        _mm_storeu_ps(out, _mm_unpacklo_ps(left.lanes, right.lanes));
+        _mm_storeu_ps(out + float_lanes, _mm_unpackhi_ps(left.lanes, right.lanes));
+    }
+    // The same for four.
+    static RAKIT_SIMD_INLINE void store_interleaved(float* out, Floats first, Floats second,
+                                                    Floats third, Floats fourth) noexcept {
+        _MM_TRANSPOSE4_PS(first.lanes, second.lanes, third.lanes, fourth.lanes);
+        store(out, first);
+        store(out + float_lanes, second);
+        store(out + (std::size_t{2} * float_lanes), third);
+        store(out + (std::size_t{3} * float_lanes), fourth);
+    }
     // Adds the first lane of `left`, the first one of `right`, the second one of
     // `left` and so on to the 2 * float_lanes floats at `out`.
     static RAKIT_SIMD_INLINE void add_interleaved(float* out, Floats left, Floats right) noexcept {
@@ -117,6 +167,9 @@ struct Sse2 {
               load(out + float_lanes) + Floats{_mm_unpackhi_ps(left.lanes, right.lanes)});
     }
 };
+
+using Sse2 = Sse2Operations<false>;
+using Sse2BesideAvx2 = Sse2Operations<true>;
 
 } // namespace rakit::simd
 

@@ -42,7 +42,9 @@ The options:
    values at compile time. The heap check test proves that the object file
    names no heap function. The public functions of stb_vorbis get the
    prefix `rakit_audio_`, so that a game that links its own copy gets no
-   duplicate symbols.
+   duplicate symbols. A last macro replaces the inverse MDCT with the one of
+   the library where that one has SIMD instructions
+   ([ADR 0026](0026-own-simd-layer.md)).
 3. A file that needs more memory than `decoder_memory_size` does not open.
    For the compressed and decoded modes, the load finds this and gives a
    warning; for the stream mode, the first play finds it and plays no sound

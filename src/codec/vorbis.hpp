@@ -3,6 +3,7 @@
 // memory that the caller gives, so that it never allocates while it decodes.
 #pragma once
 
+#include "codec/vorbis_stb.h"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -85,6 +86,11 @@ class VorbisDecoder {
     // 16 and at least min_vorbis_memory_size bytes.
     [[nodiscard]] static std::expected<VorbisDecoder, VorbisFailure>
     open(std::span<std::byte> memory, std::string_view bytes) noexcept;
+    // The same with the inverse MDCT `mdct`, or with the plain one of stb_vorbis
+    // for null.
+    [[nodiscard]] static std::expected<VorbisDecoder, VorbisFailure>
+    open(std::span<std::byte> memory, std::string_view bytes,
+         const RakitAudioVorbisMdct* mdct) noexcept;
 
     // Decodes the next packet from `bytes`, which must start right after
     // the bytes that the steps before used. A broken packet gives no frames:

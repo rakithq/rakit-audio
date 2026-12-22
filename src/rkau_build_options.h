@@ -44,11 +44,12 @@
 #endif
 
 /*
- * RKAU_SIMD: 1 builds the hot loops of the mixer also with the SIMD
- * instructions of the processor (docs/adr/0026-own-simd-layer.md): SSE2 and
- * AVX2 on x64, NEON on ARM64. A context takes the fastest ones that its
- * processor has. 0 builds only the plain C++ loops, which are slower. The
- * sound of the two is the same but for the last bits of a sample. Default: 1.
+ * RKAU_SIMD: 1 builds the hot loops of the mixer and the inverse MDCT of the
+ * Vorbis decoder also with the SIMD instructions of the processor
+ * (docs/adr/0026-own-simd-layer.md): SSE2 and AVX2 on x64, NEON on ARM64. The
+ * library takes the fastest ones that the processor has. 0 builds only the
+ * plain versions, which are slower. The sound of the two is the same but for
+ * the last bits of a sample. Default: 1.
  * CMake option: RAKIT_AUDIO_SIMD (ON or OFF).
  */
 #ifdef RKAU_CMAKE_SIMD

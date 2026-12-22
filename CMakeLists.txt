@@ -53,6 +53,10 @@ add_library(rakit_audio_core OBJECT
     src/codec/vorbis.cpp
     src/codec/vorbis_file.cpp
     src/codec/vorbis_stb.c
+    src/codec/mdct.cpp
+    src/codec/mdct_avx2.cpp
+    src/codec/mdct_neon.cpp
+    src/codec/mdct_sse2.cpp
     src/codec/wav.cpp
     src/codec/wav_markers.cpp
     src/core/bus_graph.cpp
@@ -95,7 +99,7 @@ target_compile_definitions(rakit_audio_core PUBLIC ${RAKIT_AUDIO_BUILD_OPTIONS})
 # kinds is slow on some processors. The code says for itself what the other
 # compilers must do (src/simd/target.hpp).
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    set_source_files_properties(src/core/mix_loops_avx2.cpp PROPERTIES
+    set_source_files_properties(src/codec/mdct_avx2.cpp src/core/mix_loops_avx2.cpp PROPERTIES
         COMPILE_OPTIONS /arch:AVX2)
 endif()
 # The build of the third-party Vorbis decoder (third_party/stb_vorbis). Its

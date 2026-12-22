@@ -2,6 +2,7 @@
 
 #include "codec/vorbis.hpp"
 
+#include "codec/mdct.hpp"
 #include "codec/vorbis_stb.h"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
@@ -47,6 +48,12 @@ const unsigned char* unsigned_bytes(std::string_view bytes) noexcept {
 
 std::expected<VorbisDecoder, VorbisFailure> VorbisDecoder::open(std::span<std::byte> memory,
                                                                 std::string_view bytes) noexcept {
+    return open(memory, bytes, best_mdct());
+}
+
+std::expected<VorbisDecoder, VorbisFailure>
+VorbisDecoder::open(std::span<std::byte> memory, std::string_view bytes,
+                    const RakitAudioVorbisMdct* mdct) noexcept {
     // The copy of the state for restart() comes first, then the work memory
     // of stb_vorbis.
     const std::size_t state_size = VorbisDecoder::state_size();
@@ -59,8 +66,9 @@ std::expected<VorbisDecoder, VorbisFailure> VorbisDecoder::open(std::span<std::b
         static_cast<int>(static_cast<unsigned>(clamp_size(memory.size() - state_size)) & size_mask);
     int used = 0;
     int error = 0;
-    void* handle = rakit_audio_vorbis_open(unsigned_bytes(bytes), clamp_size(bytes.size()),
-                                           memory.data() + state_size, work_size, &used, &error);
+    void* handle =
+        rakit_audio_vorbis_open(unsigned_bytes(bytes), clamp_size(bytes.size()),
+                                memory.data() + state_size, work_size, mdct, &used, &error);
     if (handle == nullptr) {
         switch (error) {
         case stb_need_more_data:

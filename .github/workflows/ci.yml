@@ -61,8 +61,9 @@ jobs:
             cc: gcc-14
             cxx: g++-14
             preset: ci-sanitize
-            # With GCC on ARM64, this check of the address sanitizer makes the
-            # tests about 70 times slower. The jobs on x64 do it.
+            # GCC before 14.3 has an error on ARM64 that makes this check of the
+            # address sanitizer about 70 times slower (GCC commit 946c17e456d3).
+            # The jobs on x64 do it. Remove this line when the runner has 14.3.
             asan_options: detect_stack_use_after_return=0
           - name: macOS Apple Clang (sanitizers)
             os: macos-15

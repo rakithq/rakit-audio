@@ -85,7 +85,7 @@ void pan_stereo_ramp_plain(const float* samples, const Ramp* shares, float* out,
 }
 
 constexpr MixLoops plain_loops = {
-    .version = MixLoopsVersion::plain,
+    .instructions = simd::InstructionSet::plain,
     .resample = &resample_plain,
     .filter = &filter_plain,
     .ramp = &ramp_plain,
@@ -100,20 +100,20 @@ const MixLoops& plain_mix_loops() noexcept {
     return plain_loops;
 }
 
-const MixLoops* find_mix_loops(MixLoopsVersion version) noexcept {
-    if (version == MixLoopsVersion::plain) {
+const MixLoops* find_mix_loops(simd::InstructionSet instructions) noexcept {
+    if (instructions == simd::InstructionSet::plain) {
         return &plain_loops;
     }
 #if RKAU_SIMD && defined(RAKIT_SIMD_X64)
-    if (version == MixLoopsVersion::sse2) {
+    if (instructions == simd::InstructionSet::sse2) {
         return &sse2_mix_loops;
     }
-    if (version == MixLoopsVersion::avx2 && simd::has_avx2()) {
+    if (instructions == simd::InstructionSet::avx2 && simd::has_avx2()) {
         return &avx2_mix_loops;
     }
 #endif
 #if RKAU_SIMD && defined(RAKIT_SIMD_ARM64)
-    if (version == MixLoopsVersion::neon) {
+    if (instructions == simd::InstructionSet::neon) {
         return &neon_mix_loops;
     }
 #endif
@@ -121,9 +121,8 @@ const MixLoops* find_mix_loops(MixLoopsVersion version) noexcept {
 }
 
 const MixLoops& best_mix_loops() noexcept {
-    for (const MixLoopsVersion version :
-         {MixLoopsVersion::avx2, MixLoopsVersion::sse2, MixLoopsVersion::neon}) {
-        if (const MixLoops* loops = find_mix_loops(version)) {
+    for (const simd::InstructionSet instructions : simd::vector_instructions) {
+        if (const MixLoops* loops = find_mix_loops(instructions)) {
             return *loops;
         }
     }

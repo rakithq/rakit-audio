@@ -86,23 +86,25 @@ reverb does no work.
 The milestone target is the scene of `render_128_voices_1024_virtual` in less
 than 0.5 ms for each block of 512 frames. On the reference machine in its
 performance power profile (GCC release build, 2026-12-22), the benchmark
-takes 10.6 ms for 20 blocks: **0.53 ms for each block, so the target is not
-met yet; 0.03 ms are missing**. One block is 10.7 ms of sound, so the scene
-takes 5% of one processor core. No block allocates.
+takes 8.0 ms for 20 blocks: **0.40 ms for each block, so the target is met**.
+One block is 10.7 ms of sound, so the scene takes 4% of one processor core. No
+block allocates.
 
-The resampler, the filters of the voices, the volumes and the pans use the SIMD
-instructions of the processor ([ADR 0026](adr/0026-own-simd-layer.md)). This
-table has the time for each block with the loops of each kind, on the same
-machine. "Before" is version 0.2.1.
+The resampler, the filters of the voices, the volumes, the pans and the inverse
+MDCT of the Vorbis decoder use the SIMD instructions of the processor
+([ADR 0026](adr/0026-own-simd-layer.md)). This table has the time for each block
+with the loops of each kind, on the same machine. "Before" is version 0.2.1.
 
 | Benchmark | Before | Plain loops | SSE2 | AVX2 |
 | --- | --- | --- | --- | --- |
 | `render_64_voices` | 0.025 ms | 0.024 ms | 0.013 ms | 0.009 ms |
 | `render_64_voices_pitched` | 0.069 ms | 0.068 ms | 0.032 ms | 0.020 ms |
-| `render_64_voices_filtered` | 0.166 ms | 0.183 ms | 0.070 ms | 0.040 ms |
+| `render_64_voices_filtered` | 0.167 ms | 0.183 ms | 0.070 ms | 0.040 ms |
 | `render_64_voices_3d` | 0.076 ms | 0.068 ms | 0.033 ms | 0.021 ms |
-| `render_128_voices_1024_virtual` | 0.80 ms | 0.84 ms | 0.60 ms | 0.53 ms |
-| `render_moving_scene` | 0.92 ms | 0.88 ms | 0.63 ms | 0.55 ms |
+| `render_128_voices_1024_virtual` | 0.80 ms | 0.83 ms | 0.47 ms | 0.40 ms |
+| `render_moving_scene` | 0.91 ms | 0.86 ms | 0.50 ms | 0.41 ms |
+
+Only the last two play Vorbis files.
 
 Before the SIMD instructions, a block took 0.78 ms (2026-12-16), with these
 parts:
@@ -129,10 +131,6 @@ frames (ADR 0016).
 A Vorbis sound that comes back must find its position and decode two packets.
 When all 128 voices change to other sounds in the same block, that block takes
 about 4 ms on the reference machine: 0.03 ms for each sound that comes back.
-
-The inverse MDCT of the Vorbis decoder is still plain C code. It is now the
-largest part of the time, and SIMD instructions for it are the way to the
-target.
 
 `update_1152_instances` takes 1.4 ms for 20 updates: 0.07 ms for each update
 on the game thread.
