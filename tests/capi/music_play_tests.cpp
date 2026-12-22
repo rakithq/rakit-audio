@@ -5,6 +5,7 @@
 #include "mix_context.hpp"
 #include "music_support.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
 #include "test_host.hpp"
@@ -212,8 +213,10 @@ TEST_CASE("the encoded formats loop by bars, with a short and with a long file")
 }
 
 TEST_CASE("a file of a decoder plug-in loops by bars, also when it does not tell its length") {
-    // Whole units of the decoder: shorter than the section, as long, and longer.
-    for (const std::size_t samples : {std::size_t{9024}, section_length, std::size_t{29056}}) {
+    // Whole units of the decoder: shorter than the section, as long, longer, and
+    // longer than the memory of a stream.
+    for (const std::size_t samples :
+         {std::size_t{9024}, section_length, std::size_t{29056}, std::size_t{240000}}) {
         std::vector<float> file(samples);
         for (std::size_t frame = 0; frame < samples; ++frame) {
             file[frame] = value_at(frame);
@@ -235,6 +238,39 @@ TEST_CASE("a file of a decoder plug-in loops by bars, also when it does not tell
             CHECK(max_difference(context.render(frames),
                                  looped_file(file, frames, section_length)) < tolerance);
         }
+    }
+}
+
+TEST_CASE("a file that ends before the length that it tells is silent up to the last bar") {
+    constexpr std::size_t samples = 9024;
+    std::vector<float> file(samples);
+    for (std::size_t frame = 0; frame < samples; ++frame) {
+        file[frame] = value_at(frame);
+    }
+    for (const std::string_view mode : {"compressed", "stream"}) {
+        ByteDecoder decoder;
+        decoder.unit = 64;
+        decoder.extra_frames = 5000;
+        MusicContext context;
+        decoder.add_to(context.get());
+        context.add("music.tst", byte_file(samples));
+        context.start(piece("fight", load_key(mode)) +
+                      section("fight", "calm", layer("music.tst")));
+        const std::vector<float> played = context.render(3 * section_length);
+        CHECK(max_difference(played, looped_file(file, played.size(), section_length)) < tolerance);
+    }
+}
+
+TEST_CASE("a plug-in never gets a seek to a frame after the end of its file") {
+    for (const std::string_view mode : {"compressed", "stream"}) {
+        ByteDecoder decoder;
+        MusicContext context;
+        decoder.add_to(context.get());
+        context.add("music.tst", byte_file(9000));
+        context.start(piece("fight", load_key(mode)) +
+                      section("fight", "calm", layer("music.tst")));
+        static_cast<void>(context.render(3 * section_length));
+        CHECK(decoder.seeks_past_end == 0);
     }
 }
 
@@ -405,6 +441,60 @@ TEST_CASE("the last play wins while the files of another section are not ready")
     static_cast<void>(context.render(section_length));
     CHECK(max_difference(context.render(1000), looped_ramp(1000, section_length, 1.0F)) <
           tolerance);
+    // The section that never started left the pools.
+    std::uint32_t voices = 0;
+    CHECK(rkau_debug_get_voices(context.get(), nullptr, 0, &voices) == RKAU_OK);
+    CHECK(voices == 1);
+}
+
+TEST_CASE("a section that waits ends when a broken one replaces it") {
+    MusicContext context;
+    context.add("ramp.wav", ramp_wav(section_length));
+    context.add("bad.wav", "not a sound");
+    REQUIRE(context.load(piece("fight", load_key("stream")) +
+                         section("fight", "calm", layer("ramp.wav")) +
+                         section("fight", "battle", layer("bad.wav"))) == RKAU_OK);
+    context.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(context.play("calm") == RKAU_OK);
+    CHECK(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    REQUIRE(context.play("battle") == RKAU_OK);
+    context.settle();
+    CHECK(rakit::test::peak(context.render(4800)) == 0.0F);
+    std::uint32_t voices = 0;
+    CHECK(rkau_debug_get_voices(context.get(), nullptr, 0, &voices) == RKAU_OK);
+    CHECK(voices == 0);
+}
+
+TEST_CASE("a game can call play in each frame while the files are not ready") {
+    MusicContext context;
+    context.add("ramp.wav", ramp_wav(section_length));
+    REQUIRE(context.load(piece("fight", load_key("stream")) +
+                         section("fight", "calm", layer("ramp.wav"))) == RKAU_OK);
+    const std::size_t opens = context.host.streams.opens();
+    context.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    for (int count = 0; count < 20; ++count) {
+        CHECK(context.play() == RKAU_OK);
+        CHECK(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    }
+    CHECK(context.host.streams.opens() == opens + 1);
+    context.settle();
+    CHECK(max_difference(context.render(1000), looped_ramp(1000, section_length, 1.0F)) <
+          tolerance);
+}
+
+TEST_CASE("a section whose files are all broken leaves the music as it is") {
+    MusicContext context;
+    context.add("ramp.wav", ramp_wav(section_length));
+    context.add("bad.wav", "not a sound");
+    context.start(piece("fight", load_key("stream")) + section("fight", "calm", layer("ramp.wav")) +
+                  section("fight", "battle", layer("bad.wav")));
+    static_cast<void>(context.render(4800));
+    CHECK(context.play("battle") == RKAU_OK);
+    static_cast<void>(context.render(4800));
+    // The section still plays, so this does not start it again.
+    CHECK(context.play("calm") == RKAU_OK);
+    static_cast<void>(context.render(4800));
+    CHECK(max_difference(context.render(1000), ramp_from(14400, 1000)) < tolerance);
 }
 
 TEST_CASE("the music functions check their arguments") {

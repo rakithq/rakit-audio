@@ -1,5 +1,6 @@
 // Tests of the music next to the other parts of a context: the buses, the
 // pools, late streams, the debug data and the hot reload.
+#include "byte_decoder.hpp"
 #include "golden_audio.hpp"
 #include "mix_context.hpp"
 #include "music_support.hpp"
@@ -19,6 +20,8 @@
 #include <string_view>
 #include <vector>
 
+using rakit::test::byte_file;
+using rakit::test::ByteDecoder;
 using rakit::test::constant_wav;
 using rakit::test::find_music;
 using rakit::test::golden_bytes;
@@ -356,6 +359,111 @@ TEST_CASE("the music gives no notifications") {
     CHECK(notifications == 0);
 }
 
+TEST_CASE("a layer does not give the markers of the stream before it") {
+    int notifications = 0;
+    MusicContext context([&notifications](rkau_context_desc& desc) {
+        desc.max_streams = 1;
+        desc.notifications.user_data = &notifications;
+        desc.notifications.notify = [](void* user_data, const rkau_notification*) {
+            ++*static_cast<int*>(user_data);
+        };
+    });
+    context.add("marked.wav",
+                rakit::test::with_chunks(
+                    ramp_wav(4800),
+                    rakit::test::marker_chunks({{.id = 1, .position = 100, .name = "one"}})));
+    context.add("ramp.wav", ramp_wav(section_length));
+    REQUIRE(context.load("[events.line]\nsounds = ['marked.wav']\nload = 'stream'\n" +
+                         piece("fight", load_key("stream")) +
+                         section("fight", "calm", "{ sound = 'ramp.wav' }")) == RKAU_OK);
+    static_cast<void>(context.play_event("line"));
+    context.settle();
+    static_cast<void>(context.render(9600));
+    // The marker and the end of the event.
+    CHECK(notifications == 2);
+    REQUIRE(context.play() == RKAU_OK);
+    context.settle();
+    CHECK(peak(context.render(9600)) > 0.0F);
+    CHECK(notifications == 2);
+}
+
+TEST_CASE("the music starts a ducking rule only when it plays") {
+    MusicContext context;
+    context.add("ramp.wav", ramp_wav(section_length));
+    // The search for the length of this file takes more reads.
+    context.add("tone.ogg", golden_bytes("input_vorbis_loop_stereo.ogg"));
+    context.add("one.wav", constant_wav(0.25, 480000));
+    REQUIRE(context.load_mix("[bus.music]\n[bus.game]\n[[ducking]]\nwhen = 'music'\n"
+                             "target = 'game'\namount_db = 90\nattack_ms = 0\n") == RKAU_OK);
+    REQUIRE(context.load("[events.game]\nsounds = ['one.wav']\nbus = 'game'\nload = 'decoded'\n" +
+                         piece("fight", load_key("stream") + "bus = 'music'\nvolume_db = -90\n") +
+                         section("fight", "calm",
+                                 "{ sound = 'ramp.wav' }, { sound = 'tone.ogg' }")) == RKAU_OK);
+    static_cast<void>(context.play_event("game"));
+    context.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    REQUIRE(context.play() == RKAU_OK);
+    int waits = 0;
+    while (std::abs(late_frame(context).back() - 0.25F) < 0.001F && waits < 100) {
+        ++waits;
+        context.host.streams.complete_reads(1);
+    }
+    // The other sound gets quieter when the two layers are ready, not before.
+    CHECK(waits > 1);
+    const std::vector<rkau_debug_voice> voices = debug_voices(context);
+    REQUIRE(voices.size() == 3);
+    static_cast<void>(late_frame(context));
+    for (const rkau_debug_voice& voice : voices) {
+        double seconds = 0.0;
+        CHECK(rkau_instance_get_play_position(context.get(), voice.instance, &seconds) == RKAU_OK);
+        CHECK(seconds > 0.0);
+    }
+}
+
+TEST_CASE("the end of the loop of an event stays correct after music with the same file") {
+    MusicContext context;
+    context.add("ramp.wav", rakit::test::with_chunks(ramp_wav(48000),
+                                                     rakit::test::loop_chunk({{.last = 29999}})));
+    context.start("[events.loop]\nsounds = ['ramp.wav']\nload = 'stream'\nloop = true\n" +
+                  piece("fight", load_key("stream")) +
+                  section("fight", "calm", "{ sound = 'ramp.wav' }"));
+    static_cast<void>(context.render(4800));
+    REQUIRE(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+    context.settle();
+    static_cast<void>(context.render(480));
+    const rkau_instance loop = context.play_event("loop");
+    context.settle();
+    REQUIRE(rkau_instance_end_loop(context.get(), loop) == RKAU_OK);
+    context.update();
+    const std::vector<float> samples = context.render(48000);
+    std::vector<float> wanted(48000);
+    for (std::size_t frame = 0; frame < wanted.size(); ++frame) {
+        wanted[frame] = ramp_at(frame);
+    }
+    CHECK(max_difference(samples, wanted) < tolerance);
+}
+
+TEST_CASE("a render after a long delay decodes only a short part of the music") {
+    ByteDecoder decoder;
+    MusicContext context;
+    decoder.add_to(context.get());
+    context.add("music.tst", byte_file(480000));
+    context.start("[music.fight]\nbpm = 120\n" + load_key("stream") +
+                  "[music.fight.sections.calm]\nbars = 5\nlayers = [{ sound = 'music.tst' }]\n");
+    context.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    while (underruns(context) == 0) {
+        static_cast<void>(late_frame(context));
+    }
+    for (int count = 0; count < 300; ++count) {
+        static_cast<void>(late_frame(context));
+    }
+    // The render of 480 frames after the reads.
+    context.host.streams.complete_reads();
+    decoder.decoded_frames = 0;
+    static_cast<void>(late_frame(context));
+    CHECK(decoder.decoded_frames > 0);
+    CHECK(decoder.decoded_frames < 8192);
+}
+
 TEST_CASE("the music plays on over a reload of the mix") {
     MusicContext context;
     add_ramps(context);
@@ -371,7 +479,7 @@ TEST_CASE("the music plays on over a reload of the mix") {
     }
     CHECK(max_difference(context.render(4800), wanted) < 1e-5F);
     // The bus is gone: the music plays on the master bus.
-    context.host.files.add("mix.toml", "[bus.other]\n");
+    context.host.files.add("mix.toml", "[bus.other]\nvolume_db = -20\n");
     REQUIRE(rkau_file_changed(context.get(), "mix.toml", 8) == RKAU_OK);
     static_cast<void>(context.render(4800));
     CHECK(max_difference(context.render(4800), ramps_from(19200, 4800)) < tolerance);

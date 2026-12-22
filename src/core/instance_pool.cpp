@@ -741,9 +741,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start.real = real;
     start.paused = instance.paused;
     // A stream reads its markers when it opens.
-    start.markers = source->kind == SourceKind::stream && !is_music(instance)
-                        ? source->stream->markers
-                        : plan.markers;
+    start.markers = source->kind == SourceKind::stream ? source->stream->markers : plan.markers;
     start.instance = handle_of(index);
     start.event = instance.start.rules.event;
     voices_[index].virtual_step.store(start.step, std::memory_order_relaxed);
