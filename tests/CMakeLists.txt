@@ -36,6 +36,9 @@ target_compile_definitions(rakit_test_support_self_test PRIVATE
 if(NOT WIN32)
     add_test(NAME rakit_check_scripts_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_install_packages_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_install_packages.sh
+            ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_build_options_test
