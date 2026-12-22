@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/filter_math.hpp"
+#include "simd/cpu.hpp"
 
 #include <cstdint>
 
@@ -34,18 +35,8 @@ struct Ramp {
     return end + ((start - end) * static_cast<float>(left) / static_cast<float>(length));
 }
 
-enum class MixLoopsVersion : std::uint8_t {
-    plain,
-    // The base of each x64 processor.
-    sse2,
-    // AVX2 and FMA, which most x64 processors since 2013 have.
-    avx2,
-    // The base of each ARM64 processor.
-    neon,
-};
-
 struct MixLoops {
-    MixLoopsVersion version;
+    simd::InstructionSet instructions;
     // Writes `count` samples of a sound to `out`, times `gain`: the curve of
     // the resampler (hermite()) at `position`, `position` + `step` and so on.
     // The positions are 32.32 fixed-point numbers that count from the second
@@ -73,9 +64,9 @@ struct MixLoops {
 // The plain version. It runs on each processor.
 [[nodiscard]] const MixLoops& plain_mix_loops() noexcept;
 
-// The loops of `version`, or null when this build or this processor does not
+// The loops with `instructions`, or null when this build or this processor does not
 // have them.
-[[nodiscard]] const MixLoops* find_mix_loops(MixLoopsVersion version) noexcept;
+[[nodiscard]] const MixLoops* find_mix_loops(simd::InstructionSet instructions) noexcept;
 
 // The fastest loops that this build and this processor have.
 [[nodiscard]] const MixLoops& best_mix_loops() noexcept;

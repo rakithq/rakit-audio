@@ -21,9 +21,10 @@ using rakit::audio::FilterKind;
 using rakit::audio::find_mix_loops;
 using rakit::audio::FixedFilter;
 using rakit::audio::MixLoops;
-using rakit::audio::MixLoopsVersion;
 using rakit::audio::plain_mix_loops;
 using rakit::audio::Ramp;
+using rakit::simd::InstructionSet;
+using rakit::simd::vector_instructions;
 
 namespace {
 
@@ -40,9 +41,8 @@ constexpr std::size_t guard_count = 16;
 
 std::vector<const MixLoops*> simd_versions() {
     std::vector<const MixLoops*> versions;
-    for (const MixLoopsVersion version :
-         {MixLoopsVersion::sse2, MixLoopsVersion::avx2, MixLoopsVersion::neon}) {
-        if (const MixLoops* loops = find_mix_loops(version)) {
+    for (const InstructionSet instructions : vector_instructions) {
+        if (const MixLoops* loops = find_mix_loops(instructions)) {
             versions.push_back(loops);
         }
     }
@@ -98,14 +98,14 @@ FixedFilter filter_at(double cutoff, FilterKind kind) {
 TEST_CASE("mix loops: a processor with SIMD instructions uses them") {
 #if RKAU_SIMD && (defined(RAKIT_SIMD_X64) || defined(RAKIT_SIMD_ARM64))
     CHECK(!simd_versions().empty());
-    CHECK(best_mix_loops().version == simd_versions().back()->version);
+    CHECK(best_mix_loops().instructions == simd_versions().front()->instructions);
 #else
     CHECK(simd_versions().empty());
-    CHECK(best_mix_loops().version == MixLoopsVersion::plain);
+    CHECK(best_mix_loops().instructions == InstructionSet::plain);
 #endif
-    CHECK(find_mix_loops(MixLoopsVersion::plain) == &plain_mix_loops());
+    CHECK(find_mix_loops(InstructionSet::plain) == &plain_mix_loops());
     for (const MixLoops* loops : simd_versions()) {
-        CHECK(find_mix_loops(loops->version) == loops);
+        CHECK(find_mix_loops(loops->instructions) == loops);
     }
 }
 

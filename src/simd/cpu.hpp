@@ -4,6 +4,7 @@
 #include "simd/target.hpp"
 
 #include <array>
+#include <cstdint>
 
 #ifdef RAKIT_SIMD_X64
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -14,6 +15,25 @@
 #endif
 
 namespace rakit::simd {
+
+// The instructions that a version of a loop uses.
+enum class InstructionSet : std::uint8_t {
+    // Only the ones that the compiler takes for plain C++ code.
+    plain,
+    // The base of each x64 processor.
+    sse2,
+    // AVX2 and FMA, which most x64 processors since 2013 have.
+    avx2,
+    // The base of each ARM64 processor.
+    neon,
+};
+
+// The sets with vectors, the fastest one first.
+inline constexpr std::array<InstructionSet, 3> vector_instructions = {
+    InstructionSet::avx2,
+    InstructionSet::sse2,
+    InstructionSet::neon,
+};
 
 // True when the processor has the AVX2 and FMA instructions, and the
 // operating system keeps their registers. It asks the processor itself, not

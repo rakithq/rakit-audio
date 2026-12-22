@@ -46,10 +46,11 @@ operations of the layer, and other Rakit libraries can use it later.
    state.
 5. Only the functions between two macros of the layer can have AVX2
    instructions. MSVC has no such limit, so there the file with these functions
-   gets the option `/arch:AVX2`, and it contains nothing else. Such a function must not use an inline function of another
-   header: the linker keeps one copy of an inline function, and if it was the
-   one with AVX2 instructions, the program would stop on an older processor.
-   This is also the reason for the C arrays in these loops.
+   gets the option `/arch:AVX2`, and it contains nothing else. Such a function
+   must not use an inline function of another header: the linker keeps one copy
+   of an inline function, and if it was the one with AVX2 instructions, the
+   program would stop on an older processor. This is also the reason for the C
+   arrays in these loops.
 
 ### The loops
 
@@ -69,6 +70,15 @@ operations of the layer, and other Rakit libraries can use it later.
    so a voice needs no more memory. This works only while the cutoff does not
    move. So a voice filter now starts to move only when a cutoff changes, and
    not when only the volume or the place of the voice changes.
+10. The inverse MDCT of the Vorbis decoder, which makes the samples of a block
+    from its spectrum, has SIMD versions too (`src/codec/mdct_simd.hpp`). It
+    uses another algorithm than the one of stb_vorbis: an FFT with stages of 4
+    values that needs no step to sort them. The file of stb_vorbis does not
+    change ([ADR 0008](0008-stb-vorbis-for-ogg-vorbis.md)): a macro in
+    `src/codec/vorbis_stb.c` sends its one call of the transform to ours. The
+    tables of our transform take the place of the ones of stb_vorbis, so a
+    decoder needs no more memory. The transform of stb_vorbis is the plain
+    version. The decoder takes its version when it opens.
 
 ### Not used
 

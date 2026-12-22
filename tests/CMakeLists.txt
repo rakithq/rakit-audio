@@ -273,7 +273,7 @@ endif()
 # resampler, the debug data.
 set(_module_vorbis_sources)
 if(RAKIT_AUDIO_VORBIS)
-    set(_module_vorbis_sources codec/vorbis_tests.cpp)
+    set(_module_vorbis_sources codec/mdct_tests.cpp codec/vorbis_tests.cpp)
 endif()
 rakit_add_test(rakit_audio_module_tests
     SOURCES

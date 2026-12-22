@@ -17,12 +17,25 @@
 extern "C" {
 #endif
 
+/* An inverse MDCT in place of the one of stb_vorbis (codec/mdct.hpp). */
+typedef struct RakitAudioVorbisMdct {
+    /* Writes the tables for blocks of `size` samples: `size` / 2 floats to
+       `rotations` and at most `size` / 2 floats to `turns`. */
+    void (*make_tables)(int size, float* rotations, float* turns);
+    /* Makes the `size` samples of a block from the `size` / 2 values of its
+       spectrum at `samples`, in place. `size` is a power of two from 64 to
+       8192, and `work` has `size` / 2 floats. */
+    void (*transform)(const float* rotations, const float* turns, float* samples, int size,
+                      float* work);
+} RakitAudioVorbisMdct;
+
 size_t rakit_audio_vorbis_state_size(void);
 
 /* Opens a decoder in `memory` over the header packets at the start of
-   `data`. Gives null and an error code of stb_vorbis on failure. */
+   `data`. It uses `mdct`, which must stay valid, or the transform of stb_vorbis
+   when `mdct` is null. Gives null and an error code of stb_vorbis on failure. */
 void* rakit_audio_vorbis_open(const unsigned char* data, int size, void* memory, int memory_size,
-                              int* out_used, int* out_error);
+                              const RakitAudioVorbisMdct* mdct, int* out_used, int* out_error);
 
 void rakit_audio_vorbis_info(void* decoder, int* out_channels, unsigned int* out_sample_rate);
 

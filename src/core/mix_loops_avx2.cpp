@@ -9,6 +9,7 @@
 // instructions.
 #include "core/mix_loops.hpp"
 #include "simd/avx2.hpp"
+#include "simd/cpu.hpp"
 
 // NOLINTBEGIN(misc-include-cleaner): mix_loops_simd.hpp uses them.
 #include <cstddef>
@@ -21,7 +22,7 @@ RAKIT_SIMD_AVX2_BEGIN
 
 namespace rakit::audio {
 
-constinit const MixLoops avx2_mix_loops = simd_mix_loops<simd::Avx2>(MixLoopsVersion::avx2);
+constinit const MixLoops avx2_mix_loops = simd_mix_loops<simd::Avx2>(simd::InstructionSet::avx2);
 
 } // namespace rakit::audio
 

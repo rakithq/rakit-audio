@@ -7,6 +7,7 @@
 
 #include "core/filter_math.hpp"
 #include "core/mix_loops.hpp"
+#include "simd/cpu.hpp"
 #include "simd/target.hpp"
 
 #include <cstddef>
@@ -327,9 +328,10 @@ template <class Simd> class SimdMixLoops {
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 
 // The loops over the operations `Simd`.
-template <class Simd> constexpr MixLoops simd_mix_loops(MixLoopsVersion version) noexcept {
+template <class Simd>
+constexpr MixLoops simd_mix_loops(simd::InstructionSet instructions) noexcept {
     return MixLoops{
-        .version = version,
+        .instructions = instructions,
         .resample = &SimdMixLoops<Simd>::resample,
         .filter = &SimdMixLoops<Simd>::filter,
         .ramp = &SimdMixLoops<Simd>::ramp,

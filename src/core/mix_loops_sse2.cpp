@@ -7,11 +7,12 @@
 
 #include "core/mix_loops.hpp"
 #include "core/mix_loops_simd.hpp"
+#include "simd/cpu.hpp"
 #include "simd/sse2.hpp"
 
 namespace rakit::audio {
 
-constinit const MixLoops sse2_mix_loops = simd_mix_loops<simd::Sse2>(MixLoopsVersion::sse2);
+constinit const MixLoops sse2_mix_loops = simd_mix_loops<simd::Sse2>(simd::InstructionSet::sse2);
 
 } // namespace rakit::audio
 

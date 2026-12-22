@@ -31,6 +31,9 @@ struct Neon {
         friend RAKIT_SIMD_INLINE Floats operator*(Floats left, Floats right) noexcept {
             return {vmulq_f32(left.lanes, right.lanes)};
         }
+        friend RAKIT_SIMD_INLINE Floats operator-(Floats value) noexcept {
+            return {vnegq_f32(value.lanes)};
+        }
     };
     struct Doubles {
         float64x2_t lanes;
@@ -65,6 +68,13 @@ struct Neon {
         vst1q_f64(out, value.lanes);
     }
 
+    static RAKIT_SIMD_INLINE Floats multiply_add(Floats left, Floats right, Floats sum) noexcept {
+        return {vfmaq_f32(sum.lanes, left.lanes, right.lanes)};
+    }
+    static RAKIT_SIMD_INLINE Floats subtract_product(Floats value, Floats left,
+                                                     Floats right) noexcept {
+        return {vfmsq_f32(value.lanes, left.lanes, right.lanes)};
+    }
     static RAKIT_SIMD_INLINE Doubles multiply_add(Doubles left, Doubles right,
                                                   Doubles sum) noexcept {
         return {vfmaq_f64(sum.lanes, left.lanes, right.lanes)};
@@ -96,6 +106,27 @@ struct Neon {
         second.lanes = vzip2q_f32(even_low, odd_low);
         third.lanes = vzip1q_f32(even_high, odd_high);
         fourth.lanes = vzip2q_f32(even_high, odd_high);
+    }
+    static RAKIT_SIMD_INLINE Floats reversed(Floats value) noexcept {
+        const float32x4_t pairs = vrev64q_f32(value.lanes);
+        return {vextq_f32(pairs, pairs, 2)};
+    }
+    static RAKIT_SIMD_INLINE Floats load_even(const float* from) noexcept {
+        return {vuzp1q_f32(vld1q_f32(from), vld1q_f32(from + float_lanes))};
+    }
+    static RAKIT_SIMD_INLINE Floats load_odd(const float* from) noexcept {
+        return {vuzp2q_f32(vld1q_f32(from), vld1q_f32(from + float_lanes))};
+    }
+    static RAKIT_SIMD_INLINE void store_interleaved(float* out, Floats left,
+                                                    Floats right) noexcept {
+        // vst2q_f32 can be a macro, so its arguments have no commas.
+        const float32x4x2_t both = {{left.lanes, right.lanes}};
+        vst2q_f32(out, both);
+    }
+    static RAKIT_SIMD_INLINE void store_interleaved(float* out, Floats first, Floats second,
+                                                    Floats third, Floats fourth) noexcept {
+        const float32x4x4_t all = {{first.lanes, second.lanes, third.lanes, fourth.lanes}};
+        vst4q_f32(out, all);
     }
     static RAKIT_SIMD_INLINE void add_interleaved(float* out, Floats left, Floats right) noexcept {
         store(out, load(out) + Floats{vzip1q_f32(left.lanes, right.lanes)});
