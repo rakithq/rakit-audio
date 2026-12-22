@@ -23,7 +23,7 @@ archive:
 include(FetchContent)
 set(RAKIT_AUDIO_BUILD_SDL3 ON)
 FetchContent_Declare(rakit_audio
-    URL https://github.com/rakithq/rakit-audio/archive/refs/tags/v0.2.0.tar.gz
+    URL https://github.com/rakithq/rakit-audio/archive/refs/tags/v0.2.1.tar.gz
     URL_HASH SHA256=<the SHA-256 of the archive>
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_audio)
