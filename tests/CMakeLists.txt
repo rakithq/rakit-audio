@@ -292,6 +292,7 @@ rakit_add_test(rakit_audio_module_tests
         core/debug_data_tests.cpp
         core/effects_tests.cpp
         core/mix_loops_tests.cpp
+        core/music_timeline_tests.cpp
         core/panner_tests.cpp
         core/loop_points_tests.cpp
         core/resampler_tests.cpp
