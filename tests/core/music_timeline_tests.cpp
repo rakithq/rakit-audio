@@ -135,6 +135,15 @@ TEST_CASE("a section that comes on a line starts at once, and one for the end wa
     CHECK(frames_to(ChangeAt::end, 2 * bar) == 2 * bar);
 }
 
+TEST_CASE("a section that comes a part of a frame after a line starts at once") {
+    // 3 output frames are 2 frames of the file.
+    SectionStart first = section(1);
+    first.step = one * 2 / 3;
+    MusicTimeline timeline = playing(first, (beat * 3 / 2) + 1);
+    timeline.wait_for(section(2, ChangeAt::beat));
+    CHECK(timeline.next_change().frames == 0);
+}
+
 TEST_CASE("a change on the last line of a section leaves it at its end") {
     for (const ChangeAt change_at : {ChangeAt::bar, ChangeAt::beat, ChangeAt::end}) {
         MusicTimeline timeline = playing(section(1), (2 * bar) - 100);

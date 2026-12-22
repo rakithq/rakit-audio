@@ -19,8 +19,7 @@ bool MusicTimeline::cancel(std::uint32_t group) noexcept {
 
 std::uint64_t MusicTimeline::frame_of_beat(std::uint32_t beat) const noexcept {
     // The same rounding as for the passes of the voices.
-    return std::min(section_frames(seconds_of_bars(1, beat, playing_.bpm), playing_.sample_rate),
-                    pass_frames_);
+    return section_frames(seconds_of_bars(1, beat, playing_.bpm), playing_.sample_rate);
 }
 
 std::uint32_t MusicTimeline::beats_between_lines(ChangeAt change_at) const noexcept {

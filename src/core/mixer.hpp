@@ -425,8 +425,8 @@ class Mixer {
     void change_music(bool at_end) noexcept;
     // An active voice of the music group `group`, or null.
     [[nodiscard]] const Voice* voice_of(std::uint32_t group) const noexcept;
-    // Lets the group of `section` wait for its start, in place of the one that
-    // waits. A group that waits already takes the new values of `section`.
+    // Lets the group of `section` wait for its start. A group that waits
+    // already takes the new values of `section`.
     void start_group(const SectionStart& section) noexcept;
     // Takes the music group `group` back when it waits for its start, and ends
     // its voices.

@@ -125,9 +125,6 @@ Mixer::MusicPart Mixer::next_part(std::uint32_t frame_count) noexcept {
         music_.stop();
     }
     const Voice* const waiting = voice_of(music_.waiting());
-    if (waiting == nullptr) {
-        music_.cancel(music_.waiting());
-    }
     // The beat of a section on a paused bus does not come. A section on another
     // bus, for example of a pause menu, starts at once.
     const bool no_beat = playing != nullptr && waiting != nullptr &&
@@ -152,7 +149,6 @@ Mixer::MusicPart Mixer::next_part(std::uint32_t frame_count) noexcept {
         if (part.at_end && slot.voice.active && slot.voice.group == music_.playing()) {
             // An ending goes on under the next section.
             slot.voice.leaves_loop = slot.voice.has_ending && slot.voice.loop;
-            slot.voice.exits_now = false;
             slot.voice.holds_end = !slot.voice.has_ending;
         }
     }
@@ -196,9 +192,6 @@ void Mixer::start_group(const SectionStart& section) noexcept {
     if (section.group == music_.playing()) {
         // It started right before its new start.
         return;
-    }
-    if (section.group != music_.waiting()) {
-        cancel_music(music_.waiting());
     }
     music_.wait_for(section);
 }
@@ -1210,12 +1203,11 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
 }
 
 void Mixer::hold_end(const Voice& voice, std::uint32_t frames) noexcept {
-    // The frames of a late stream can be the ones before a jump.
-    if (!voice.holds_end || voice.frame < voice.behind) {
+    if (!voice.holds_end) {
         return;
     }
     // The frame before the first one is at 0.
-    const std::uint64_t pass = voice.sound_frames - (voice.frame - voice.behind);
+    const std::uint64_t pass = voice.sound_frames + voice.behind - voice.frame;
     if (pass < frames) {
         const auto last = static_cast<std::size_t>(pass);
         const std::size_t held = frames - last;
