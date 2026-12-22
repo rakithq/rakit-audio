@@ -1,0 +1,227 @@
+#include "core/music_store.hpp"
+
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/owned_text.hpp"
+#include "data/music_reader.hpp"
+#include "rakit_audio.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string_view>
+
+namespace rakit::audio {
+
+MusicStore::MusicStore(const HostAllocator& allocator) noexcept
+    : allocator_(allocator), pieces_(allocator, RKAU_MEMORY_TAG_EVENT),
+      sections_(allocator, RKAU_MEMORY_TAG_EVENT), layers_(allocator, RKAU_MEMORY_TAG_EVENT),
+      section_names_(allocator, RKAU_MEMORY_TAG_EVENT),
+      piece_index_(allocator, RKAU_MEMORY_TAG_EVENT, PieceName{.pieces = &pieces_}),
+      section_index_(allocator, RKAU_MEMORY_TAG_EVENT, SectionName{.names = &section_names_}) {}
+
+MusicStore::~MusicStore() {
+    for (Piece& piece : pieces_.span()) {
+        release_texts(piece);
+    }
+    for (OwnedText& name : section_names_.span()) {
+        name.release(allocator_);
+    }
+}
+
+void MusicStore::release_texts(Piece& piece) const noexcept {
+    piece.name.release(allocator_);
+    piece.bus_name.release(allocator_);
+}
+
+bool MusicStore::has_other_file(std::string_view name, std::uint32_t file) const noexcept {
+    const std::uint32_t found = piece_index_.find(name);
+    return found != decltype(piece_index_)::not_found && !pieces_[found].removed &&
+           pieces_[found].file != file;
+}
+
+std::expected<void, Error> MusicStore::reserve_for(const data::MusicDefinitions& definitions,
+                                                   Fresh& fresh) noexcept {
+    std::expected<void, Error> result;
+    const auto check = [&](const std::expected<void, Error>& reserved) noexcept {
+        if (result) {
+            result = reserved;
+        }
+    };
+    const std::size_t piece_count = definitions.pieces.size();
+    const std::size_t section_count = definitions.sections.size();
+    check(fresh.pieces.reserve(piece_count));
+    check(fresh.sections.reserve(sections_.size() + section_count));
+    check(fresh.layers.reserve(layers_.size() + definitions.layers.size()));
+    check(pieces_.reserve_more(piece_count));
+    check(piece_index_.reserve(pieces_.size() + piece_count, pieces_.size()));
+    check(section_names_.reserve_more(section_count));
+    check(section_index_.reserve(section_names_.size() + section_count, section_names_.size()));
+    return result;
+}
+
+std::expected<void, Error> MusicStore::make(std::uint32_t file,
+                                            const data::MusicDefinitions& definitions,
+                                            Fresh& fresh) noexcept {
+    ++load_count_;
+    if (const std::expected<void, Error> reserved = reserve_for(definitions, fresh); !reserved) {
+        return reserved;
+    }
+    for (const data::PieceDefinition& definition : definitions.pieces.span()) {
+        std::expected<Piece, Error> piece = make_piece(file, definition);
+        if (!piece) {
+            return std::unexpected(piece.error());
+        }
+        piece->first_section = static_cast<std::uint32_t>(fresh.sections.size());
+        fresh.pieces.push_back_within_capacity(*piece);
+        for (const data::SectionDefinition& section : definitions.sections.span().subspan(
+                 definition.first_section, definition.section_count)) {
+            const std::expected<std::uint32_t, Error> section_id = add_section_name(section.name);
+            if (!section_id) {
+                return std::unexpected(section_id.error());
+            }
+            fresh.sections.push_back_within_capacity(MusicSection{
+                .id = *section_id,
+                .bars = section.bars,
+                .beats_per_bar = section.beats_per_bar,
+                .bpm = section.bpm,
+                .first_layer = 0,
+                .layer_count = 0,
+            });
+        }
+    }
+    return {};
+}
+
+std::expected<Piece, Error>
+MusicStore::make_piece(std::uint32_t file, const data::PieceDefinition& definition) const noexcept {
+    std::expected<OwnedText, Error> name = OwnedText::copy(allocator_, definition.name);
+    if (!name) {
+        return std::unexpected(name.error());
+    }
+    const std::expected<OwnedText, Error> bus_name = OwnedText::copy(allocator_, definition.bus);
+    if (!bus_name) {
+        name->release(allocator_);
+        return std::unexpected(bus_name.error());
+    }
+    return Piece{
+        .name = *name,
+        .removed = false,
+        .load_number = load_count_,
+        .volume_db = definition.volume_db,
+        .bus_name = *bus_name,
+        .bus_position = definition.bus_position,
+        .file = file,
+        .bus = 0,
+        .first_section = 0,
+        .section_count = definition.section_count,
+    };
+}
+
+std::expected<std::uint32_t, Error> MusicStore::add_section_name(std::string_view name) noexcept {
+    if (const std::uint32_t found = section_index_.find(name);
+        found != decltype(section_index_)::not_found) {
+        return found + 1;
+    }
+    const std::expected<OwnedText, Error> text = OwnedText::copy(allocator_, name);
+    if (!text) {
+        return std::unexpected(text.error());
+    }
+    const auto index = static_cast<std::uint32_t>(section_names_.size());
+    section_names_.push_back_within_capacity(*text);
+    section_index_.insert(index);
+    return index + 1;
+}
+
+void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
+    for (const Piece& piece : fresh.pieces.span()) {
+        if (const std::uint32_t found = piece_index_.find(piece.name.view());
+            found != decltype(piece_index_)::not_found) {
+            release_texts(pieces_[found]);
+            pieces_[found] = piece;
+        } else {
+            pieces_.push_back_within_capacity(piece);
+            piece_index_.insert(static_cast<std::uint32_t>(pieces_.size() - 1));
+        }
+    }
+    for (Piece& piece : pieces_.span()) {
+        if (piece.load_number == load_count_) {
+            continue;
+        }
+        if (piece.file == file) {
+            piece.removed = true;
+            piece.section_count = 0;
+        }
+        const std::span<const MusicSection> old = sections(piece);
+        piece.first_section = static_cast<std::uint32_t>(fresh.sections.size());
+        for (MusicSection section : old) {
+            const std::span<const MusicLayer> old_layers = layers(section);
+            section.first_layer = static_cast<std::uint32_t>(fresh.layers.size());
+            fresh.layers.append_within_capacity(old_layers);
+            fresh.sections.push_back_within_capacity(section);
+        }
+    }
+    sections_.swap(fresh.sections);
+    layers_.swap(fresh.layers);
+}
+
+void MusicStore::undo(Fresh& fresh) noexcept {
+    for (Piece& piece : fresh.pieces.span()) {
+        release_texts(piece);
+    }
+    if (section_names_.size() > fresh.old_section_names) {
+        for (OwnedText& name : section_names_.span().subspan(fresh.old_section_names)) {
+            name.release(allocator_);
+        }
+        section_names_.truncate(fresh.old_section_names);
+        section_index_.keep_first(fresh.old_section_names);
+    }
+}
+
+std::expected<std::uint32_t, Error> MusicStore::find(std::string_view name) const noexcept {
+    const std::uint32_t found = piece_index_.find(name);
+    if (found == decltype(piece_index_)::not_found || pieces_[found].removed) {
+        return std::unexpected(Error::not_found);
+    }
+    return found + 1;
+}
+
+std::expected<std::uint32_t, Error> MusicStore::find_section(std::uint32_t piece_id,
+                                                             std::string_view name) const noexcept {
+    const std::expected<const Piece*, Error> found = piece(piece_id);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    const std::uint32_t index = section_index_.find(name);
+    if (index == decltype(section_index_)::not_found) {
+        return std::unexpected(Error::not_found);
+    }
+    return section(**found, index + 1).transform([](const MusicSection* section) noexcept {
+        return section->id;
+    });
+}
+
+std::expected<const Piece*, Error> MusicStore::piece(std::uint32_t piece_id) const noexcept {
+    if (piece_id == 0 || piece_id > pieces_.size()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return &pieces_[piece_id - 1];
+}
+
+std::expected<const MusicSection*, Error>
+MusicStore::section(const Piece& piece, std::uint32_t section_id) const noexcept {
+    if (section_id > section_names_.size()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::span<const MusicSection> found = sections(piece);
+    const auto place =
+        section_id == 0 ? found.begin() : std::ranges::find(found, section_id, &MusicSection::id);
+    if (place == found.end()) {
+        return std::unexpected(Error::not_found);
+    }
+    return &*place;
+}
+
+} // namespace rakit::audio

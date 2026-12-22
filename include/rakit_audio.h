@@ -1654,6 +1654,51 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
                                               uint32_t active);
 
 /* ------------------------------------------------------------------------
+ * Music
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a piece of music of a context. 0 is never a music id.
+ */
+typedef uint32_t rkau_music_id;
+
+/**
+ * @brief Names a section of the pieces of music of a context. One id is for
+ * the sections with the same name in all pieces. 0 is never a section id.
+ */
+typedef uint32_t rkau_music_section_id;
+
+/**
+ * @brief Finds a piece of music by its name. Call it once, not for each frame.
+ *
+ * @param context The context.
+ * @param name The name of the piece in its event file (rkau_event_file_load;
+ * UTF-8, `name_length` bytes, with no terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_music Gets the id of the piece, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND.
+ */
+RKAU_API rkau_result rkau_music_find(rkau_context* context, const char* name, size_t name_length,
+                                     rkau_music_id* out_music);
+
+/**
+ * @brief Finds a section of a piece of music by its name. Call it once, not
+ * for each frame.
+ *
+ * @param context The context.
+ * @param music An id from rkau_music_find.
+ * @param name The name of the section (UTF-8, `name_length` bytes, with no
+ * terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_section Gets the id of the section, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a music id that
+ * rkau_music_find never gave) or RKAU_ERROR_NOT_FOUND.
+ */
+RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_id music,
+                                             const char* name, size_t name_length,
+                                             rkau_music_section_id* out_section);
+
+/* ------------------------------------------------------------------------
  * Hot reload
  * ------------------------------------------------------------------------ */
 

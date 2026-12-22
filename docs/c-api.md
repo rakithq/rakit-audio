@@ -215,6 +215,8 @@ its calls of `rkau_context_render` and the stream reads are complete:
 the mix first. Then find each name once:
 
 - `rkau_event_find`: a sound event.
+- `rkau_music_find`: a piece of music, and `rkau_music_find_section`: one of
+  its sections.
 - `rkau_param_find`: a game parameter, and `rkau_param_find_value`: the
   number of a value name of a named parameter.
 - `rkau_bus_find`: a bus. The master bus has an id also with no mix.

@@ -11,7 +11,10 @@
 #include "core/host_allocator.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
+#include "core/music_settings.hpp"
+#include "core/music_store.hpp"
 #include "core/name_index.hpp"
+#include "core/owned_text.hpp"
 #include "core/panner.hpp"
 #include "core/param_names.hpp"
 #include "core/parameters.hpp"
@@ -20,6 +23,7 @@
 #include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
+#include "data/music_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "rakit_audio.h"
 
@@ -31,14 +35,6 @@
 #include <string_view>
 
 namespace rakit::audio {
-
-// Text in memory from the host allocator.
-struct OwnedText {
-    char* data = nullptr;
-    std::size_t size = 0;
-
-    [[nodiscard]] std::string_view view() const noexcept { return {data, size}; }
-};
 
 // The ways a sound file can fail to load.
 enum class SoundProblem : std::uint8_t {
@@ -221,8 +217,8 @@ struct EventLists {
     Array<MissingSound> missing;
 };
 
-// The loaded event files: their events and the sounds that the events use.
-// Only the game thread uses it.
+// The loaded event files: their events, their music, and the sounds that both
+// use. Only the game thread uses it.
 class EventStore {
   public:
     EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept;
@@ -235,7 +231,7 @@ class EventStore {
     // The result of find_file() for another path.
     static constexpr std::uint32_t no_file = 0xFFFFFFFFU;
 
-    // Loads the event file at `path` and the sound files of its events
+    // Loads the event file at `path` and the sound files that it names
     // through the host interfaces. It gives each warning and error about the
     // file to `sink`. On failure, nothing changes. Gives
     // Error::invalid_argument when the path is loaded already or there is
@@ -255,8 +251,8 @@ class EventStore {
         return files_[file].view();
     }
 
-    // Loads the event file with the index `file` again, in place of its
-    // events. The events keep their ids by their names. The errors are those
+    // Loads the event file with the index `file` again, in place of its events
+    // and its music. They keep their ids by their names. The errors are those
     // of load(), and on failure, nothing changes.
     [[nodiscard]] std::expected<void, Error> reload(std::uint32_t file,
                                                     const DiagnosticSink& sink) noexcept;
@@ -278,7 +274,7 @@ class EventStore {
     [[nodiscard]] bool has_param(std::uint32_t param) const noexcept;
     [[nodiscard]] bool has_param_value(std::uint32_t param, std::uint32_t value) const noexcept;
 
-    // Releases the sounds that no event has any more and for which
+    // Releases the sounds that no event file names any more and for which
     // `in_use(data)` is false.
     template <class InUse> void release_unused_sounds(const InUse& in_use) noexcept {
         std::size_t kept = 0;
@@ -324,11 +320,6 @@ class EventStore {
 
     // All events, in load order.
     [[nodiscard]] std::span<Event> events() noexcept { return events_.span(); }
-
-    // The path of the event file of `event`.
-    [[nodiscard]] std::string_view file_path(const Event& event) const noexcept {
-        return file_path(event.file);
-    }
 
     // The sounds of the variants of `set`, in file order.
     [[nodiscard]] std::span<const Sound* const> variants(const SoundSet& set) const noexcept {
@@ -376,15 +367,20 @@ class EventStore {
     // The names of the parameters of all loaded events.
     [[nodiscard]] const ParamNames& param_names() const noexcept { return param_names_; }
 
+    [[nodiscard]] MusicStore& music() noexcept { return music_; }
+    [[nodiscard]] const MusicStore& music() const noexcept { return music_; }
+
   private:
-    // The events of an event file that loads, with lists of their own, so
-    // that the store changes only when all of it loaded.
+    // The events and the music of an event file that loads, with lists of
+    // their own, so that the store changes only when all of it loaded.
     struct Fresh {
-        explicit Fresh(const HostAllocator& allocator) noexcept
-            : events(allocator, RKAU_MEMORY_TAG_TEMPORARY), lists(allocator) {}
+        explicit Fresh(const EventStore& store) noexcept
+            : events(store.allocator_, RKAU_MEMORY_TAG_TEMPORARY), lists(store.allocator_),
+              music(store.music_) {}
 
         Array<Event> events;
         EventLists lists;
+        MusicStore::Fresh music;
     };
     // What a store had before a load, for undo_load().
     struct LoadMark {
@@ -393,24 +389,40 @@ class EventStore {
         ParamNames::Mark names;
     };
 
-    [[nodiscard]] std::expected<OwnedText, Error> copy_text(std::string_view text) const noexcept;
-    void release_text(OwnedText& text) const noexcept;
     void release_texts(Event& event) const noexcept;
 
-    // Puts the events of `definitions` in the store, in place of the ones
-    // of the file with the index `file`.
+    // Gives an error for each event and each piece of music of `definitions`
+    // that another file than the one with the index `file` has, and true when
+    // there is one.
+    [[nodiscard]] bool report_duplicates(std::uint32_t file,
+                                         const data::EventFileDefinition& definitions,
+                                         const DiagnosticSink& sink) const noexcept;
+    // Puts the events and the music of `definitions` in the store, in place of
+    // the ones of the file with the index `file`.
     [[nodiscard]] std::expected<void, Error>
-    replace_events(std::uint32_t file, const data::EventFileDefinition& definitions,
-                   const DiagnosticSink& sink) noexcept;
-    // Makes room for the events of `definitions` in the lists of the store
-    // and in `fresh`, so that only loads of sounds and copies of names can
-    // fail later.
+    replace_content(std::uint32_t file, const data::EventFileDefinition& definitions,
+                    const DiagnosticSink& sink) noexcept;
+    // Makes room for the events of `definitions` in the lists of the store and
+    // in `fresh`, and for the sounds of its layers, so that only the music,
+    // loads of sounds and copies of names can fail later.
     [[nodiscard]] std::expected<void, Error>
     reserve_for(const data::EventFileDefinition& definitions, Fresh& fresh) noexcept;
     // Makes the events of `definitions` in `fresh`.
     [[nodiscard]] std::expected<void, Error>
     make_events(std::uint32_t file, const data::EventFileDefinition& definitions, Fresh& fresh,
                 const DiagnosticSink& sink) noexcept;
+    // Makes the music of `definitions` in `fresh`, and loads its sounds.
+    [[nodiscard]] std::expected<void, Error> make_music(std::uint32_t file,
+                                                        const data::MusicDefinitions& definitions,
+                                                        Fresh& fresh,
+                                                        const DiagnosticSink& sink) noexcept;
+    // Loads the sound of `definition`, a layer of `section`, the last section
+    // that has layers in `fresh`, and adds the layer. A sound that cannot play
+    // in the section is left out, with a warning.
+    [[nodiscard]] std::expected<void, Error> add_layer(std::uint32_t file, data::LoadMode mode,
+                                                       const data::LayerDefinition& definition,
+                                                       MusicSection& section, Fresh& fresh,
+                                                       const DiagnosticSink& sink) noexcept;
     // Moves the events of `fresh` to the store and makes `next`, the lists of
     // all events after the reload of the file with the index `file`.
     void put_events(std::uint32_t file, const Fresh& fresh, EventLists& next) noexcept;
@@ -462,7 +474,7 @@ class EventStore {
     // Reads the sound at `index` in sounds_ again (reload_sound()).
     [[nodiscard]] std::expected<void, Error> replace_sound(std::size_t index,
                                                            const DiagnosticSink& sink) noexcept;
-    // Moves the sounds that no event and no missing sound names to
+    // Moves the sounds that no event, no layer and no missing sound names to
     // unused_sounds_, which has room for them.
     void drop_sounds() noexcept;
     // Takes the memory for the ending of the loop of a stream sound, when it
@@ -516,6 +528,12 @@ class EventStore {
     // `settings` are bad.
     static void report_loop_problem(const Sound& sound, const EventSettings& settings,
                                     SourcePosition position, const DiagnosticSink& sink) noexcept;
+    // Gives a warning when `sound` is a layer of a section and too short for
+    // it.
+    void report_short_layers(const Sound& sound, const DiagnosticSink& sink) const noexcept;
+    // Gives the warning about `problem` of `sound` (loop_problem_text()).
+    static void report_problem_text(const Sound& sound, LoopProblem problem,
+                                    SourcePosition position, const DiagnosticSink& sink) noexcept;
     // Gives the warning about the problem of `sound`, and `result`: what the
     // library does now.
     static void report_problem(const Sound& sound, SourcePosition position, std::string_view result,
@@ -564,6 +582,7 @@ class EventStore {
     Array<Event> events_;
     Array<OwnedText> files_;
     EventLists lists_;
+    MusicStore music_;
     ParamNames param_names_;
     NameIndex<EventName> event_names_;
     NameIndex<SoundPath> sound_paths_;

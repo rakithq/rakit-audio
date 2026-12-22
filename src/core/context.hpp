@@ -208,6 +208,16 @@ class Context {
     find_event(std::string_view name) const noexcept {
         return events_.find(name);
     }
+    // The id of the piece of music with `name`, and of a section of it
+    // (rkau_music_find, rkau_music_find_section).
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_music(std::string_view name) const noexcept {
+        return events_.music().find(name);
+    }
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    find_music_section(std::uint32_t music, std::string_view name) const noexcept {
+        return events_.music().find_section(music, name);
+    }
     // Game thread: plays an event from `start_seconds` of its sound
     // (rkau_event_play_at).
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event,
@@ -370,12 +380,12 @@ class Context {
     [[nodiscard]] std::expected<void, Error> reload_mix() noexcept;
     // Gives `instance` the new values of `event`, its event.
     void take_values(Instance& instance, const Event& event) noexcept;
-    // Sets the bus of each event of the event file with the index `file`, or
-    // of all for EventStore::no_file, from its bus name. An event whose bus
-    // is not in the mix plays on the master bus.
-    void find_event_buses(std::uint32_t file) noexcept;
-    // With a mix, warns about each event of `file` (or of all files) whose
-    // bus is not in the mix. Call it after the instances took their new
+    // Sets the bus of each event and each piece of music of the event file with
+    // the index `file`, or of all for EventStore::no_file, from its bus name.
+    // One whose bus is not in the mix plays on the master bus.
+    void find_buses(std::uint32_t file) noexcept;
+    // With a mix, warns about each event and each piece of music of `file` (or
+    // of all files) whose bus is not in the mix. Call it after the instances took their new
     // buses: a callback can read them.
     void warn_missing_buses(std::uint32_t file) noexcept;
     // `seconds` (0 or more) as frames of the output, rounded, at most the

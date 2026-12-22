@@ -445,7 +445,7 @@ std::expected<void, Error> Context::load_mix(std::string_view path) noexcept {
     const std::expected<void, Error> loaded =
         mix_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
     if (loaded) {
-        find_event_buses(EventStore::no_file);
+        find_buses(EventStore::no_file);
         warn_missing_buses(EventStore::no_file);
     }
     diagnostics_file_ = {};
@@ -492,7 +492,7 @@ std::expected<void, Error> Context::reload_mix() noexcept {
     if (!reloaded) {
         return reloaded;
     }
-    find_event_buses(EventStore::no_file);
+    find_buses(EventStore::no_file);
     instances_.change_instances([this](Instance& instance) noexcept {
         const Event& event = events_.found_event(instance.start.rules.event);
         VoicePlan& plan = instance.start.voice;
@@ -516,7 +516,7 @@ std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexce
 }
 
 void Context::use_events(std::uint32_t file) noexcept {
-    find_event_buses(file);
+    find_buses(file);
     instances_.change_instances([&](Instance& instance) noexcept {
         const Event& event = events_.found_event(instance.start.rules.event);
         if (event.file == file && !event.removed) {
@@ -548,21 +548,26 @@ void Context::take_values(Instance& instance, const Event& event) noexcept {
 
 namespace {
 
-// The name of the bus of `event`: master when the event names none.
-std::string_view bus_name_of(const Event& event) noexcept {
-    return event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
+// The name of the bus of an event or a piece of music: master when it names
+// none.
+template <class Owner> std::string_view bus_name_of(const Owner& owner) noexcept {
+    return owner.bus_name.size == 0 ? data::master_bus_name : owner.bus_name.view();
 }
 
 } // namespace
 
-void Context::find_event_buses(std::uint32_t file) noexcept {
-    for (Event& event : events_.events()) {
-        if (event.removed || (file != EventStore::no_file && event.file != file)) {
-            continue;
+void Context::find_buses(std::uint32_t file) noexcept {
+    const auto find_all = [&](auto owners) noexcept {
+        for (auto& owner : owners) {
+            if (owner.removed || (file != EventStore::no_file && owner.file != file)) {
+                continue;
+            }
+            const std::uint32_t bus = mix_.bus_index(bus_name_of(owner));
+            owner.bus = bus == Mix::no_bus ? 0 : bus;
         }
-        const std::uint32_t bus = mix_.bus_index(bus_name_of(event));
-        event.bus = bus == Mix::no_bus ? 0 : bus;
-    }
+    };
+    find_all(events_.events());
+    find_all(events_.music().pieces());
 }
 
 void Context::warn_missing_buses(std::uint32_t file) noexcept {
@@ -570,29 +575,36 @@ void Context::warn_missing_buses(std::uint32_t file) noexcept {
         return;
     }
     const std::string_view load_file = diagnostics_file_;
-    for (const Event& event : events_.events()) {
-        if (event.removed || (file != EventStore::no_file && event.file != file)) {
-            continue;
+    const auto warn = [&](auto owners, std::string_view what, std::string_view player) noexcept {
+        for (const auto& owner : owners) {
+            if (owner.removed || (file != EventStore::no_file && owner.file != file)) {
+                continue;
+            }
+            const std::string_view name = bus_name_of(owner);
+            if (mix_.bus_index(name) != Mix::no_bus) {
+                continue;
+            }
+            // The warning is about the event file, also during a mix load.
+            diagnostics_file_ = events_.file_path(owner.file);
+            report(this, Diagnostic{
+                             .severity = Severity::warning,
+                             .position = owner.bus_position,
+                             .message = MessageBuilder()
+                                            .append("the bus '")
+                                            .append(name)
+                                            .append("' of the ")
+                                            .append(what)
+                                            .append(" '")
+                                            .append(owner.name.view())
+                                            .append("' is not in the mix; the ")
+                                            .append(player)
+                                            .append(" plays on the master bus")
+                                            .view(),
+                         });
         }
-        const std::string_view name = bus_name_of(event);
-        if (mix_.bus_index(name) != Mix::no_bus) {
-            continue;
-        }
-        // The warning is about the event file, also during a mix load.
-        diagnostics_file_ = events_.file_path(event);
-        report(this, Diagnostic{
-                         .severity = Severity::warning,
-                         .position = event.bus_position,
-                         .message = MessageBuilder()
-                                        .append("the bus '")
-                                        .append(name)
-                                        .append("' of the event '")
-                                        .append(event.name.view())
-                                        .append("' is not in the mix; the event plays on "
-                                                "the master bus")
-                                        .view(),
-                     });
-    }
+    };
+    warn(events_.events(), "event", "event");
+    warn(events_.music().pieces(), "piece of music", "music");
     diagnostics_file_ = load_file;
 }
 
