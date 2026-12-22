@@ -8,6 +8,7 @@
 #include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/prepare.hpp"
@@ -527,20 +528,7 @@ void InstancePool::step_params(double seconds, const CurveSource& curves) noexce
         if (!is_live(instance) || !instance.start_sent) {
             continue;
         }
-        bool moved = false;
-        for (ParamState& state : std::span(instance.params.values).first(instance.params.count)) {
-            if (state.value == state.target) {
-                continue;
-            }
-            moved = true;
-            const double step = state.speed * seconds;
-            if (state.speed == 0.0 || std::abs(state.target - state.value) <= step) {
-                state.value = state.target;
-            } else {
-                state.value += state.target > state.value ? step : -step;
-            }
-        }
-        if (moved) {
+        if (step_values(instance.params, seconds)) {
             set_curve(
                 static_cast<std::uint32_t>(index),
                 curves.evaluate(curves.user_data, instance.start.rules.event, instance.params));

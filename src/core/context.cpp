@@ -24,6 +24,7 @@
 #include "core/music_store.hpp"
 #include "core/name_index.hpp"
 #include "core/panner.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
@@ -292,42 +293,6 @@ class PoolMaker {
     ContextPools pools_;
     bool kept_ = false;
 };
-
-// How far the value of `param` moves in one second: the full range over the
-// smoothing time, or 0 (the value jumps) for no smoothing and for a speed
-// that a double cannot hold.
-double smoothing_speed(const EventParam& param) noexcept {
-    if (param.smoothing_seconds <= 0.0) {
-        return 0.0;
-    }
-    const double speed = (param.max - param.min) / param.smoothing_seconds;
-    return std::isfinite(speed) ? speed : 0.0;
-}
-
-// The state of `param` in an instance after a reload of its event. `old` are
-// the states before it. The value that the game set stays, inside the new
-// range. A value that it did not set moves to the new default.
-ParamState reloaded_param(const EventParam& param, std::span<const ParamState> old,
-                          bool started) noexcept {
-    ParamState state{
-        .name_index = param.name_index,
-        .kind = param.kind,
-        .set = false,
-        .value = param.default_value,
-        .target = param.default_value,
-        .speed = smoothing_speed(param),
-    };
-    const auto found = std::ranges::find(old, param.name_index, &ParamState::name_index);
-    if (param.kind == ParamKind::number && found != old.end() && found->kind == param.kind) {
-        state.set = found->set;
-        if (found->set) {
-            state.target = std::clamp(found->target, param.min, param.max);
-        }
-        // Before the start, a change applies at once.
-        state.value = started ? found->value : state.target;
-    }
-    return state;
-}
 
 } // namespace
 

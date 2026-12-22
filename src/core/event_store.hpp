@@ -124,29 +124,6 @@ struct SoundSet {
     std::uint32_t next_variant = 0;
 };
 
-// One game parameter of an event.
-struct EventParam {
-    // The index of the name of the parameter in ParamNames: the parameter
-    // id minus 1.
-    std::uint32_t name_index = 0;
-    ParamKind kind = ParamKind::number;
-    double min = 0.0;
-    double max = 0.0;
-    double smoothing_seconds = 0.0;
-    // The value of the event file, and the value that each play copies: the
-    // default, or the value of rkau_event_set_param. For a named parameter,
-    // the index of the value in its values.
-    double default_value = 0.0;
-    double start_value = 0.0;
-    // The start value is from rkau_event_set_param.
-    bool set = false;
-    // The value numbers (ParamNames) of a named parameter, in file order:
-    // `value_count` items of the value list of the store from
-    // `first_value`.
-    std::uint32_t first_value = 0;
-    std::uint32_t value_count = 0;
-};
-
 struct Event {
     // The value of set_param for an event with no sound sets.
     static constexpr std::uint32_t no_param = 0xFFFFFFFFU;
