@@ -20,7 +20,7 @@
 
 using rakit::test::constant_wav;
 using rakit::test::fight;
-using rakit::test::fight_part;
+using rakit::test::fight_section;
 using rakit::test::load_key;
 using rakit::test::load_modes;
 using rakit::test::make_wav;
@@ -73,9 +73,9 @@ TEST_CASE("a section starts on the exact frame that its change_at tells") {
             MusicContext context;
             context.add("one.wav", constant_wav(0.25, length));
             context.add("ramp.wav", ramp_wav(length));
-            context.start(
-                fight(mode) + fight_part("calm", "one.wav") +
-                fight_part("battle", "ramp.wav", "change_at = '" + std::string(change_at) + "'"));
+            context.start(fight(mode) + fight_section("calm", "one.wav") +
+                          fight_section("battle", "ramp.wav",
+                                        "change_at = '" + std::string(change_at) + "'"));
             static_cast<void>(context.render(call));
             CHECK(context.play("battle") == RKAU_OK);
             context.settle();
@@ -99,8 +99,8 @@ TEST_CASE("a section that comes on a bar line starts there") {
     MusicContext context;
     context.add("one.wav", constant_wav(0.25, length));
     context.add("ramp.wav", ramp_wav(length));
-    context.start(fight("decoded") + fight_part("calm", "one.wav") +
-                  fight_part("battle", "ramp.wav"));
+    context.start(fight("decoded") + fight_section("calm", "one.wav") +
+                  fight_section("battle", "ramp.wav"));
     static_cast<void>(context.render(bar));
     CHECK(context.play("battle") == RKAU_OK);
     context.settle();
@@ -113,8 +113,8 @@ TEST_CASE("the change comes at its frame with each size of the render calls") {
         MusicContext context;
         context.add("one.wav", constant_wav(0.25, length));
         context.add("ramp.wav", ramp_wav(length));
-        context.start(fight("decoded") + fight_part("calm", "one.wav") +
-                      fight_part("battle", "ramp.wav"));
+        context.start(fight("decoded") + fight_section("calm", "one.wav") +
+                      fight_section("battle", "ramp.wav"));
         CHECK(context.play("battle") == RKAU_OK);
         std::vector<float> played;
         std::vector<float> samples(std::size_t{block} * 2);
@@ -142,8 +142,8 @@ TEST_CASE("the fades of the two sections come from their keys") {
     context.add("one.wav", constant_wav(0.25, length));
     context.add("two.wav", constant_wav(0.5, length));
     context.start(
-        fight("stream") + fight_part("calm", "one.wav", "fade_out = 0.05\nfade_in = 9") +
-        fight_part("battle", "two.wav", "fade_in = 0.1\nfade_out = 9\nchange_at = 'beat'"));
+        fight("stream") + fight_section("calm", "one.wav", "fade_out = 0.05\nfade_in = 9") +
+        fight_section("battle", "two.wav", "fade_in = 0.1\nfade_out = 9\nchange_at = 'beat'"));
     // The first section fades in too.
     CHECK(context.render(4800).back() < 0.003F);
     static_cast<void>(context.render(beat - 4800 - 480));
@@ -164,10 +164,10 @@ namespace {
 
 // The files of the tests of the endings: a section with a ramp whose file has
 // 6000 more frames than the section, and one with the constant 0.25.
-constexpr std::size_t tail = 6000;
+constexpr std::size_t ending_frames = 6000;
 
 void add_ending_files(MusicContext& context) {
-    context.add("ramp.wav", ramp_wav(length + tail));
+    context.add("ramp.wav", ramp_wav(length + ending_frames));
     context.add("one.wav", constant_wav(0.25, length));
 }
 
@@ -178,8 +178,9 @@ std::vector<float> left_at_end(std::size_t first, std::size_t frames, std::size_
     for (std::size_t index = 0; index < frames; ++index) {
         const std::size_t frame = first + index;
         const std::size_t after = frame - change;
-        samples[index] = frame < change ? ramp_at(frame % length)
-                                        : 0.25F + (after < tail ? ramp_at(length + after) : 0.0F);
+        samples[index] = frame < change
+                             ? ramp_at(frame % length)
+                             : 0.25F + (after < ending_frames ? ramp_at(length + after) : 0.0F);
     }
     return samples;
 }
@@ -191,8 +192,8 @@ TEST_CASE("the ending of a file plays when the music leaves its section at the e
         for (const std::size_t passes : {1U, 2U}) {
             MusicContext context;
             add_ending_files(context);
-            context.start(fight(mode) + fight_part("calm", "ramp.wav") +
-                          fight_part("battle", "one.wav", "change_at = 'end'"));
+            context.start(fight(mode) + fight_section("calm", "ramp.wav") +
+                          fight_section("battle", "one.wav", "change_at = 'end'"));
             const std::size_t call = ((passes - 1) * length) + 960;
             static_cast<void>(context.render(call));
             CHECK(context.play("battle") == RKAU_OK);
@@ -206,8 +207,8 @@ TEST_CASE("the ending of a file plays when the music leaves its section at the e
 TEST_CASE("the ending of a stream plays when the call comes right before the end") {
     MusicContext context;
     add_ending_files(context);
-    context.start(fight("stream") + fight_part("calm", "ramp.wav") +
-                  fight_part("battle", "one.wav", "change_at = 'end'"));
+    context.start(fight("stream") + fight_section("calm", "ramp.wav") +
+                  fight_section("battle", "one.wav", "change_at = 'end'"));
     // The stream has read the next pass at that time.
     static_cast<void>(context.render(length - 480));
     CHECK(context.play("battle") == RKAU_OK);
@@ -221,8 +222,8 @@ TEST_CASE("a section that the music leaves before its end plays no ending") {
         MusicContext context;
         add_ending_files(context);
         context.add("zero.wav", constant_wav(0.0, length));
-        context.start(fight(mode) + fight_part("calm", "ramp.wav", "fade_out = 0.1") +
-                      fight_part("battle", "zero.wav", "change_at = 'now'"));
+        context.start(fight(mode) + fight_section("calm", "ramp.wav", "fade_out = 0.1") +
+                      fight_section("battle", "zero.wav", "change_at = 'now'"));
         static_cast<void>(context.render(length - 480));
         CHECK(context.play("battle") == RKAU_OK);
         context.settle();
@@ -239,28 +240,28 @@ TEST_CASE("the ending of a layer that is shorter than its section is silent") {
     for (const std::string_view mode : load_modes) {
         MusicContext context;
         context.add("short.wav", ramp_wav(length - 5000));
-        context.add("ramp.wav", ramp_wav(length + tail));
+        context.add("ramp.wav", ramp_wav(length + ending_frames));
         context.add("one.wav", constant_wav(0.25, length));
         context.start(fight(mode) +
                       "[music.fight.sections.calm]\nbars = 2\n"
                       "layers = [{ sound = 'short.wav' }, { sound = 'ramp.wav' }]\n" +
-                      fight_part("battle", "one.wav", "change_at = 'end'"));
+                      fight_section("battle", "one.wav", "change_at = 'end'"));
         static_cast<void>(context.render(length + 960));
         CHECK(context.play("battle") == RKAU_OK);
         context.settle();
-        std::vector<float> wanted = left_at_end(length + 960, length + tail, 2 * length);
+        std::vector<float> wanted = left_at_end(length + 960, length + ending_frames, 2 * length);
         for (std::size_t frame = 0; frame < length - 5000 - 960; ++frame) {
             wanted[frame] *= 2.0F;
         }
-        CHECK(max_difference(context.render(length + tail), wanted) < tolerance);
+        CHECK(max_difference(context.render(length + ending_frames), wanted) < tolerance);
     }
 }
 
 TEST_CASE("the ending of a stream does not need the disk at the change") {
     MusicContext context;
     add_ending_files(context);
-    context.start(fight("stream") + fight_part("calm", "ramp.wav") +
-                  fight_part("battle", "one.wav", "change_at = 'end'"));
+    context.start(fight("stream") + fight_section("calm", "ramp.wav") +
+                  fight_section("battle", "one.wav", "change_at = 'end'"));
     static_cast<void>(context.render(length - 960));
     CHECK(context.play("battle") == RKAU_OK);
     context.settle();
@@ -277,11 +278,11 @@ TEST_CASE("the ending of a stream stays in memory after a load and a change of i
     for (const bool changes : {false, true}) {
         MusicContext context;
         add_ending_files(context);
-        CHECK(context.load(fight("stream") + fight_part("calm", "ramp.wav") +
-                           fight_part("battle", "one.wav", "change_at = 'end'")) == RKAU_OK);
+        CHECK(context.load(fight("stream") + fight_section("calm", "ramp.wav") +
+                           fight_section("battle", "one.wav", "change_at = 'end'")) == RKAU_OK);
         CHECK(context.load("[events.other]\nsounds = ['one.wav']\n", "other.toml") == RKAU_OK);
         if (changes) {
-            CHECK(context.change("ramp.wav", ramp_wav(length + tail)) == RKAU_OK);
+            CHECK(context.change("ramp.wav", ramp_wav(length + ending_frames)) == RKAU_OK);
         }
         context.settle();
         CHECK(context.play() == RKAU_OK);

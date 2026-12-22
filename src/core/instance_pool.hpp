@@ -562,6 +562,8 @@ class InstancePool {
     [[nodiscard]] bool is_opening(const Instance& instance) const noexcept {
         return opening_.group != 0 && instance.start.music.group == opening_.group;
     }
+    // A layer of the music group `group` that did not end, or null.
+    [[nodiscard]] const Instance* find_layer(std::uint32_t group) const noexcept;
     // True for a layer of the music group that waits in the mixer for its start.
     [[nodiscard]] bool is_waiting(const Instance& instance) const noexcept {
         return waiting_.group != 0 && instance.start.music.group == waiting_.group;

@@ -202,6 +202,7 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
 bool InstancePool::has_room_for_music(const MusicNeeds& needs, bool after_fades) const noexcept {
     MusicNeeds ends;
     if (after_fades) {
+        ends.streams = sources_->closing_streams();
         for (const Instance& instance : instances_) {
             if (is_music(instance) && (instance.phase == InstancePhase::stopping ||
                                        is_opening(instance) || is_waiting(instance))) {
@@ -217,11 +218,16 @@ bool InstancePool::has_room_for_music(const MusicNeeds& needs, bool after_fades)
            needs.streams <= sources_->free_streams() + ends.streams;
 }
 
-const MusicPlace* InstancePool::place_of_music(std::uint32_t group) const noexcept {
+const Instance* InstancePool::find_layer(std::uint32_t group) const noexcept {
     const auto found = std::ranges::find_if(instances_, [group](const Instance& instance) noexcept {
         return is_live(instance) && is_music(instance) && instance.start.music.group == group;
     });
-    return found == instances_.end() ? nullptr : &found->start.music;
+    return found == instances_.end() ? nullptr : &*found;
+}
+
+const MusicPlace* InstancePool::place_of_music(std::uint32_t group) const noexcept {
+    const Instance* const layer = find_layer(group);
+    return layer == nullptr ? nullptr : &layer->start.music;
 }
 
 void InstancePool::set_music_start(std::uint32_t group, ChangeAt change_at) noexcept {
@@ -413,10 +419,8 @@ std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool p
 void InstancePool::stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
                               bool event_fade) noexcept {
     for (const std::uint32_t group : {opening_.group, waiting_.group}) {
-        const auto layer = std::ranges::find_if(instances_, [group](const Instance& instance) {
-            return is_live(instance) && is_music(instance) && instance.start.music.group == group;
-        });
-        if (layer != instances_.end() && buses[layer->start.voice.bus]) {
+        const Instance* const layer = find_layer(group);
+        if (layer != nullptr && buses[layer->start.voice.bus]) {
             cancel_music(group);
         }
     }

@@ -239,13 +239,7 @@ TEST_CASE("sections with another sample rate than the output follow each other w
 }
 
 TEST_CASE("a new section starts at the part of a frame that its line has") {
-    SectionStart start = section(1);
-    start.sample_rate = 44100;
-    start.step = one * 44100 / 48000;
-    start.bars = 1;
-    start.beats_per_bar = 1;
-    start.bpm = 133.0;
-    MusicTimeline timeline = playing(start, 0);
+    MusicTimeline timeline = playing(section_44k(1), 0);
     SectionStart next = section(2, ChangeAt::end);
     next.sample_rate = 96000;
     next.step = 2 * one;

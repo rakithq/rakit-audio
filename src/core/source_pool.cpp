@@ -1264,6 +1264,11 @@ void SourcePool::close(std::uint32_t stream) noexcept {
     ++free_stream_count_;
 }
 
+std::uint32_t SourcePool::closing_streams() const noexcept {
+    return static_cast<std::uint32_t>(
+        std::ranges::count(memory_.readers, StreamReader::Phase::closing, &StreamReader::phase));
+}
+
 bool SourcePool::has_pending_reads() const noexcept {
     return std::ranges::any_of(memory_.streams, has_request);
 }

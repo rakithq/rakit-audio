@@ -19,7 +19,7 @@
 using rakit::test::constant_wav;
 using rakit::test::debug_voices;
 using rakit::test::fight;
-using rakit::test::fight_part;
+using rakit::test::fight_section;
 using rakit::test::golden_bytes;
 using rakit::test::load_key;
 using rakit::test::looped_file;
@@ -159,9 +159,11 @@ TEST_CASE("the music starts a ducking rule only when it plays") {
 TEST_CASE("a section waits for the decoders of the music that fades out") {
     MusicContext context([](rkau_context_desc& desc) { desc.max_decoders = 2; });
     context.add("tone.ogg", golden_bytes("input_vorbis_sweep_mono.ogg"));
-    context.start(fight("compressed") + fight_part("calm", "tone.ogg") +
-                  fight_part("battle", "tone.ogg", "change_at = 'now'") +
-                  fight_part("win", "tone.ogg", "change_at = 'now'"));
+    context.add("one.wav", constant_wav(0.25, rakit::test::fight_length, 22050));
+    context.start(fight("compressed") + fight_section("calm", "tone.ogg") +
+                  fight_section("battle", "tone.ogg", "change_at = 'now'") +
+                  "[music.fight.sections.win]\nbars = 2\nchange_at = 'now'\nlayers = ["
+                  "{ sound = 'tone.ogg', volume_db = -96 }, { sound = 'one.wav' }]\n");
     static_cast<void>(context.render(960));
     CHECK(context.play("battle") == RKAU_OK);
     context.settle();
@@ -169,5 +171,7 @@ TEST_CASE("a section waits for the decoders of the music that fades out") {
     CHECK(debug_voices(context).size() == 2);
     CHECK(context.play("win") == RKAU_OK);
     static_cast<void>(context.render(rakit::test::fight_length));
-    CHECK(debug_voices(context).size() == 1);
+    CHECK(debug_voices(context).size() == 2);
+    // "win" plays, whose second layer is a constant.
+    CHECK(std::abs(context.render(480).back() - 0.25F) < 0.001F);
 }

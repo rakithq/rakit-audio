@@ -52,7 +52,9 @@ std::expected<void, Error> MusicPlayer::play(const MusicStore& store, const Musi
         if (plays(current_, place) || has_room(store, **section)) {
             return {};
         }
-        cancel_next();
+        if (!next_.follows) {
+            cancel_next();
+        }
         wanted_ = Place();
         return std::unexpected(Error::pool_full);
     }
@@ -83,10 +85,18 @@ void MusicPlayer::stop(std::uint32_t fade_frames) noexcept {
 }
 
 void MusicPlayer::stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept {
-    for (Place* const place : {&wanted_, &kept_}) {
-        if (*place != Place() && buses[store.found_piece(place->piece).bus]) {
-            *place = Place();
+    const auto is_stopped = [&](const Place& place) noexcept {
+        return place != Place() && buses[store.found_piece(place.piece).bus];
+    };
+    if (is_stopped(wanted_)) {
+        // The call for it replaced the section that waits.
+        if (!next_.follows) {
+            cancel_next();
         }
+        wanted_ = Place();
+    }
+    if (is_stopped(kept_)) {
+        kept_ = Place();
     }
 }
 

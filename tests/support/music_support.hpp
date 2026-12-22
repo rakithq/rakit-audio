@@ -40,7 +40,7 @@ inline std::string load_key(std::string_view mode) {
 
 constexpr std::array<std::string_view, 3> load_modes{"decoded", "compressed", "stream"};
 
-// The piece "fight" in the load mode `mode`, for sections of fight_part():
+// The piece "fight" in the load mode `mode`, for sections of fight_section():
 // 2 bars with 2 beats each.
 constexpr std::size_t fight_beat = 12000;
 constexpr std::size_t fight_bar = 2 * fight_beat;
@@ -49,8 +49,8 @@ inline std::string fight(std::string_view mode, std::string_view keys = {}) {
     return "[music.fight]\nbpm = 240\nbeats_per_bar = 2\n" + load_key(mode) + std::string(keys);
 }
 // Its section `name` with the sound file `file` and the keys `keys`.
-inline std::string fight_part(std::string_view name, std::string_view file,
-                              std::string_view keys = {}) {
+inline std::string fight_section(std::string_view name, std::string_view file,
+                                 std::string_view keys = {}) {
     return "[music.fight.sections." + std::string(name) + "]\nbars = 2\nlayers = [{ sound = '" +
            std::string(file) + "' }]\n" + std::string(keys) + "\n";
 }
@@ -62,6 +62,11 @@ inline std::vector<float> ramp_from(std::size_t first, std::size_t frames) {
         samples[frame] = ramp_at(first + frame);
     }
     return samples;
+}
+
+// True when all of `samples` are `value`.
+inline bool all_are(const std::vector<float>& samples, float value) {
+    return std::ranges::all_of(samples, [&](float sample) { return sample == value; });
 }
 
 inline rkau_music_id find_music(rkau_context* context, std::string_view name) {
