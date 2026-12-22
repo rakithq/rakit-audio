@@ -4,6 +4,7 @@
 #include "mix_context.hpp"
 #include "music_support.hpp"
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
 #include "test_host.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -324,6 +326,7 @@ TEST_CASE("a bus stop ends the wish for a section that waits for free streams") 
     context.start(fight("stream") + fight_part("calm", "one.wav") +
                   fight_part("battle", "two.wav", "change_at = 'now'\nfade_out = 1") +
                   fight_part("win", "ramp.wav", "change_at = 'now'"));
+    static_cast<void>(context.render(960));
     CHECK(context.play("battle") == RKAU_OK);
     context.settle();
     static_cast<void>(context.render(960));
@@ -335,18 +338,49 @@ TEST_CASE("a bus stop ends the wish for a section that waits for free streams") 
     CHECK(peak(context.render(length)) == 0.0F);
 }
 
-TEST_CASE("a section waits for the decoders of the music that fades out") {
-    MusicContext context([](rkau_context_desc& desc) { desc.max_decoders = 2; });
+TEST_CASE("a bus stop does not end music on another bus") {
+    MusicContext context;
     add_files(context);
-    context.start(fight("compressed") + fight_part("calm", "one.wav") +
-                  fight_part("battle", "two.wav", "change_at = 'now'\nfade_out = 0") +
-                  fight_part("win", "ramp.wav", "change_at = 'now'"));
-    CHECK(context.play("battle") == RKAU_OK);
+    CHECK(context.load_mix("[bus.menu]\n") == RKAU_OK);
+    context.start(fight("decoded") + fight_part("calm", "one.wav") +
+                  "[music.town]\nbpm = 60\nload = 'decoded'\nbus = 'menu'\n"
+                  "[music.town.sections.day]\nbars = 1\nlayers = [{ sound = 'ramp.wav' }]\n");
+    static_cast<void>(context.render(960));
+    CHECK(play_town(context) == RKAU_OK);
     context.settle();
     static_cast<void>(context.render(960));
+    CHECK(rkau_bus_stop_all(context.get(), find_bus(context, "menu"), 0.0F) == RKAU_OK);
+    context.update();
+    CHECK(all_are(context.render(2 * length), 0.25F));
+}
+
+TEST_CASE("the debug data show the fade of the section that the music left") {
+    MusicContext context;
+    add_files(context);
+    context.start(fight("decoded") + fight_part("calm", "one.wav", "fade_out = 1") +
+                  fight_part("win", "ramp.wav", "change_at = 'now'"));
+    static_cast<void>(context.render(960));
     CHECK(context.play("win") == RKAU_OK);
-    const std::vector<float> played = context.render(length);
-    CHECK(std::ranges::find(played, ramp_from(1, 1).front()) != played.end());
+    context.settle();
+    static_cast<void>(context.render(480 + 24000));
+    const std::vector<rkau_debug_voice> voices = debug_voices(context);
+    REQUIRE(voices.size() == 2);
+    // Half of the fade.
+    const float quietest = std::min(voices[0].loudness_db, voices[1].loudness_db);
+    CHECK(std::abs(quietest + 6.02F) < 0.2F);
+}
+
+TEST_CASE("the debug data show the ending of a section with no fade") {
+    MusicContext context;
+    add_files(context);
+    context.add("tail.wav", constant_wav(0.5, length + 24000));
+    context.start(fight("decoded") + fight_part("calm", "tail.wav", "next = 'win'") +
+                  fight_part("win", "ramp.wav"));
+    static_cast<void>(context.render(length + 9600));
+    const std::vector<rkau_debug_voice> voices = debug_voices(context);
+    REQUIRE(voices.size() == 2);
+    CHECK(voices[0].loudness_db == 0.0F);
+    CHECK(voices[1].loudness_db == 0.0F);
 }
 
 TEST_CASE("a stop can shorten the fade of the section that the music left") {
@@ -354,9 +388,11 @@ TEST_CASE("a stop can shorten the fade of the section that the music left") {
     add_files(context);
     context.start(fight("decoded") + fight_part("calm", "one.wav", "fade_out = 1") +
                   fight_part("win", "ramp.wav", "change_at = 'now'"));
+    static_cast<void>(context.render(960));
     CHECK(context.play("win") == RKAU_OK);
     context.settle();
     static_cast<void>(context.render(4800));
+    CHECK(voice_count(context) == 2);
     CHECK(rkau_music_stop(context.get(), 0.01F) == RKAU_OK);
     context.update();
     static_cast<void>(context.render(480));
@@ -471,18 +507,19 @@ TEST_CASE("the music goes back when a full command queue holds the call of the g
     CHECK(voice_count(context) == 1);
 }
 
-TEST_CASE("calls for the section that plays leave its next section open") {
+TEST_CASE("the next section follows when the game asks for the first one in each frame") {
     MusicContext context;
     add_files(context);
     context.start(fight("stream") + fight_part("calm", "one.wav", "next = 'win'") +
                   fight_part("win", "ramp.wav"));
     static_cast<void>(context.render(480));
     const std::size_t opens = context.host.streams.opens();
-    for (int frame = 0; frame < 20; ++frame) {
+    for (std::size_t played = 480; played < length; played += 480) {
         CHECK(context.play() == RKAU_OK);
-        static_cast<void>(context.render(480));
+        CHECK(all_are(context.render(480), 0.25F));
     }
     CHECK(context.host.streams.opens() == opens);
+    CHECK(max_difference(context.render(480), ramp_from(0, 480)) < tolerance);
 }
 
 TEST_CASE("a call for the next section that the game takes back leaves it at the end") {
@@ -529,34 +566,42 @@ TEST_CASE("music whose files broke holds back no section") {
     CHECK(max_difference(context.render(480), ramp_from(0, 480)) < tolerance);
 }
 
-TEST_CASE("a stream of a high sample rate starts at the same place as a file in memory") {
-    const auto played = [](std::string_view mode) {
-        MusicContext context;
-        add_files(context);
-        std::vector<double> samples(100000);
-        for (std::size_t frame = 0; frame < samples.size(); ++frame) {
-            samples[frame] = static_cast<double>(frame + 1) * 1e-5;
+TEST_CASE("a section with a high sample rate starts at the exact place after the line") {
+    std::vector<double> samples(100000);
+    for (std::size_t frame = 0; frame < samples.size(); ++frame) {
+        samples[frame] = static_cast<double>(frame + 1) * 1e-5;
+    }
+    const std::string high = make_wav(
+        WavSpec{
+            .encoding = WavEncoding::float32,
+            .channel_count = 1,
+            .sample_rate = 192000,
+        },
+        samples);
+    for (const std::string_view mode : rakit::test::load_modes) {
+        // Each beat has another part of an output frame before it.
+        for (std::size_t beats = 1; beats < 5; ++beats) {
+            MusicContext context;
+            context.add("high.wav", high);
+            context.add("slow.wav", constant_wav(0.0, 44100, 44100));
+            context.start("[music.fight]\nbpm = 133\n" + load_key(mode) +
+                          fight_part("calm", "slow.wav") +
+                          fight_part("win", "high.wav", "change_at = 'beat'\nbpm = 300"));
+            // The beat in frames of the file, and the first output frame after it.
+            const double line = std::floor(static_cast<double>(beats) * 60.0 / 133.0 * 44100.0);
+            const double first = std::ceil(line * 48000.0 / 44100.0);
+            const auto before = static_cast<std::size_t>(first) - 960;
+            static_cast<void>(context.render(before));
+            CHECK(context.play("win") == RKAU_OK);
+            context.settle();
+            const std::vector<float> played = context.render(961);
+            CHECK(peak({played.begin(), played.end() - 1}) == 0.0F);
+            const double place = ((first / 48000.0) - (line / 44100.0)) * 192000.0;
+            CHECK(std::abs(static_cast<double>(played.back()) - ((place + 1.0) * 1e-5)) < 1e-6);
+            // A pass of the new section has 76800 output frames.
+            CHECK(std::abs(context.render(76800).back() - played.back()) < tolerance);
         }
-        context.add("high.wav", make_wav(
-                                    WavSpec{
-                                        .encoding = WavEncoding::float32,
-                                        .channel_count = 1,
-                                        .sample_rate = 192000,
-                                    },
-                                    samples));
-        // The lines of "calm" are not on whole output frames.
-        context.add("slow.wav", constant_wav(0.0, 44100, 44100));
-        context.start("[music.fight]\nbpm = 133\n" + load_key(mode) +
-                      fight_part("calm", "slow.wav", "fade_out = 0") +
-                      fight_part("win", "high.wav", "change_at = 'beat'"));
-        static_cast<void>(context.render(480));
-        CHECK(context.play("win") == RKAU_OK);
-        context.settle();
-        return context.render(beat * 5);
-    };
-    const std::vector<float> memory = played("decoded");
-    CHECK(peak(memory) > 0.0F);
-    CHECK(max_difference(played("stream"), memory) < tolerance);
+    }
 }
 
 namespace {

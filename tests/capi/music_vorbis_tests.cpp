@@ -18,6 +18,8 @@
 
 using rakit::test::constant_wav;
 using rakit::test::debug_voices;
+using rakit::test::fight;
+using rakit::test::fight_part;
 using rakit::test::golden_bytes;
 using rakit::test::load_key;
 using rakit::test::looped_file;
@@ -152,4 +154,20 @@ TEST_CASE("the music starts a ducking rule only when it plays") {
         CHECK(rkau_instance_get_play_position(context.get(), voice.instance, &seconds) == RKAU_OK);
         CHECK(seconds > 0.0);
     }
+}
+
+TEST_CASE("a section waits for the decoders of the music that fades out") {
+    MusicContext context([](rkau_context_desc& desc) { desc.max_decoders = 2; });
+    context.add("tone.ogg", golden_bytes("input_vorbis_sweep_mono.ogg"));
+    context.start(fight("compressed") + fight_part("calm", "tone.ogg") +
+                  fight_part("battle", "tone.ogg", "change_at = 'now'") +
+                  fight_part("win", "tone.ogg", "change_at = 'now'"));
+    static_cast<void>(context.render(960));
+    CHECK(context.play("battle") == RKAU_OK);
+    context.settle();
+    static_cast<void>(context.render(960));
+    CHECK(debug_voices(context).size() == 2);
+    CHECK(context.play("win") == RKAU_OK);
+    static_cast<void>(context.render(rakit::test::fight_length));
+    CHECK(debug_voices(context).size() == 1);
 }
