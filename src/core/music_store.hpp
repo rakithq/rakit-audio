@@ -40,6 +40,10 @@ struct MusicSection {
     ChangeAt change_at = ChangeAt::bar;
     double fade_in_seconds = 0.0;
     double fade_out_seconds = default_section_fade_seconds;
+    // The id of the section that follows after one pass, or 0. With none, the
+    // section loops, or the music ends after one pass.
+    std::uint32_t next = 0;
+    bool loop = true;
     // The layers: `layer_count` items of the layer list of the store from
     // `first_layer`. 0 when no sound file of the section loaded.
     std::uint32_t first_layer = 0;

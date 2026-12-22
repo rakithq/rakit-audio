@@ -5,6 +5,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/mixer.hpp"
+#include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
@@ -222,6 +223,36 @@ const MusicPlace* InstancePool::place_of_music(std::uint32_t group) const noexce
     return found == instances_.end() ? nullptr : &found->start.music;
 }
 
+void InstancePool::set_music_start(std::uint32_t group, ChangeAt change_at) noexcept {
+    if (opening_.group == group) {
+        opening_.change_at = change_at;
+    } else if (waiting_.group == group && waiting_.change_at != change_at) {
+        waiting_.change_at = change_at;
+        waiting_changed_ = true;
+    }
+}
+
+bool InstancePool::send_music_changes() noexcept {
+    Command command;
+    if (cancelled_group_ != 0) {
+        command.type = CommandType::cancel_group;
+        command.group = cancelled_group_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        cancelled_group_ = 0;
+    }
+    if (waiting_changed_) {
+        command.type = CommandType::start_group;
+        command.section = waiting_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        waiting_changed_ = false;
+    }
+    return true;
+}
+
 void InstancePool::cancel_music(std::uint32_t group) noexcept {
     if (group == 0) {
         return;
@@ -230,10 +261,11 @@ void InstancePool::cancel_music(std::uint32_t group) noexcept {
         // The mixer does not start it before the last command of the opening.
         opening_ = SectionStart();
         stop_music(group, 0);
-    } else if (waiting_group_ == group) {
+    } else if (waiting_.group == group) {
         // Stops of single layers could come right after the mixer started them:
         // only the mixer knows whether the group still waits.
-        waiting_group_ = 0;
+        waiting_ = SectionStart();
+        waiting_changed_ = false;
         cancelled_group_ = group;
         for (Instance& instance : instances_) {
             if (instance.phase == InstancePhase::playing && is_music(instance) &&
@@ -247,8 +279,9 @@ void InstancePool::cancel_music(std::uint32_t group) noexcept {
 void InstancePool::take_music_state(const MusicState& state) noexcept {
     const bool started = state.started != started_group_;
     started_group_ = state.started;
-    if (started && waiting_group_ == started_group_) {
-        waiting_group_ = 0;
+    if (started && waiting_.group == started_group_) {
+        waiting_ = SectionStart();
+        waiting_changed_ = false;
     }
     for (Instance& instance : instances_) {
         if (!is_live(instance) || !is_music(instance) || instance.stop_requested ||
@@ -336,7 +369,8 @@ void InstancePool::send_music_start() noexcept {
     if (!same_rate || !commands_->push(command)) {
         return;
     }
-    waiting_group_ = opening_.group;
+    waiting_ = command.section;
+    waiting_changed_ = false;
     opening_ = SectionStart();
 }
 
@@ -377,7 +411,7 @@ std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool p
 
 void InstancePool::stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
                               bool event_fade) noexcept {
-    for (const std::uint32_t group : {opening_.group, waiting_group_}) {
+    for (const std::uint32_t group : {opening_.group, waiting_.group}) {
         const auto layer = std::ranges::find_if(instances_, [group](const Instance& instance) {
             return is_live(instance) && is_music(instance) && instance.start.music.group == group;
         });
@@ -691,15 +725,9 @@ void InstancePool::update(double time, bool send, std::span<const float> bus_gai
     if (!send) {
         return;
     }
-    if (cancelled_group_ != 0) {
-        // First, so that the group has little time to start.
-        Command command;
-        command.type = CommandType::cancel_group;
-        command.group = cancelled_group_;
-        if (!commands_->push(command)) {
-            return;
-        }
-        cancelled_group_ = 0;
+    // First, so that a group that the game took back has little time to start.
+    if (!send_music_changes()) {
+        return;
     }
     choose_voices(bus_gains);
     // The voices that go come first, so that the mixer never plays many more

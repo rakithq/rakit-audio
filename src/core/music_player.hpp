@@ -24,7 +24,8 @@ class MusicPlayer {
     // Plays the section with `section_id` of the piece with `piece_id`, or its
     // start section for 0: when its files are ready, at the frame that its
     // change_at tells. The music before it plays up to then. A play of the
-    // section that plays does nothing, and cancels the one that waits. Gives
+    // section that plays does nothing, and cancels the one of the last play
+    // that waits. Gives
     // the errors of MusicStore::section(), and Error::pool_full when the pools
     // have no room for all of its layers, also not when the music that fades
     // out has ended.
@@ -35,8 +36,8 @@ class MusicPlayer {
     // The game stops the buses that are true in `buses`, by bus index: forgets
     // a section on them that did not start.
     void stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept;
-    // Follows the music in the mixer, before the update of the instances. Opens
-    // the section that the game wants when it could not open before.
+    // Follows the music in the mixer, before the update of the instances, and
+    // opens the section that comes next.
     void update(const MusicStore& store, const MusicState& state) noexcept;
 
   private:
@@ -51,6 +52,9 @@ class MusicPlayer {
     struct Play {
         std::uint32_t group = 0;
         Place place;
+        // It is the `next` section of the one that plays, not a wish of the
+        // game.
+        bool follows = false;
     };
 
     // Whether `play` is one of `place` that plays or waits for its start.
@@ -61,8 +65,17 @@ class MusicPlayer {
     void cancel_next() noexcept;
     [[nodiscard]] static InstancePool::MusicNeeds
     needs_of(std::span<const MusicLayer> layers) noexcept;
-    // Makes the instances of `wanted_`, which wait for their start.
-    [[nodiscard]] std::expected<void, Error> open(const MusicStore& store) noexcept;
+    // Notes the group that the mixer started.
+    void take_start(std::uint32_t started) noexcept;
+    // Makes the instances of `place`, which wait for their start. With
+    // `follows`, they start at the end of the section that plays.
+    [[nodiscard]] std::expected<void, Error> open(const MusicStore& store, const Place& place,
+                                                  bool follows) noexcept;
+    // Opens the section that the game wants, when it could not open before.
+    void open_wanted(const MusicStore& store) noexcept;
+    // Opens the `next` section of the one that plays, early enough for its
+    // start.
+    void open_following(const MusicStore& store) noexcept;
     // Makes the instances of the layers of `section`.
     [[nodiscard]] std::expected<void, Error> start_layers(const MusicStore& store,
                                                           const Piece& piece,
@@ -75,6 +88,8 @@ class MusicPlayer {
     // The play that the player hears, and the one that waits for its start.
     Play current_;
     Play next_;
+    // No file of the `next` section of the current play can play.
+    bool no_following_ = false;
     // The section that the game asked for last, until it starts or the player
     // hears it. The pools can have no room for it yet, and a section that the
     // game took back can start at that time.

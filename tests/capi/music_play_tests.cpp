@@ -38,6 +38,7 @@ using rakit::test::MusicContext;
 using rakit::test::one_layer;
 using rakit::test::piece;
 using rakit::test::ramp_at;
+using rakit::test::ramp_from;
 using rakit::test::ramp_wav;
 using rakit::test::section;
 using rakit::test::section_length;
@@ -62,15 +63,6 @@ std::vector<float> looped_ramp(std::size_t frames, std::size_t length, float lay
     std::vector<float> samples(frames);
     for (std::size_t frame = 0; frame < frames; ++frame) {
         samples[frame] = layers * ramp_at(frame % length);
-    }
-    return samples;
-}
-
-// What one layer with ramp_wav() plays in its first pass from `first` on.
-std::vector<float> ramp_from(std::size_t first, std::size_t frames) {
-    std::vector<float> samples(frames);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        samples[frame] = ramp_at(first + frame);
     }
     return samples;
 }

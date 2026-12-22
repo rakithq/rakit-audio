@@ -5,6 +5,7 @@
 #include "core/event_store.hpp"
 #include "core/instance_pool.hpp"
 #include "core/loop_points.hpp"
+#include "core/music_settings.hpp"
 #include "core/music_store.hpp"
 #include "core/music_timeline.hpp"
 #include "core/name_index.hpp"
@@ -30,7 +31,13 @@ std::expected<void, Error> MusicPlayer::play(const MusicStore& store, std::uint3
         return std::unexpected(section.error());
     }
     const Place place{.piece = piece_id, .section = (*section)->id};
+    if (plays(current_, place) && next_.follows) {
+        return {};
+    }
     if (plays(next_, place)) {
+        // It can be the one that would start at the end.
+        next_.follows = false;
+        instances_->set_music_start(next_.group, (*section)->change_at);
         return {};
     }
     // The last call wins, also when the pools have no room for its section.
@@ -39,7 +46,7 @@ std::expected<void, Error> MusicPlayer::play(const MusicStore& store, std::uint3
     if (plays(current_, place)) {
         return {};
     }
-    const std::expected<void, Error> opened = open(store);
+    const std::expected<void, Error> opened = open(store, place, false);
     if (opened || (opened.error() == Error::pool_full &&
                    instances_->has_room_for_music(needs_of(store.layers(**section)), true))) {
         return {};
@@ -70,28 +77,40 @@ void MusicPlayer::stop_buses(const MusicStore& store, std::span<const bool> buse
 void MusicPlayer::update(const MusicStore& store, const MusicState& state) noexcept {
     instances_->take_music_state(state);
     if (state.started != current_.group) {
-        const MusicPlace* const place = instances_->place_of_music(state.started);
-        current_ = Play{
-            .group = state.started,
-            .place = place == nullptr ? Place()
-                                      : Place{.piece = place->piece, .section = place->section},
-        };
-        if (next_.group == state.started) {
-            next_ = Play();
-            wanted_ = Place();
-        }
+        take_start(state.started);
+    }
+    if (next_.group != 0 && !instances_->plays_music(next_.group)) {
+        // No file of it can play, or its bus stopped.
+        no_following_ = next_.follows;
+        next_ = Play();
+        wanted_ = Place();
     }
     if (next_.group != 0) {
-        if (!instances_->plays_music(next_.group)) {
-            // No file of it can play, or its bus stopped.
-            next_ = Play();
-            wanted_ = Place();
-        }
         return;
     }
-    if (wanted_ == Place()) {
-        return;
+    if (wanted_ != Place()) {
+        open_wanted(store);
+    } else if (!no_following_ && instances_->plays_music(current_.group)) {
+        open_following(store);
     }
+}
+
+void MusicPlayer::take_start(std::uint32_t started) noexcept {
+    const MusicPlace* const place = instances_->place_of_music(started);
+    current_ = Play{
+        .group = started,
+        .place =
+            place == nullptr ? Place() : Place{.piece = place->piece, .section = place->section},
+        .follows = false,
+    };
+    no_following_ = false;
+    if (next_.group == started) {
+        next_ = Play();
+        wanted_ = Place();
+    }
+}
+
+void MusicPlayer::open_wanted(const MusicStore& store) noexcept {
     if (plays(current_, wanted_)) {
         // Until the mixer took the other section back, that one can start.
         if (instances_->place_of_music(cancelled_group_) == nullptr) {
@@ -99,11 +118,24 @@ void MusicPlayer::update(const MusicStore& store, const MusicState& state) noexc
         }
         return;
     }
-    if (const std::expected<void, Error> opened = open(store);
+    if (const std::expected<void, Error> opened = open(store, wanted_, false);
         !opened && opened.error() != Error::pool_full) {
         // A reload took the section away.
         wanted_ = Place();
     }
+}
+
+void MusicPlayer::open_following(const MusicStore& store) noexcept {
+    const std::uint32_t piece = current_.place.piece;
+    const std::expected<const MusicSection*, Error> section =
+        store.section(store.found_piece(piece), current_.place.section);
+    if (!section || (*section)->next == 0) {
+        return;
+    }
+    const std::expected<void, Error> opened =
+        open(store, Place{.piece = piece, .section = (*section)->next}, true);
+    // With full pools, the section plays again up to the next end.
+    no_following_ = !opened && opened.error() != Error::pool_full;
 }
 
 InstancePool::MusicNeeds MusicPlayer::needs_of(std::span<const MusicLayer> layers) noexcept {
@@ -121,9 +153,10 @@ InstancePool::MusicNeeds MusicPlayer::needs_of(std::span<const MusicLayer> layer
     return needs;
 }
 
-std::expected<void, Error> MusicPlayer::open(const MusicStore& store) noexcept {
-    const Piece& piece = store.found_piece(wanted_.piece);
-    const std::expected<const MusicSection*, Error> section = store.section(piece, wanted_.section);
+std::expected<void, Error> MusicPlayer::open(const MusicStore& store, const Place& place,
+                                             bool follows) noexcept {
+    const Piece& piece = store.found_piece(place.piece);
+    const std::expected<const MusicSection*, Error> section = store.section(piece, place.section);
     if (!section) {
         return std::unexpected(section.error());
     }
@@ -134,7 +167,7 @@ std::expected<void, Error> MusicPlayer::open(const MusicStore& store) noexcept {
     }
     // 0 is the group of an instance with no music.
     last_group_ += last_group_ + 1 == 0 ? 2 : 1;
-    next_ = Play{.group = last_group_, .place = wanted_};
+    next_ = Play{.group = last_group_, .place = place, .follows = follows};
     if (const std::expected<void, Error> started = start_layers(store, piece, **section, next_);
         !started) {
         return started;
@@ -144,8 +177,9 @@ std::expected<void, Error> MusicPlayer::open(const MusicStore& store) noexcept {
         .bars = (*section)->bars,
         .beats_per_bar = (*section)->beats_per_bar,
         .bpm = (*section)->bpm,
-        .change_at = (*section)->change_at,
+        .change_at = follows ? ChangeAt::end : (*section)->change_at,
         .fade_out_frames = frames_of_seconds((*section)->fade_out_seconds, sample_rate_),
+        .plays_once = !(*section)->loop && (*section)->next == 0,
     });
     return {};
 }

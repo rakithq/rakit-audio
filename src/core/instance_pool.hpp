@@ -7,6 +7,7 @@
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mixer.hpp"
+#include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
@@ -289,6 +290,8 @@ class InstancePool {
     // frame, and stops the music before it. The step and the sample rate of
     // `section` come from its files. Only one group can wait for its start.
     void open_music(const SectionStart& section) noexcept { opening_ = section; }
+    // Changes when the music group `group` starts, if it did not start yet.
+    void set_music_start(std::uint32_t group, ChangeAt change_at) noexcept;
     // Takes the music group `group` back when it did not start. When the mixer
     // starts it at this time, it plays: a later take_music_state() tells it.
     void cancel_music(std::uint32_t group) noexcept;
@@ -543,6 +546,9 @@ class InstancePool {
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     // The same, but a fade out that ends first goes on.
     void stop_sooner(std::uint32_t index, std::uint32_t fade_frames) noexcept;
+    // Sends what the music groups in the mixer need: false when the command
+    // queue is full.
+    [[nodiscard]] bool send_music_changes() noexcept;
     // Sends the start of the music group that opens, when the voices of all of
     // its instances are in the mixer.
     void send_music_start() noexcept;
@@ -558,7 +564,7 @@ class InstancePool {
     }
     // True for a layer of the music group that waits in the mixer for its start.
     [[nodiscard]] bool is_waiting(const Instance& instance) const noexcept {
-        return waiting_group_ != 0 && instance.start.music.group == waiting_group_;
+        return waiting_.group != 0 && instance.start.music.group == waiting_.group;
     }
     // Notes the fade out of the stop command that went now, from the volume of
     // the mixer at this time.
@@ -578,10 +584,11 @@ class InstancePool {
     std::uint32_t fixed_count_ = 0;
     std::uint32_t fixed_decoder_count_ = 0;
     // The music group whose files open, or group 0. Then the one that waits in
-    // the mixer for its frame, one that the mixer must take back, and the last
-    // one that started.
+    // the mixer for its frame, and whether the mixer must get its start again,
+    // one that the mixer must take back, and the last one that started.
     SectionStart opening_;
-    std::uint32_t waiting_group_ = 0;
+    SectionStart waiting_;
+    bool waiting_changed_ = false;
     std::uint32_t cancelled_group_ = 0;
     std::uint32_t started_group_ = 0;
     // The instances that are not free.

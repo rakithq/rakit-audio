@@ -192,6 +192,17 @@ void Mixer::release(Voice& voice, std::uint64_t position) noexcept {
     voice.behind += frames;
 }
 
+void Mixer::start_group(const SectionStart& section) noexcept {
+    if (section.group == music_.playing()) {
+        // It started right before its new start.
+        return;
+    }
+    if (section.group != music_.waiting()) {
+        cancel_music(music_.waiting());
+    }
+    music_.wait_for(section);
+}
+
 void Mixer::cancel_music(std::uint32_t group) noexcept {
     if (!music_.cancel(group)) {
         return;
@@ -477,8 +488,7 @@ void Mixer::apply(const Command& command) noexcept {
         return;
     }
     if (command.type == CommandType::start_group) {
-        cancel_music(music_.waiting());
-        music_.wait_for(command.section);
+        start_group(command.section);
         return;
     }
     if (command.type == CommandType::cancel_group) {

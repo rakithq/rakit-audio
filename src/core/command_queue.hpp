@@ -96,7 +96,7 @@ enum class CommandType : std::uint8_t {
     set_mono,
     // Let the voices of the group of `section` start, all on the same frame:
     // the one that its change_at tells, in place of the group that waited for
-    // its start.
+    // its start. A second one for a group that still waits changes that frame.
     start_group,
     // End the voices of `group` when they still wait for their start. When they
     // play, the command does nothing.

@@ -82,6 +82,12 @@ std::expected<void, Error> MusicStore::make(std::uint32_t file,
             if (!section_id) {
                 return std::unexpected(section_id.error());
             }
+            // The name of a section of the same piece: the index has room.
+            const std::expected<std::uint32_t, Error> next =
+                section.next.empty() ? 0 : add_section_name(section.next);
+            if (!next) {
+                return std::unexpected(next.error());
+            }
             fresh.sections.push_back_within_capacity(MusicSection{
                 .id = *section_id,
                 .bars = section.bars,
@@ -90,6 +96,8 @@ std::expected<void, Error> MusicStore::make(std::uint32_t file,
                 .change_at = section.change_at,
                 .fade_in_seconds = section.fade_in_seconds,
                 .fade_out_seconds = section.fade_out_seconds,
+                .next = *next,
+                .loop = section.loop,
                 .first_layer = 0,
                 .layer_count = 0,
             });
