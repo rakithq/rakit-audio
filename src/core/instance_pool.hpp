@@ -103,6 +103,11 @@ struct MusicPlace {
     // The hash (hash_name()) of the bus name of the piece at the start: the
     // piece can get another bus name while it plays.
     std::uint64_t bus_name_hash = 0;
+    // The layer: the hash of the path of its sound file, and the number of
+    // layers with the same file before it in its section. A reload can move the
+    // layer to another place.
+    std::uint64_t sound_hash = 0;
+    std::uint32_t sound_number = 0;
 };
 
 // All that a new instance needs. An instance of the music has the event 0,
@@ -304,6 +309,9 @@ class InstancePool {
     // True while an instance of the music group `group` plays or waits for its
     // start, and does not fade out after a stop.
     [[nodiscard]] bool plays_music(std::uint32_t group) const noexcept;
+    // True while the player hears an instance of the piece of music with the id
+    // `piece`: one that plays or fades out.
+    [[nodiscard]] bool hears_piece(std::uint32_t piece) const noexcept;
     // Stops the music group `group`, or all music for 0, with a fade of
     // `fade_frames`. A layer that fades out already keeps its fade when that
     // one ends first.

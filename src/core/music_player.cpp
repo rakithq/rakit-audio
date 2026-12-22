@@ -9,13 +9,17 @@
 #include "core/music_store.hpp"
 #include "core/music_timeline.hpp"
 #include "core/name_index.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace rakit::audio {
@@ -100,8 +104,83 @@ void MusicPlayer::stop_buses(const MusicStore& store, std::span<const bool> buse
     }
 }
 
-void MusicPlayer::update(const MusicStore& store, const MusicState& state) noexcept {
+void MusicPlayer::set_param(MusicStore& store, std::uint32_t piece_id, std::uint32_t param,
+                            double value) const noexcept {
+    MusicStore::set_value(store.found_piece(piece_id), param, value,
+                          !instances_->hears_piece(piece_id));
+}
+
+void MusicPlayer::step_layers(MusicStore& store, double seconds) const noexcept {
+    bool changed = false;
+    std::uint32_t piece_id = 0;
+    for (Piece& piece : store.pieces()) {
+        ++piece_id;
+        const std::span<const ParamState> states(piece.values.values);
+        const bool moves = std::ranges::any_of(
+            states.first(piece.values.count),
+            [](const ParamState& state) noexcept { return state.value != state.target; });
+        if (moves) {
+            // With no music, nothing tells how far the value is.
+            constexpr double all = std::numeric_limits<double>::infinity();
+            step_values(piece.values, instances_->hears_piece(piece_id) ? seconds : all);
+            piece.changed = true;
+        }
+        changed = changed || piece.changed;
+    }
+    if (!changed) {
+        return;
+    }
+    instances_->change_instances([&store](Instance& instance) noexcept {
+        const std::uint32_t piece = instance.start.music.piece;
+        if (piece != 0 && store.found_piece(piece).changed) {
+            take_layer(store, instance);
+        }
+    });
+    for (Piece& piece : store.pieces()) {
+        piece.changed = false;
+    }
+}
+
+namespace {
+
+// The number of layers of `layers` before `layer` with the same sound file.
+std::uint32_t sound_number_of(std::span<const MusicLayer> layers,
+                              const MusicLayer& layer) noexcept {
+    const std::string_view path = layer.sound->path();
+    std::uint32_t number = 0;
+    for (const MusicLayer& other : layers) {
+        if (&other == &layer) {
+            break;
+        }
+        number += other.sound->path() == path ? 1U : 0U;
+    }
+    return number;
+}
+
+} // namespace
+
+void MusicPlayer::take_layer(const MusicStore& store, Instance& instance) noexcept {
+    const MusicPlace& place = instance.start.music;
+    const Piece& piece = store.found_piece(place.piece);
+    const std::expected<const MusicSection*, Error> section = store.section(piece, place.section);
+    if (!section) {
+        return;
+    }
+    const std::span<const MusicLayer> layers = store.layers(**section);
+    const auto layer = std::ranges::find_if(layers, [&](const MusicLayer& item) noexcept {
+        return hash_name(item.sound->path()) == place.sound_hash &&
+               sound_number_of(layers, item) == place.sound_number;
+    });
+    if (layer == layers.end()) {
+        return;
+    }
+    instance.start.voice.volume_db = piece.volume_db + layer->volume_db;
+    instance.curve = store.curve_values(piece, *layer);
+}
+
+void MusicPlayer::update(MusicStore& store, const MusicState& state, double seconds) noexcept {
     follow(state);
+    step_layers(store, seconds);
     if (next_.group != 0 && !instances_->plays_music(next_.group)) {
         // No file of it can play, or its bus stopped.
         no_following_ = no_following_ || next_.follows;
@@ -215,7 +294,8 @@ std::expected<void, Error> MusicPlayer::open(const MusicStore& store, const Plac
 std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, const Piece& piece,
                                                      const MusicSection& section,
                                                      const Play& play) noexcept {
-    for (const MusicLayer& layer : store.layers(section)) {
+    const std::span<const MusicLayer> layers = store.layers(section);
+    for (const MusicLayer& layer : layers) {
         if (is_empty(*layer.sound)) {
             continue;
         }
@@ -242,13 +322,15 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                     .place = SpatialValues(),
                 },
             .fade_out_frames = frames_of_seconds(section.fade_out_seconds, sample_rate_),
-            .curve = CurveValues(),
+            .curve = store.curve_values(piece, layer),
             .music =
                 MusicPlace{
                     .group = play.group,
                     .piece = play.place.piece,
                     .section = play.place.section,
                     .bus_name_hash = hash_name(piece.bus_name.view()),
+                    .sound_hash = hash_name(layer.sound->path()),
+                    .sound_number = sound_number_of(layers, layer),
                 },
         };
         apply_curve_values(start.voice, start.curve);

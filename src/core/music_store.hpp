@@ -10,6 +10,7 @@
 #include "core/music_settings.hpp"
 #include "core/name_index.hpp"
 #include "core/owned_text.hpp"
+#include "core/parameters.hpp"
 #include "data/music_reader.hpp"
 #include "rakit_audio.h"
 
@@ -27,6 +28,10 @@ struct Sound;
 struct MusicLayer {
     Sound* sound = nullptr;
     double volume_db = 0.0;
+    // The curves: `curve_count` items of the curve list of the store from
+    // `first_curve`.
+    std::uint32_t first_curve = 0;
+    std::uint32_t curve_count = 0;
 };
 
 // One section of a piece of music.
@@ -76,6 +81,16 @@ struct Piece {
     // The index of the bus in the bus graph, which the context sets from the
     // bus name.
     std::uint32_t bus = 0;
+    // The parameters: `param_count` items of the parameter list of the store
+    // from `first_param`, in file order.
+    std::uint32_t first_param = 0;
+    std::uint32_t param_count = 0;
+    // Their values, which all layers of the piece use. They stay when the
+    // piece is removed, for its return.
+    InstanceParams values;
+    // The layers that play do not have the volumes of now yet: a value or the
+    // event file changed.
+    bool changed = false;
     // The sections: `section_count` items of the section list of the store
     // from `first_section`, in file order. The first one is the start section.
     std::uint32_t first_section = 0;
@@ -100,11 +115,17 @@ class MusicStore {
             : pieces(store.allocator_, RKAU_MEMORY_TAG_TEMPORARY),
               sections(store.allocator_, RKAU_MEMORY_TAG_EVENT),
               layers(store.allocator_, RKAU_MEMORY_TAG_EVENT),
+              params(store.allocator_, RKAU_MEMORY_TAG_EVENT),
+              curves(store.allocator_, RKAU_MEMORY_TAG_EVENT),
+              points(store.allocator_, RKAU_MEMORY_TAG_EVENT),
               old_section_names(store.section_names_.size()) {}
 
         Array<Piece> pieces;
         Array<MusicSection> sections;
         Array<MusicLayer> layers;
+        Array<EventParam> params;
+        Array<EventCurve> curves;
+        Array<CurvePoint> points;
         // The section names of the store before the load.
         std::size_t old_section_names;
     };
@@ -115,12 +136,14 @@ class MusicStore {
 
     // Makes the pieces and the sections of `definitions`, the music of the
     // file with the index `file`, in `fresh`, in the order of the definitions.
-    // The caller adds the layers of each section. After it, call put() or
+    // The caller adds the parameters of each piece, and the layers of each
+    // section with their curves. After it, call put() or
     // undo(), also when it fails.
     [[nodiscard]] std::expected<void, Error>
     make(std::uint32_t file, const data::MusicDefinitions& definitions, Fresh& fresh) noexcept;
     // Puts the music of `fresh` in the store, in place of the music of the
-    // file with the index `file`. It cannot fail.
+    // file with the index `file`. A parameter value that the game set stays,
+    // inside the new range. It cannot fail.
     void put(std::uint32_t file, Fresh& fresh) noexcept;
     void undo(Fresh& fresh) noexcept;
 
@@ -136,8 +159,12 @@ class MusicStore {
     // The piece with `piece_id`, also when it is removed, or
     // Error::invalid_argument for an id that find() never gave.
     [[nodiscard]] std::expected<const Piece*, Error> piece(std::uint32_t piece_id) const noexcept;
+    [[nodiscard]] std::expected<Piece*, Error> piece(std::uint32_t piece_id) noexcept;
     // The piece with `piece_id`, an id that find() gave.
     [[nodiscard]] const Piece& found_piece(std::uint32_t piece_id) const noexcept {
+        return pieces_[piece_id - 1];
+    }
+    [[nodiscard]] Piece& found_piece(std::uint32_t piece_id) noexcept {
         return pieces_[piece_id - 1];
     }
     // The section of `piece` with `section_id`, or its start section for 0.
@@ -155,6 +182,17 @@ class MusicStore {
     [[nodiscard]] std::span<const MusicLayer> layers(const MusicSection& section) const noexcept {
         return layers_.span().subspan(section.first_layer, section.layer_count);
     }
+    [[nodiscard]] std::span<const EventParam> params(const Piece& piece) const noexcept {
+        return params_.span().subspan(piece.first_param, piece.param_count);
+    }
+    // What the curves of `layer`, a layer of `piece`, give for the parameter
+    // values of now.
+    [[nodiscard]] CurveValues curve_values(const Piece& piece,
+                                           const MusicLayer& layer) const noexcept;
+    // Sets the target of the parameter with the index `param` of `piece`. The
+    // value moves to it in step_values(), or is there at once with `jumps`.
+    static void set_value(Piece& piece, std::uint32_t param, double value, bool jumps) noexcept;
+
     // The layers of all pieces.
     [[nodiscard]] std::span<MusicLayer> layers() noexcept { return layers_.span(); }
 
@@ -167,6 +205,12 @@ class MusicStore {
     [[nodiscard]] std::expected<std::uint32_t, Error>
     add_section_name(std::string_view name) noexcept;
     void release_texts(Piece& piece) const noexcept;
+    // Gives `piece`, whose parameters are in `params`, its values after a load.
+    // `old` are the values before it.
+    static void make_values(Piece& piece, std::span<const EventParam> params,
+                            const InstanceParams& old) noexcept;
+    // Copies the curves of `layer`, a layer of the store, to `fresh`.
+    void copy_layer_curves(MusicLayer& layer, Fresh& fresh) const noexcept;
 
     struct PieceName {
         const Array<Piece>* pieces;
@@ -186,6 +230,9 @@ class MusicStore {
     Array<Piece> pieces_;
     Array<MusicSection> sections_;
     Array<MusicLayer> layers_;
+    Array<EventParam> params_;
+    Array<EventCurve> curves_;
+    Array<CurvePoint> points_;
     // The names of the sections of all pieces so far. One name has one id, so
     // that the id stays over the reloads.
     Array<OwnedText> section_names_;

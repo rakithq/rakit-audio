@@ -321,6 +321,13 @@ bool InstancePool::plays_music(std::uint32_t group) const noexcept {
     });
 }
 
+bool InstancePool::hears_piece(std::uint32_t piece) const noexcept {
+    return std::ranges::any_of(instances_, [&](const Instance& instance) noexcept {
+        return is_live(instance) && is_music(instance) && instance.start.music.piece == piece &&
+               !is_opening(instance) && !is_waiting(instance);
+    });
+}
+
 void InstancePool::stop_music(std::uint32_t group, std::uint32_t fade_frames) noexcept {
     for (std::uint32_t index = 0; index < instances_.size(); ++index) {
         const Instance& instance = instances_[index];

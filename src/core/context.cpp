@@ -762,12 +762,12 @@ Context::find_param_value(std::uint32_t param, std::string_view name) const noex
     return value + 1;
 }
 
-std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, std::uint32_t param,
-                                                                 double value) noexcept {
+std::expected<Context::ParamValue, Error> Context::checked_param(std::span<const EventParam> params,
+                                                                 std::uint32_t param,
+                                                                 double value) const noexcept {
     if (param == 0 || param > events_.param_names().param_count()) {
         return std::unexpected(Error::invalid_argument);
     }
-    const std::span<EventParam> params = events_.params(event);
     std::uint32_t index = 0;
     while (index < params.size() && params[index].name_index != param - 1) {
         ++index;
@@ -804,7 +804,8 @@ std::expected<void, Error> Context::set_event_param(std::uint32_t event, std::ui
     if (!found) {
         return std::unexpected(found.error());
     }
-    const std::expected<ParamValue, Error> checked = checked_param(**found, param, value);
+    const std::expected<ParamValue, Error> checked =
+        checked_param(events_.params(**found), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -824,7 +825,7 @@ std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, s
         return std::unexpected(event.error());
     }
     const std::expected<ParamValue, Error> checked =
-        checked_param(events_.found_event(*event), param, value);
+        checked_param(events_.params(events_.found_event(*event)), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -869,7 +870,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
     const std::span<const float> bus_gains = mix_.find_bus_gains();
-    music_.update(events_.music(), mixer_.music_state());
+    music_.update(events_.music(), mixer_.music_state(), delta_seconds);
     instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
@@ -996,6 +997,25 @@ std::expected<void, Error> Context::stop_music(float fade_seconds) noexcept {
         return std::unexpected(Error::invalid_argument);
     }
     music_.stop(stop->fade_frames);
+    return {};
+}
+
+std::expected<void, Error> Context::set_music_param(std::uint32_t music, std::uint32_t param,
+                                                    double value) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    MusicStore& store = events_.music();
+    const std::expected<Piece*, Error> piece = store.piece(music);
+    if (!piece) {
+        return std::unexpected(piece.error());
+    }
+    const std::expected<ParamValue, Error> checked =
+        checked_param(store.params(**piece), param, value);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    music_.set_param(store, music, checked->index, checked->value);
     return {};
 }
 

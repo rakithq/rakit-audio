@@ -1,8 +1,12 @@
 #include "core/music_store.hpp"
 
+#include "core/array.hpp"
+#include "core/curves.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/owned_text.hpp"
+#include "core/param_values.hpp"
+#include "core/parameters.hpp"
 #include "data/music_reader.hpp"
 #include "rakit_audio.h"
 
@@ -18,7 +22,8 @@ namespace rakit::audio {
 MusicStore::MusicStore(const HostAllocator& allocator) noexcept
     : allocator_(allocator), pieces_(allocator, RKAU_MEMORY_TAG_EVENT),
       sections_(allocator, RKAU_MEMORY_TAG_EVENT), layers_(allocator, RKAU_MEMORY_TAG_EVENT),
-      section_names_(allocator, RKAU_MEMORY_TAG_EVENT),
+      params_(allocator, RKAU_MEMORY_TAG_EVENT), curves_(allocator, RKAU_MEMORY_TAG_EVENT),
+      points_(allocator, RKAU_MEMORY_TAG_EVENT), section_names_(allocator, RKAU_MEMORY_TAG_EVENT),
       piece_index_(allocator, RKAU_MEMORY_TAG_EVENT, PieceName{.pieces = &pieces_}),
       section_index_(allocator, RKAU_MEMORY_TAG_EVENT, SectionName{.names = &section_names_}) {}
 
@@ -55,6 +60,9 @@ std::expected<void, Error> MusicStore::reserve_for(const data::MusicDefinitions&
     check(fresh.pieces.reserve(piece_count));
     check(fresh.sections.reserve(sections_.size() + section_count));
     check(fresh.layers.reserve(layers_.size() + definitions.layers.size()));
+    check(fresh.params.reserve(params_.size() + definitions.params.size()));
+    check(fresh.curves.reserve(curves_.size() + definitions.curves.size()));
+    check(fresh.points.reserve(points_.size() + definitions.points.size()));
     check(pieces_.reserve_more(piece_count));
     check(piece_index_.reserve(pieces_.size() + piece_count, pieces_.size()));
     check(section_names_.reserve_more(section_count));
@@ -126,6 +134,10 @@ MusicStore::make_piece(std::uint32_t file, const data::PieceDefinition& definiti
         .bus_position = definition.bus_position,
         .file = file,
         .bus = 0,
+        .first_param = 0,
+        .param_count = 0,
+        .values = InstanceParams(),
+        .changed = false,
         .first_section = 0,
         .section_count = definition.section_count,
     };
@@ -146,13 +158,26 @@ std::expected<std::uint32_t, Error> MusicStore::add_section_name(std::string_vie
     return index + 1;
 }
 
+void MusicStore::make_values(Piece& piece, std::span<const EventParam> params,
+                             const InstanceParams& old) noexcept {
+    piece.values = InstanceParams();
+    for (const EventParam& param : params.subspan(piece.first_param, piece.param_count)) {
+        // The value moves on from where it was.
+        std::span(piece.values.values)[piece.values.count++] =
+            reloaded_param(param, std::span(old.values).first(old.count), true);
+    }
+    piece.changed = true;
+}
+
 void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
-    for (const Piece& piece : fresh.pieces.span()) {
+    for (Piece& piece : fresh.pieces.span()) {
         if (const std::uint32_t found = piece_index_.find(piece.name.view());
             found != decltype(piece_index_)::not_found) {
+            make_values(piece, fresh.params.span(), pieces_[found].values);
             release_texts(pieces_[found]);
             pieces_[found] = piece;
         } else {
+            make_values(piece, fresh.params.span(), InstanceParams());
             pieces_.push_back_within_capacity(piece);
             piece_index_.insert(static_cast<std::uint32_t>(pieces_.size() - 1));
         }
@@ -164,18 +189,55 @@ void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
         if (piece.file == file) {
             piece.removed = true;
             piece.section_count = 0;
+            piece.param_count = 0;
         }
+        copy_items(params_, piece.first_param, piece.param_count, fresh.params);
         const std::span<const MusicSection> old = sections(piece);
         piece.first_section = static_cast<std::uint32_t>(fresh.sections.size());
         for (MusicSection section : old) {
             const std::span<const MusicLayer> old_layers = layers(section);
             section.first_layer = static_cast<std::uint32_t>(fresh.layers.size());
-            fresh.layers.append_within_capacity(old_layers);
+            for (MusicLayer layer : old_layers) {
+                copy_layer_curves(layer, fresh);
+                fresh.layers.push_back_within_capacity(layer);
+            }
             fresh.sections.push_back_within_capacity(section);
         }
     }
     sections_.swap(fresh.sections);
     layers_.swap(fresh.layers);
+    params_.swap(fresh.params);
+    curves_.swap(fresh.curves);
+    points_.swap(fresh.points);
+}
+
+void MusicStore::copy_layer_curves(MusicLayer& layer, Fresh& fresh) const noexcept {
+    const std::span<const EventCurve> old =
+        curves_.span().subspan(layer.first_curve, layer.curve_count);
+    layer.first_curve = static_cast<std::uint32_t>(fresh.curves.size());
+    for (EventCurve curve : old) {
+        copy_items(points_, curve.first_point, curve.point_count, fresh.points);
+        fresh.curves.push_back_within_capacity(curve);
+    }
+}
+
+CurveValues MusicStore::curve_values(const Piece& piece, const MusicLayer& layer) const noexcept {
+    return evaluate_curves(
+        curves_.span().subspan(layer.first_curve, layer.curve_count),
+        [this](const EventCurve& curve) noexcept {
+            return points_.span().subspan(curve.first_point, curve.point_count);
+        },
+        piece.values);
+}
+
+void MusicStore::set_value(Piece& piece, std::uint32_t param, double value, bool jumps) noexcept {
+    ParamState& state = std::span(piece.values.values)[param];
+    state.target = value;
+    state.set = true;
+    if (jumps) {
+        state.value = value;
+        piece.changed = true;
+    }
 }
 
 void MusicStore::undo(Fresh& fresh) noexcept {
@@ -215,6 +277,13 @@ std::expected<std::uint32_t, Error> MusicStore::find_section(std::uint32_t piece
 }
 
 std::expected<const Piece*, Error> MusicStore::piece(std::uint32_t piece_id) const noexcept {
+    if (piece_id == 0 || piece_id > pieces_.size()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return &pieces_[piece_id - 1];
+}
+
+std::expected<Piece*, Error> MusicStore::piece(std::uint32_t piece_id) noexcept {
     if (piece_id == 0 || piece_id > pieces_.size()) {
         return std::unexpected(Error::invalid_argument);
     }

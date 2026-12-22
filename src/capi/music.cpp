@@ -65,3 +65,13 @@ extern "C" rkau_result rkau_music_stop(rkau_context* context, float fade_seconds
     const std::expected<void, Error> stopped = from_handle(context)->stop_music(fade_seconds);
     return stopped ? RKAU_OK : to_result(stopped.error());
 }
+
+extern "C" rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id music,
+                                            rkau_param_id param, float value) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> set =
+        from_handle(context)->set_music_param(music, param, static_cast<double>(value));
+    return set ? RKAU_OK : to_result(set.error());
+}

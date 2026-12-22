@@ -1349,7 +1349,7 @@ TEST_CASE("param name with names in one event and a range in another fails the l
                       "params.surface = { range = [0, 10] }\n") == RKAU_ERROR_INVALID_FILE);
     CHECK(host.diagnostics.text() ==
           "error events.toml:6:8 the parameter 'surface' has values in another event; one "
-          "parameter name has one kind in all events\n");
+          "parameter name has one kind in all event files\n");
     rkau_param_id param = 7;
     CHECK(rkau_param_find(context.get(), "surface", 7, &param) == RKAU_ERROR_NOT_FOUND);
 }
@@ -1367,7 +1367,7 @@ TEST_CASE("param name with a range in a later file than its names fails that loa
     CHECK(rkau_event_file_load(context.get(), "more.toml", 9) == RKAU_ERROR_INVALID_FILE);
     CHECK(host.diagnostics.text() ==
           "error more.toml:4:8 the parameter 'surface' has values in another event; one "
-          "parameter name has one kind in all events\n");
+          "parameter name has one kind in all event files\n");
     rkau_param_id param = 7;
     CHECK(rkau_param_find(context.get(), "speed", 5, &param) == RKAU_ERROR_NOT_FOUND);
     CHECK(rkau_param_find(context.get(), "surface", 7, &param) == RKAU_OK);
@@ -1386,7 +1386,7 @@ TEST_CASE("param name with a range in one event and names in another fails the l
                       "[events.named]\nsounds = ['a.wav']\n"
                       "params.surface = { values = ['grass', 'stone'] }\n") ==
           RKAU_ERROR_INVALID_FILE);
-    CHECK(host.diagnostics.text() ==
-          "error events.toml:6:8 the parameter 'surface' has a range in another event; one "
-          "parameter name has one kind in all events\n");
+    CHECK(host.diagnostics.text() == "error events.toml:6:8 the parameter 'surface' has a range in "
+                                     "another event or piece of music; one "
+                                     "parameter name has one kind in all event files\n");
 }

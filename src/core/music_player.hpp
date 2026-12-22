@@ -37,9 +37,15 @@ class MusicPlayer {
     // The game stops the buses that are true in `buses`, by bus index: forgets
     // a section on them that did not start.
     void stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept;
+    // Sets the parameter with the index `param` of the piece with `piece_id`,
+    // an id that MusicStore::find() gave. The value moves over its smoothing
+    // time while the player hears the piece, and else it is there at once.
+    void set_param(MusicStore& store, std::uint32_t piece_id, std::uint32_t param,
+                   double value) const noexcept;
     // Follows the music in the mixer, before the update of the instances, and
-    // opens the section that comes next.
-    void update(const MusicStore& store, const MusicState& state) noexcept;
+    // opens the section that comes next. Moves the parameter values of the
+    // pieces over `seconds`, and gives the layers their new volumes.
+    void update(MusicStore& store, const MusicState& state, double seconds) noexcept;
 
   private:
     // A section, by the ids of its piece and its name, or no section.
@@ -82,6 +88,13 @@ class MusicPlayer {
     // Opens the `next` section of the one that plays, early enough for its
     // start.
     void open_following(const MusicStore& store) noexcept;
+    // Moves the parameter values of the pieces, and changes the layers of each
+    // piece that changed.
+    void step_layers(MusicStore& store, double seconds) const noexcept;
+    // Gives `instance`, a layer of the music, the volumes of its layer in
+    // `store`. A layer that the event file does not have any more stays as it
+    // is.
+    static void take_layer(const MusicStore& store, Instance& instance) noexcept;
     // Makes the instances of the layers of `section`.
     [[nodiscard]] std::expected<void, Error> start_layers(const MusicStore& store,
                                                           const Piece& piece,

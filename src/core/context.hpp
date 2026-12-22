@@ -227,6 +227,9 @@ class Context {
     [[nodiscard]] std::expected<void, Error> play_music(std::uint32_t music,
                                                         std::uint32_t section) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_music(float fade_seconds) noexcept;
+    // Game thread: sets a parameter of a piece of music (rkau_music_set_param).
+    [[nodiscard]] std::expected<void, Error>
+    set_music_param(std::uint32_t music, std::uint32_t param, double value) noexcept;
     // Game thread: plays an event from `start_seconds` of its sound
     // (rkau_event_play_at).
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event,
@@ -321,18 +324,20 @@ class Context {
     // Gives a warning about the sound file of a stream (StreamWarning).
     static void report_stream(void* user_data, std::string_view path,
                               std::string_view message) noexcept;
-    // A parameter of an event and a value for it, after the checks of
+    // A parameter of an event or a piece of music and a value for it, after the checks of
     // checked_param().
     struct ParamValue {
-        // The index of the parameter in the parameters of the event.
+        // The index of the parameter in the parameters of its owner.
         std::uint32_t index = 0;
         // A number, or the index of a value in the values of the parameter.
         double value = 0.0;
     };
-    // Checks that the event `event` has the parameter with the id `param`
-    // and that `value` is in its range or is one of its value numbers.
-    [[nodiscard]] std::expected<ParamValue, Error> checked_param(Event& event, std::uint32_t param,
-                                                                 double value) noexcept;
+    // Checks that `params`, the parameters of an event or a piece of music, have
+    // the one with the id `param`, and that `value` is in its range or is one of
+    // its value numbers.
+    [[nodiscard]] std::expected<ParamValue, Error> checked_param(std::span<const EventParam> params,
+                                                                 std::uint32_t param,
+                                                                 double value) const noexcept;
     // The curve values of the event with the id `event` for `params`.
     [[nodiscard]] CurveValues evaluate_curves(std::uint32_t event,
                                               const InstanceParams& params) noexcept;
