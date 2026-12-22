@@ -20,6 +20,10 @@
 #include "core/mix_loops.hpp"
 #include "core/mixer.hpp"
 #include "core/mono_mix.hpp"
+#include "core/music_player.hpp"
+#include "core/music_settings.hpp"
+#include "core/music_store.hpp"
+#include "core/name_index.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
@@ -372,6 +376,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       instances_(pools.instances, pools.voices, pools.ranks,
                  VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
                  commands_, sources_, mix_.paused_buses(), settings.sample_rate),
+      music_(instances_, sources_, seconds_to_frames(default_section_fade_seconds)),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -445,7 +450,7 @@ std::expected<void, Error> Context::load_mix(std::string_view path) noexcept {
     const std::expected<void, Error> loaded =
         mix_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
     if (loaded) {
-        find_event_buses(EventStore::no_file);
+        find_buses(EventStore::no_file);
         warn_missing_buses(EventStore::no_file);
     }
     diagnostics_file_ = {};
@@ -492,12 +497,17 @@ std::expected<void, Error> Context::reload_mix() noexcept {
     if (!reloaded) {
         return reloaded;
     }
-    find_event_buses(EventStore::no_file);
+    find_buses(EventStore::no_file);
     instances_.change_instances([this](Instance& instance) noexcept {
-        const Event& event = events_.found_event(instance.start.rules.event);
         VoicePlan& plan = instance.start.voice;
-        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
         instance.sent_bus = Instance::unknown_bus;
+        if (!has_event(instance)) {
+            const Piece* const piece = piece_with_bus(instance);
+            plan.bus = piece != nullptr ? piece->bus : mix_.moved_bus(plan.bus);
+            return;
+        }
+        const Event& event = events_.found_event(instance.start.rules.event);
+        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
     });
     // After the change of the instances, so that a diagnostic callback that
     // reads the voice list sees the buses of the new mix.
@@ -515,9 +525,22 @@ std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexce
     return reloaded;
 }
 
+const Piece* Context::piece_with_bus(const Instance& instance) const noexcept {
+    const MusicPlace& place = instance.start.music;
+    const Piece& piece = events_.music().found_piece(place.piece);
+    const bool same_bus = !piece.removed && hash_name(piece.bus_name.view()) == place.bus_name_hash;
+    return same_bus ? &piece : nullptr;
+}
+
 void Context::use_events(std::uint32_t file) noexcept {
-    find_event_buses(file);
+    find_buses(file);
     instances_.change_instances([&](Instance& instance) noexcept {
+        if (!has_event(instance)) {
+            if (const Piece* const piece = piece_with_bus(instance); piece != nullptr) {
+                instance.start.voice.bus = piece->bus;
+            }
+            return;
+        }
         const Event& event = events_.found_event(instance.start.rules.event);
         if (event.file == file && !event.removed) {
             take_values(instance, event);
@@ -548,21 +571,26 @@ void Context::take_values(Instance& instance, const Event& event) noexcept {
 
 namespace {
 
-// The name of the bus of `event`: master when the event names none.
-std::string_view bus_name_of(const Event& event) noexcept {
-    return event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
+// The name of the bus of an event or a piece of music: master when it names
+// none.
+template <class Owner> std::string_view bus_name_of(const Owner& owner) noexcept {
+    return owner.bus_name.size == 0 ? data::master_bus_name : owner.bus_name.view();
 }
 
 } // namespace
 
-void Context::find_event_buses(std::uint32_t file) noexcept {
-    for (Event& event : events_.events()) {
-        if (event.removed || (file != EventStore::no_file && event.file != file)) {
-            continue;
+void Context::find_buses(std::uint32_t file) noexcept {
+    const auto find_all = [&](auto owners) noexcept {
+        for (auto& owner : owners) {
+            if (owner.removed || (file != EventStore::no_file && owner.file != file)) {
+                continue;
+            }
+            const std::uint32_t bus = mix_.bus_index(bus_name_of(owner));
+            owner.bus = bus == Mix::no_bus ? 0 : bus;
         }
-        const std::uint32_t bus = mix_.bus_index(bus_name_of(event));
-        event.bus = bus == Mix::no_bus ? 0 : bus;
-    }
+    };
+    find_all(events_.events());
+    find_all(events_.music().pieces());
 }
 
 void Context::warn_missing_buses(std::uint32_t file) noexcept {
@@ -570,29 +598,36 @@ void Context::warn_missing_buses(std::uint32_t file) noexcept {
         return;
     }
     const std::string_view load_file = diagnostics_file_;
-    for (const Event& event : events_.events()) {
-        if (event.removed || (file != EventStore::no_file && event.file != file)) {
-            continue;
+    const auto warn = [&](auto owners, std::string_view what, std::string_view player) noexcept {
+        for (const auto& owner : owners) {
+            if (owner.removed || (file != EventStore::no_file && owner.file != file)) {
+                continue;
+            }
+            const std::string_view name = bus_name_of(owner);
+            if (mix_.bus_index(name) != Mix::no_bus) {
+                continue;
+            }
+            // The warning is about the event file, also during a mix load.
+            diagnostics_file_ = events_.file_path(owner.file);
+            report(this, Diagnostic{
+                             .severity = Severity::warning,
+                             .position = owner.bus_position,
+                             .message = MessageBuilder()
+                                            .append("the bus '")
+                                            .append(name)
+                                            .append("' of the ")
+                                            .append(what)
+                                            .append(" '")
+                                            .append(owner.name.view())
+                                            .append("' is not in the mix; the ")
+                                            .append(player)
+                                            .append(" plays on the master bus")
+                                            .view(),
+                         });
         }
-        const std::string_view name = bus_name_of(event);
-        if (mix_.bus_index(name) != Mix::no_bus) {
-            continue;
-        }
-        // The warning is about the event file, also during a mix load.
-        diagnostics_file_ = events_.file_path(event);
-        report(this, Diagnostic{
-                         .severity = Severity::warning,
-                         .position = event.bus_position,
-                         .message = MessageBuilder()
-                                        .append("the bus '")
-                                        .append(name)
-                                        .append("' of the event '")
-                                        .append(event.name.view())
-                                        .append("' is not in the mix; the event plays on "
-                                                "the master bus")
-                                        .view(),
-                     });
-    }
+    };
+    warn(events_.events(), "event", "event");
+    warn(events_.music().pieces(), "piece of music", "music");
     diagnostics_file_ = load_file;
 }
 
@@ -636,6 +671,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
         .voice = VoicePlan(),
         .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
         .curve = CurveValues(),
+        .music = MusicPlace(),
     };
     // Each play copies the start values of the parameters of its event.
     InstanceParams params;
@@ -888,7 +924,8 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     notify_markers();
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
-        if (callback.notify == nullptr) {
+        // The game does not know the layers of the music.
+        if (callback.notify == nullptr || event == 0) {
             return;
         }
         const rkau_notification notification{
@@ -974,6 +1011,25 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     return find_stop_fade(fade_seconds).and_then([&](StopRequest stop) noexcept {
         return instances_.stop(instance, stop.fade_frames, stop.event_fade);
     });
+}
+
+std::expected<void, Error> Context::play_music(std::uint32_t music,
+                                               std::uint32_t section) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<void, Error> played = music_.play(events_.music(), music, section);
+    use_pool(Pool::instances, instances_.live_count());
+    return played;
+}
+
+std::expected<void, Error> Context::stop_music(float fade_seconds) noexcept {
+    const std::expected<StopRequest, Error> stop = find_stop_fade(fade_seconds);
+    if (!stop || stop->event_fade) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    music_.stop(stop->fade_frames);
+    return {};
 }
 
 std::expected<void, Error> Context::end_instance_loop(std::uint64_t instance) noexcept {
@@ -1067,7 +1123,9 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
         .handle = values.handle,
         .state = values.state,
         .event = event,
-        .event_name = events_.found_event(event).name.view(),
+        .event_name = has_event(instance)
+                          ? events_.found_event(event).name.view()
+                          : events_.music().found_piece(instance.start.music.piece).name.view(),
         .bus = known_bus ? mix_.bus_id(bus) : 0,
         .bus_name = known_bus ? mix_.bus_name(bus) : std::string_view(),
         .priority = instance.start.rules.priority,

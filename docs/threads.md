@@ -53,7 +53,7 @@ A callback must not call a function that would change what the call does:
   load or destroy. A play in it starts at the next update.
 - The stream interface can call the functions that only read, and
   `rkau_bus_set_paused`, `rkau_bus_set_volume`, `rkau_snapshot_set_active`
-  and `rkau_context_set_mono`. A play, a stop, an end of a loop, a
+  and `rkau_context_set_mono`. A play, a stop (also of the music), an end of a loop, a
   pause of an instance, a load, an update or a destroy from it gives
   `RKAU_ERROR_INVALID_ARGUMENT`.
 - Plug-in callbacks get no context, and a call that loads, plays, stops,

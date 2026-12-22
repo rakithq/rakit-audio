@@ -51,22 +51,6 @@ bool contains(const BusSet& set, std::uint32_t bus) noexcept {
     return ((std::span(set)[bus / bits_per_word] >> (bus % bits_per_word)) & 1U) != 0;
 }
 
-// Reads a number from `lowest` to `highest` into `out`. On another value,
-// gives the error "'KEY' must be a number from RANGE_TEXT".
-void read_number(const TomlValue& value, double lowest, double highest, std::string_view range_text,
-                 double& out, Reporter& reporter) noexcept {
-    double number = 0.0;
-    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
-        reporter.error(value.position, MessageBuilder()
-                                           .append("'")
-                                           .append(value.key)
-                                           .append("' must be a number from ")
-                                           .append(range_text));
-        return;
-    }
-    out = number;
-}
-
 void read_limiter(const TomlValue& table, MixDefinition& out, Reporter& reporter) noexcept {
     if (table.type != TomlType::table) {
         reporter.error(table.position, MessageBuilder().append("'limiter' must be a table"));
@@ -679,7 +663,7 @@ std::expected<void, Error> read_snapshots(const TomlValue& tables, double sample
             if (key->key == "fade_ms") {
                 read_number(*key, 0.0, max_fade_ms, "0 to 60000", snapshot.fade_ms, reporter);
             } else if (key->key == "priority") {
-                read_whole_number(*key, max_priority, "0 to 255", snapshot.priority, reporter);
+                read_whole_number(*key, 0, max_priority, "0 to 255", snapshot.priority, reporter);
             } else if (key->key != "bus") {
                 reporter.unknown_key(*key);
             } else if (const std::expected<void, Error> read =

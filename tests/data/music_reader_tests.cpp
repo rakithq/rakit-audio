@@ -1,0 +1,298 @@
+// Tests of the music reader module: the [music.NAME] tables of an event file
+// in, definitions and diagnostics out.
+#include "core/array.hpp"
+#include "core/diagnostics.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "data/event_reader.hpp"
+#include "data/music_reader.hpp"
+#include "data/sound_keys.hpp"
+#include "data/toml.hpp"
+#include "rakit_audio.h"
+#include "rakit_test.hpp"
+#include "test_host.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <expected>
+#include <string>
+#include <string_view>
+
+using rakit::audio::Diagnostic;
+using rakit::audio::DiagnosticSink;
+using rakit::audio::Error;
+using rakit::audio::HostAllocator;
+using rakit::audio::Severity;
+using rakit::audio::data::EventFileDefinition;
+using rakit::audio::data::LayerDefinition;
+using rakit::audio::data::LoadMode;
+using rakit::audio::data::MusicDefinitions;
+using rakit::audio::data::PieceDefinition;
+using rakit::audio::data::read_event_file;
+using rakit::audio::data::SectionDefinition;
+using rakit::audio::data::TomlDocument;
+using rakit::test::CountingAllocator;
+
+namespace {
+
+constexpr rkau_memory_tag test_tag = 4;
+
+void record(void* user_data, const Diagnostic& diagnostic) noexcept {
+    auto* text = static_cast<std::string*>(user_data);
+    *text += diagnostic.severity == Severity::error ? "error " : "warning ";
+    *text += std::to_string(diagnostic.position.line) + ":" +
+             std::to_string(diagnostic.position.column) + " ";
+    *text += diagnostic.message;
+    *text += '\n';
+}
+
+std::string place(std::string_view name, rakit::audio::SourcePosition position) {
+    return std::string(name) + "@" + std::to_string(position.line) + ":" +
+           std::to_string(position.column);
+}
+
+std::string number_text(double value) {
+    std::array<char, 32> text{};
+    std::snprintf(text.data(), text.size(), "%g", value);
+    return text.data();
+}
+
+const char* mode_text(LoadMode mode) {
+    if (mode == LoadMode::stream) {
+        return "stream";
+    }
+    return mode == LoadMode::decoded ? "decoded" : "compressed";
+}
+
+// The pieces of `music`, one line for each piece, section and layer:
+//   NAME@LINE:COLUMN MODE VOLUME bus=BUS@LINE:COLUMN
+//    NAME@LINE:COLUMN BARSxBEATS BPM
+//     PATH@LINE:COLUMN VOLUME
+std::string music_text(const MusicDefinitions& music) {
+    std::string text;
+    for (const PieceDefinition& piece : music.pieces.span()) {
+        text += place(piece.name, piece.position) + " " + mode_text(piece.load) + " " +
+                number_text(piece.volume_db) + " bus=" + place(piece.bus, piece.bus_position) +
+                "\n";
+        for (std::uint32_t index = 0; index < piece.section_count; ++index) {
+            const SectionDefinition& section = music.sections[piece.first_section + index];
+            text += " " + place(section.name, section.position) + " " +
+                    std::to_string(section.bars) + "x" + std::to_string(section.beats_per_bar) +
+                    " " + number_text(section.bpm) + "\n";
+            for (std::uint32_t layer = 0; layer < section.layer_count; ++layer) {
+                const LayerDefinition& found = music.layers[section.first_layer + layer];
+                text += "  " + place(found.sound.path, found.sound.position) + " " +
+                        number_text(found.volume_db) + "\n";
+            }
+        }
+    }
+    return text;
+}
+
+// The music of an event file and then its diagnostics, or only the diagnostics
+// of a file with an error.
+std::string read(std::string_view text) {
+    CountingAllocator host;
+    const HostAllocator allocator(host.interface());
+    const auto document = TomlDocument::parse(text, allocator, test_tag);
+    if (!document) {
+        return "toml error " + std::string(document.error().message.view());
+    }
+    std::string diagnostics;
+    EventFileDefinition file(allocator, test_tag);
+    const std::expected<void, Error> result =
+        read_event_file(document->root(), DiagnosticSink(&record, &diagnostics), file);
+    if (!result) {
+        CHECK(result.error() == Error::invalid_file);
+        CHECK(!diagnostics.empty());
+        return diagnostics;
+    }
+    return music_text(file.music) + diagnostics;
+}
+
+// read() for the keys `keys` of a piece, from line 2 on.
+std::string read_piece(std::string_view keys) {
+    return read("[music.a]\n" + std::string(keys) + "\n");
+}
+
+constexpr std::string_view good_sections = "\nsections.s = { bars = 1, layers = [{sound='a'}] }";
+
+// read() for the keys `keys` of a section, on line 4.
+std::string read_section(std::string_view keys) {
+    return read("[music.a]\nbpm = 120\n[music.a.sections.s]\n" + std::string(keys) + "\n");
+}
+
+// read() for the list `layers` of a section, on line 5.
+std::string read_layers(std::string_view layers) {
+    return read_section("bars = 1\nlayers = " + std::string(layers));
+}
+
+} // namespace
+
+TEST_CASE("music reader gives the pieces, the sections and the layers in file order") {
+    CHECK(read("[music.fight]\n"
+               "bpm = 120.5\n"
+               "beats_per_bar = 3\n"
+               "bus = 'music'\n"
+               "load = 'decoded'\n"
+               "volume_db = -3\n"
+               "[music.fight.sections.calm]\n"
+               "bars = 8\n"
+               "layers = [{ sound = 'calm.ogg' }]\n"
+               "[music.fight.sections.battle]\n"
+               "bars = 16\n"
+               "[[music.fight.sections.battle.layers]]\n"
+               "sound = 'drums.ogg'\n"
+               "[[music.fight.sections.battle.layers]]\n"
+               "sound = 'strings.ogg'\n"
+               "volume_db = -6.5\n"
+               "[music.menu]\n"
+               "bpm = 90\n"
+               "sections.main = { bars = 4, layers = [{ sound = 'menu.ogg' }] }\n") ==
+          "fight@1:8 decoded -3 bus=music@4:7\n"
+          " calm@7:23 8x3 120.5\n"
+          "  calm.ogg@9:21 0\n"
+          " battle@10:23 16x3 120.5\n"
+          "  drums.ogg@13:9 0\n"
+          "  strings.ogg@15:9 -6.5\n"
+          "menu@17:8 stream 0 bus=@0:0\n"
+          " main@19:10 4x4 90\n"
+          "  menu.ogg@19:49 0\n");
+}
+
+TEST_CASE("music reader keeps the events of the same file") {
+    CHECK(read("[events.a]\nsounds = ['a.wav']\n[music.b]\nbpm = 60\n"
+               "sections.s = { bars = 1, layers = [{ sound = 'b' }] }\n") ==
+          "b@3:8 stream 0 bus=@0:0\n s@5:10 1x4 60\n  b@5:46 0\n");
+}
+
+TEST_CASE("music reader lets a section have another tempo, wherever the piece gives its own") {
+    CHECK(read("[music.a.sections.fast]\n"
+               "bars = 2\n"
+               "bpm = 200\n"
+               "beats_per_bar = 7\n"
+               "layers = [{ sound = 'f' }]\n"
+               "[music.a.sections.normal]\n"
+               "bars = 2\n"
+               "layers = [{ sound = 'n' }]\n"
+               "[music.a]\n"
+               "bpm = 100\n"
+               "beats_per_bar = 5\n") == "a@1:8 stream 0 bus=@0:0\n"
+                                         " fast@1:19 2x7 200\n"
+                                         "  f@5:21 0\n"
+                                         " normal@6:19 2x5 100\n"
+                                         "  n@8:21 0\n");
+}
+
+TEST_CASE("music reader accepts the limits of each number") {
+    CHECK(read("[music.a]\nbpm = 20\nbeats_per_bar = 16\nvolume_db = 24\n"
+               "[music.a.sections.s]\nbars = 1024\nlayers = [{ sound = 'a', volume_db = -96 }]\n"
+               "[music.b]\nbpm = 400\nbeats_per_bar = 1\nvolume_db = -96\n"
+               "[music.b.sections.s]\nbars = 2\nlayers = [{ sound = 'b', volume_db = 24 }]\n") ==
+          "a@1:8 stream 24 bus=@0:0\n s@5:19 1024x16 20\n  a@7:21 -96\n"
+          "b@8:8 stream -96 bus=@0:0\n s@12:19 2x1 400\n  b@14:21 24\n");
+}
+
+TEST_CASE("music reader gives an error for a bad value of a piece") {
+    const std::string sections(good_sections);
+    CHECK(read("music = 1\n") == "error 1:9 'music' must be a table\n");
+    CHECK(read("[music]\na = 1\n") == "error 2:5 the piece of music 'a' must be a table\n");
+    CHECK(read("[music.'']\nbpm = 60" + sections) ==
+          "error 1:8 the name of a piece of music cannot be empty\n");
+    for (const std::string_view bpm : {"19.9", "400.1", "'fast'", "nan"}) {
+        CHECK(read_piece("bpm = " + std::string(bpm) + sections) ==
+              "error 2:7 'bpm' must be a number from 20 to 400\n");
+    }
+    for (const std::string_view beats : {"0", "17", "-1", "4.0", "'4'"}) {
+        CHECK(read_piece("bpm = 60\nbeats_per_bar = " + std::string(beats) + sections) ==
+              "error 3:17 'beats_per_bar' must be a whole number from 1 to 16\n");
+    }
+    for (const std::string_view volume : {"-96.1", "24.1", "'loud'"}) {
+        CHECK(read_piece("bpm = 60\nvolume_db = " + std::string(volume) + sections) ==
+              "error 3:13 'volume_db' must be a number from -96 to 24\n");
+    }
+    CHECK(read_piece("bpm = 60\nload = 'fast'" + sections) ==
+          "error 3:8 'load' must be \"compressed\", \"decoded\" or \"stream\"\n");
+    CHECK(read_piece("bpm = 60\nbus = 1" + sections) == "error 3:7 'bus' must be a string\n");
+}
+
+TEST_CASE("music reader gives an error for a piece without a tempo or sections") {
+    CHECK(read_piece("load = 'stream'") == "error 1:8 the piece of music 'a' needs 'bpm'\n"
+                                           "error 1:8 the piece of music 'a' needs 'sections'\n");
+    CHECK(read_piece("bpm = 60\nsections = 1") ==
+          "error 3:12 'sections' must have one or more tables\n");
+    CHECK(read_piece("bpm = 60\nsections = {}") ==
+          "error 3:12 'sections' must have one or more tables\n");
+}
+
+TEST_CASE("music reader gives an error for a bad section") {
+    CHECK(read_piece("bpm = 60\nsections.s = 1") == "error 3:14 the section 's' must be a table\n");
+    CHECK(read("[music.a]\nbpm = 60\n[music.a.sections.'']\nbars = 1\nlayers = [{sound='a'}]\n") ==
+          "error 3:19 a section name cannot be empty\n");
+    CHECK(read_section("") == "error 3:19 the section 's' needs 'bars'\n"
+                              "error 3:19 the section 's' needs 'layers'\n");
+    for (const std::string_view bars : {"0", "1025", "1.5", "'8'"}) {
+        CHECK(read_section("bars = " + std::string(bars) + "\nlayers = [{sound='a'}]") ==
+              "error 4:8 'bars' must be a whole number from 1 to 1024\n");
+    }
+    CHECK(read_section("bars = 1\nbpm = 10\nlayers = [{sound='a'}]") ==
+          "error 5:7 'bpm' must be a number from 20 to 400\n");
+}
+
+TEST_CASE("music reader gives an error for a section that is shorter than a stream can loop") {
+    // One beat at 240 beats per minute takes 0.25 seconds.
+    CHECK(read_section("bars = 1\nbeats_per_bar = 1\nbpm = 240.1\nlayers = [{sound='a'}]") ==
+          "error 3:19 the section 's' must take 0.25 seconds or more\n");
+    CHECK(read_section("bars = 1\nbeats_per_bar = 1\nbpm = 240\nlayers = [{sound='a'}]") ==
+          "a@1:8 stream 0 bus=@0:0\n s@3:19 1x1 240\n  a@7:18 0\n");
+}
+
+TEST_CASE("music reader gives an error for bad layers") {
+    CHECK(read_layers("'a.ogg'") == "error 5:10 'layers' must be a list of one or more tables\n");
+    CHECK(read_layers("[]") == "error 5:10 'layers' must be a list of one or more tables\n");
+    CHECK(read_layers("['a.ogg']") == "error 5:11 a layer must be a table\n");
+    CHECK(read_layers("[{ volume_db = 1 }]") == "error 5:11 a layer needs 'sound'\n");
+    CHECK(read_layers("[{ sound = '' }]") ==
+          "error 5:21 'sound' must be the path of a sound file\n");
+    CHECK(read_layers("[{ sound = ['a'] }]") ==
+          "error 5:21 'sound' must be the path of a sound file\n");
+    CHECK(read_layers("[{ sound = 'a', volume_db = 25 }]") ==
+          "error 5:38 'volume_db' must be a number from -96 to 24\n");
+}
+
+TEST_CASE("music reader takes at most 8 layers and 32 sections") {
+    std::string layers;
+    for (int layer = 0; layer < 8; ++layer) {
+        layers += "{sound='a'},";
+    }
+    CHECK(read_layers("[" + layers + "]").starts_with("a@1:8"));
+    CHECK(read_layers("[" + layers + "\n{sound='a'}]") ==
+          "error 6:1 a section can have at most 8 layers\n");
+
+    std::string sections = "bpm = 60\n";
+    for (int section = 0; section < 32; ++section) {
+        sections += "sections.s" + std::to_string(section) + " = {bars=1,layers=[{sound='a'}]}\n";
+    }
+    CHECK(read_piece(sections).starts_with("a@1:8"));
+    CHECK(read_piece(sections + "sections.more = {bars=1,layers=[{sound='a'}]}") ==
+          "error 35:10 a piece of music can have at most 32 sections\n");
+}
+
+TEST_CASE("music reader warns about unknown keys and an empty bus name") {
+    CHECK(read("[music.a]\n"
+               "bpm = 60\n"
+               "tempo = 1\n"
+               "bus = ''\n"
+               "[music.a.sections.s]\n"
+               "bars = 1\n"
+               "bar = 1\n"
+               "layers = [{ sound = 'a', volume = 1 }]\n") ==
+          "a@1:8 stream 0 bus=@0:0\n"
+          " s@5:19 1x4 60\n"
+          "  a@8:21 0\n"
+          "warning 3:1 unknown key 'tempo'\n"
+          "warning 4:7 the bus name is empty; the music plays on the master bus\n"
+          "warning 7:1 unknown key 'bar'\n"
+          "warning 8:26 unknown key 'volume'\n");
+}

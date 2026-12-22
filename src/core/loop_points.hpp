@@ -26,6 +26,11 @@ struct PlayRange {
     bool loop = false;
     // The loop points of the event, which win over those of the sound file.
     std::optional<LoopPoints> points;
+    // For a layer of a section of music, the length of the section: each pass
+    // has it, and the loop points have no meaning. 0 for a sound event.
+    double section_seconds = 0.0;
+
+    [[nodiscard]] bool is_section() const noexcept { return section_seconds > 0.0; }
 };
 
 enum class LoopProblem : std::uint8_t {
@@ -36,6 +41,8 @@ enum class LoopProblem : std::uint8_t {
     end_after_sound,
     // The loop is shorter than its source can play.
     too_short,
+    // The sound is shorter than the section of music that it is a layer of.
+    shorter_than_section,
 };
 
 // The loop that a sound plays: the frames from `start` to before `end`, where
@@ -79,6 +86,8 @@ struct ResolvedLoop {
     case LoopProblem::too_short:
         return "a loop that is too short for a sound that decodes while it plays; the whole sound "
                "loops (the load mode 'decoded' takes each loop)";
+    case LoopProblem::shorter_than_section:
+        return "fewer frames than the bars of its section; the rest of the section is silent";
     case LoopProblem::none:
         break;
     }

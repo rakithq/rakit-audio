@@ -39,6 +39,8 @@ void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame
     loop_ = loop;
     loop_start_ = start.loop_start;
     loop_end_ = start.loop_end;
+    pads_ = start.pads && loop;
+    frame_count_ = start.frame_count;
     switch (start.kind) {
     case SourceKind::decoded:
         decoded_ = start.decoded;
@@ -382,7 +384,33 @@ VoiceSource::Read VoiceSource::read_run(float* left, float* right, std::uint32_t
             return result;
         }
     }
+    if (pads_) {
+        return read_padded(left, right, count);
+    }
     return plays_ending_ ? read_stream_ending(left, right, count) : read_on(left, right, count);
+}
+
+VoiceSource::Read VoiceSource::read_padded(float* left, float* right,
+                                           std::uint32_t& count) noexcept {
+    const std::uint32_t wanted = frames_left(count);
+    // A Vorbis file can give some frames after its length.
+    in_silence_ = in_silence_ || (frame_count_ > 0 && frame_ >= frame_count_);
+    if (!in_silence_) {
+        if (frame_count_ > 0) {
+            count =
+                static_cast<std::uint32_t>(std::min<std::uint64_t>(count, frame_count_ - frame_));
+        }
+        const Read result = read_on(left, right, count);
+        if (result != Read::end || failed_) {
+            return result;
+        }
+        in_silence_ = true;
+    }
+    count = wanted;
+    std::fill_n(left, count, 0.0F);
+    std::fill_n(right, count, 0.0F);
+    frame_ += count;
+    return Read::frame;
 }
 
 std::uint32_t VoiceSource::frames_left(std::uint32_t count) const noexcept {
@@ -393,6 +421,7 @@ std::uint32_t VoiceSource::frames_left(std::uint32_t count) const noexcept {
 }
 
 VoiceSource::Read VoiceSource::jump() noexcept {
+    in_silence_ = false;
     if (kind_ != SourceKind::stream) {
         seek(loop_start_);
         return Read::frame;
@@ -529,7 +558,7 @@ VoiceSource::Read VoiceSource::next_file_packet() noexcept {
         return Read::frame;
     }
     // The end of the file, or a last packet that is not complete.
-    if (!loop_ || pass_frames_ == 0) {
+    if (!loop_ || pads_ || pass_frames_ == 0) {
         return Read::end;
     }
     seek(loop_start_);
@@ -717,7 +746,7 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
     }
     for (;;) {
         if (at_pass_end()) {
-            if (const Read passed = next_pass(); passed != Read::frame) {
+            if (const Read passed = end_bytes(); passed != Read::frame) {
                 return passed;
             }
             continue;
@@ -771,7 +800,7 @@ VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
     const codec::WavFormat& format = stream_->wav;
     while (ima_frames_left_ == 0) {
         if (at_pass_end()) {
-            if (const Read passed = next_pass(); passed != Read::frame) {
+            if (const Read passed = end_bytes(); passed != Read::frame) {
                 return passed;
             }
             continue;
@@ -850,7 +879,7 @@ VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
         return Read::frame;
     }
     // The plug-in has no more frames: the pass ends.
-    if (!loop_ || pass_frames_ == 0) {
+    if (!loop_ || pads_ || pass_frames_ == 0) {
         return Read::end;
     }
     seek(loop_start_);
@@ -859,7 +888,7 @@ VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
 
 VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
     if (at_pass_end()) {
-        return next_pass();
+        return end_bytes();
     }
     ByteView view;
     const Bytes bytes = stream_bytes(view);
@@ -908,7 +937,7 @@ VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
 
 VoiceSource::Read VoiceSource::next_stream_packet() noexcept {
     if (at_pass_end()) {
-        return next_pass();
+        return end_bytes();
     }
     ByteView view;
     const Bytes bytes = stream_bytes(view);

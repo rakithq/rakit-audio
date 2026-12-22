@@ -2,8 +2,9 @@
 
 An event file tells the library which sound events a game can play, and how
 each one sounds. A sound designer writes it, and the game plays an event by
-its name (`rkau_event_find`, `rkau_event_play`). The game loads each event
-file with `rkau_event_file_load`; a context can load more than one.
+its name (`rkau_event_find`, `rkau_event_play`). It can also have pieces of
+[music](#music). The game loads each event file with `rkau_event_file_load`;
+a context can load more than one.
 
 An event file is a TOML 1.1 file with no dates
 ([adr/0007-event-and-mix-data-in-toml.md](adr/0007-event-and-mix-data-in-toml.md)).
@@ -414,6 +415,78 @@ inside the inner angle the volume is full, outside the outer angle it is
 `cone_outer_volume_db`, and between them it moves in a straight line in dB.
 The distance and the cone count for `stop_quietest` and for the choice of
 the voices.
+
+## Music
+
+<!-- example: tests/docs/data/events.toml#fight -->
+```toml
+[music.fight]
+bpm = 120
+beats_per_bar = 4
+volume_db = -3
+bus = "music"
+
+[music.fight.sections.calm]
+bars = 2
+layers = [
+    { sound = "sounds/fight_strings.wav" },
+]
+
+[music.fight.sections.battle]
+bars = 2
+layers = [
+    { sound = "sounds/fight_strings.wav" },
+    { sound = "sounds/fight_bass.wav", volume_db = -2 },
+    { sound = "sounds/fight_drums.wav" },
+]
+```
+
+A piece of music is a table in the table `music`: `[music.NAME]`. It has a
+tempo and one or more sections, and each section has one or more layers. A
+layer is one sound file. The game plays one section at a time, and all its
+layers start on the same frame and stay together. A section repeats after
+its number of bars, not at the end of its files
+([adr/0027-interactive-music.md](adr/0027-interactive-music.md)).
+
+A name of a piece can be in only one event file of a context. A piece and an
+event can have the same name.
+
+### The keys of a piece
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `bpm` | Beats per minute, from 20 to 400. | It must be there. |
+| `beats_per_bar` | A whole number from 1 to 16. | 4 |
+| `volume_db` | A number from -96 to 24. | 0 |
+| `load` | `compressed`, `decoded` or `stream`. | `stream` |
+| `bus` | The name of a bus of the mix file. | `master` |
+| `sections` | A table of sections, from 1 to 32. The first one is the start section. | It must be there. |
+
+### The keys of a section
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `bars` | The length of the section: a whole number from 1 to 1024. | It must be there. |
+| `layers` | A list of layers, from 1 to 8. | It must be there. |
+| `bpm` | The tempo of this section. | The one of the piece. |
+| `beats_per_bar` | The beats of one bar of this section. | The one of the piece. |
+
+A layer is a table with `sound`, the path of its sound file, and
+`volume_db`, a number from -96 to 24 (0 when it is not there).
+
+A section must take 0.25 seconds or more. Its length is `bars` x
+`beats_per_bar` x 60 / `bpm` seconds, rounded down to a whole frame of its
+sound files.
+
+### The sound files of a section
+
+- The first frame of each file is the first beat of the section.
+- A file can be longer than the bars of its section, for example with a last
+  echo. The repeats do not play the part after the bars. When the file is
+  shorter, the rest of the section is silent, with a warning.
+- All files of a section must have the same sample rate. The section plays
+  without a file that has another one than the first file, with a warning.
+- The loop points and the markers of a file have no effect in a section.
 
 ## Sound files
 

@@ -5,6 +5,7 @@
 #include "core/diagnostics.hpp"
 #include "data/toml.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 #include <utility>
@@ -48,12 +49,28 @@ inline bool number_value(const TomlValue& value, double& out) noexcept {
     return false;
 }
 
-// Reads a whole number from 0 to `highest`. On another value, gives the
+// Reads a number from `lowest` to `highest` into `out`. On another value, gives
+// the error "'KEY' must be a number from RANGE_TEXT".
+inline void read_number(const TomlValue& value, double lowest, double highest,
+                        std::string_view range_text, double& out, Reporter& reporter) noexcept {
+    double number = 0.0;
+    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
+        reporter.error(value.position, MessageBuilder()
+                                           .append("'")
+                                           .append(value.key)
+                                           .append("' must be a number from ")
+                                           .append(range_text));
+        return;
+    }
+    out = number;
+}
+
+// Reads a whole number from `lowest` to `highest`. On another value, gives the
 // error "'KEY' must be a whole number from RANGE_TEXT" and false.
-inline bool read_whole_number(const TomlValue& value, std::uint32_t highest,
+inline bool read_whole_number(const TomlValue& value, std::uint32_t lowest, std::uint32_t highest,
                               std::string_view range_text, std::uint32_t& out,
                               Reporter& reporter) noexcept {
-    if (value.type != TomlType::integer || value.integer < 0 ||
+    if (value.type != TomlType::integer || std::cmp_less(value.integer, lowest) ||
         std::cmp_greater(value.integer, highest)) {
         reporter.error(value.position, MessageBuilder()
                                            .append("'")

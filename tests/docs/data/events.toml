@@ -98,3 +98,25 @@ bus = "dialog"
 max_instances = 1
 at_limit = "stop_oldest"
 # doc-part-end
+
+# doc-part: fight
+[music.fight]
+bpm = 120
+beats_per_bar = 4
+volume_db = -3
+bus = "music"
+
+[music.fight.sections.calm]
+bars = 2
+layers = [
+    { sound = "sounds/fight_strings.wav" },
+]
+
+[music.fight.sections.battle]
+bars = 2
+layers = [
+    { sound = "sounds/fight_strings.wav" },
+    { sound = "sounds/fight_bass.wav", volume_db = -2 },
+    { sound = "sounds/fight_drums.wav" },
+]
+# doc-part-end

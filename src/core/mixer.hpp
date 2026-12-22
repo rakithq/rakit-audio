@@ -69,6 +69,12 @@ struct Voice {
     // first frame: it waits there for the resume, also while the bus ramps
     // out.
     bool waits = false;
+    // The voice waits for the start of its group.
+    bool held = false;
+    // The group of voices that start together and stay together, or 0: the
+    // layers of a section of music. A late stream block does not hold back
+    // the position of such a voice.
+    std::uint32_t group = 0;
     // The game paused this voice itself, apart from its bus.
     bool paused = false;
     bool loop = false;
@@ -384,9 +390,18 @@ class Mixer {
     // after its input is silent, so a fade before it would end with a click.
     // The frames have `stride` samples, 1 or 2.
     void filter_work(Voice& voice, const VoiceTarget& target, std::size_t stride) noexcept;
-    // Counts an underrun once for each time that a stream voice has no data,
-    // and moves its fades over the `silent_frames` that it does not play.
-    void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
+    // Lets the voices of `group` play.
+    void start_group(std::uint32_t group) noexcept;
+    // Counts an underrun once for each time that a stream voice has no data.
+    void underrun(Voice& voice) noexcept;
+    // True when a voice of a group, whose stream had a long delay, made
+    // `reads` reads in this block of `frames` frames that only move it on. The
+    // limit keeps the render call short.
+    [[nodiscard]] static bool moved_enough(const Voice& voice, std::uint32_t reads,
+                                           std::uint32_t frames) noexcept;
+    // Moves the fades of a voice over the `silent_frames` that it does not
+    // play, and the play position of a voice of a group.
+    void skip_frames(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
     // Ends a voice that decodes while it plays, at the end of its source.
     void end_source(VoiceSlot& slot) noexcept;
     // Ends the voice, after its markers.

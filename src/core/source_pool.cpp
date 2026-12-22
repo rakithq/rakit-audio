@@ -10,6 +10,7 @@
 #include "core/host_allocator.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
+#include "core/music_settings.hpp"
 #include "core/plugins.hpp"
 #include "core/prepare.hpp"
 #include "core/stream_calls.hpp"
@@ -247,6 +248,20 @@ std::expected<void, Prepare> set_frames_once(const SoundLength& length,
     return {};
 }
 
+// Sets the frames of a layer of a section of music, whose passes all have the
+// length of the section. Gives the problem with the length of the sound.
+LoopProblem set_section_frames(const PlayRange& range, const SoundLength& length,
+                               SourceStart& start) noexcept {
+    start.frame_count = length.frame_count;
+    start.loop = true;
+    start.loop_start = 0;
+    start.pass_end = section_frames(range.section_seconds, length.sample_rate);
+    start.loop_end = length.frame_count == start.pass_end ? 0 : start.pass_end;
+    start.pads = length.frame_count < start.pass_end;
+    return start.pads && length.frame_count > 0 ? LoopProblem::shorter_than_section
+                                                : LoopProblem::none;
+}
+
 // Sets the frames that a play of `range` plays of a sound of `length`.
 // `points` are the loop points of its file, and a loop has at least
 // `min_frames`. Gives the problem with the loop points, or Prepare::failed for
@@ -254,6 +269,9 @@ std::expected<void, Prepare> set_frames_once(const SoundLength& length,
 std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const LoopPoints& points,
                                                const SoundLength& length, std::uint64_t min_frames,
                                                SourceStart& start) noexcept {
+    if (range.is_section()) {
+        return set_section_frames(range, length, start);
+    }
     start.first_frame = frame_at(range.start_seconds, length.sample_rate);
     start.frame_count = length.frame_count;
     const auto once = [&](LoopProblem problem) noexcept {
@@ -278,6 +296,11 @@ std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const Loo
             loop.start + ((start.first_frame - loop.start) % (loop.end - loop.start));
     }
     return loop.problem;
+}
+
+// True when the sound is known to end before its loop does.
+bool ends_in_loop(const SourceStart& start) noexcept {
+    return start.pads && start.frame_count > 0;
 }
 
 // The places of the decoder states in the memory of a stream. The search uses
@@ -461,7 +484,9 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
         opened.ending_frame = 0;
         opened.ending_state = {};
         opened.ring_use.store(RingUse::loop, std::memory_order_relaxed);
-        reader.ending = rakit::audio::find_ending(sound.endings, range.points);
+        // The kept endings are for the loop points of sound events.
+        reader.ending =
+            range.is_section() ? nullptr : rakit::audio::find_ending(sound.endings, range.points);
         send_reads(*host_, memory_.streams[ticket.stream], reader);
     }
     if (reader.phase == StreamReader::Phase::playing) {
@@ -579,8 +604,9 @@ std::expected<void, Prepare> SourcePool::read_chunks(const SourceTicket& ticket,
                                                      const PlayRange& range) noexcept {
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
-    const bool wants_markers = !slot.marker_memory.empty();
-    const bool wants_loop = range.loop && !range.points;
+    // The markers and the loop points of a music file have no meaning.
+    const bool wants_markers = !slot.marker_memory.empty() && !range.is_section();
+    const bool wants_loop = range.loop && !range.points && !range.is_section();
     if (slot.format != StreamFormat::wav || (!wants_markers && !wants_loop)) {
         reader.markers_read = true;
         return {};
@@ -741,8 +767,8 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
             return found;
         }
         const SourceStart& start = reader.start;
-        const bool can_have_ending =
-            start.loop && start.loop_end > 0 && start.loop_end != start.frame_count;
+        const bool can_have_ending = start.loop && start.loop_end > 0 &&
+                                     start.loop_end != start.frame_count && !ends_in_loop(start);
         reader.range_step = can_have_ending ? RangeStep::ending : RangeStep::start;
     }
     if (reader.range_step < RangeStep::start) {
@@ -790,7 +816,7 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
     SoundLength length{.sample_rate = slot.sample_rate, .frame_count = slot.frame_count};
     if (slot.format == StreamFormat::vorbis) {
         const LoopPoints points = range.points.value_or(reader.file_loop);
-        const bool part = range.loop && (points.start > 0 || points.end > 0);
+        const bool part = range.loop && (points.start > 0 || points.end > 0 || range.is_section());
         if (range.start_seconds <= 0.0 && !part) {
             // The whole file: the voice finds its length at its end.
             reader.range_step = RangeStep::ready;
@@ -868,7 +894,7 @@ std::expected<void, Prepare> SourcePool::find_vorbis_loop(const SourceTicket& ti
         }
         reader.range_step = RangeStep::loop_end;
     }
-    if (reader.range_step == RangeStep::loop_end && start.loop_end > 0) {
+    if (reader.range_step == RangeStep::loop_end && start.loop_end > 0 && !ends_in_loop(start)) {
         // The pass ends after the packet of its last frame.
         const std::expected<VorbisPlace, Prepare> last =
             reader.search.find(reader.search_file, start.loop_end - 1, {});
@@ -1118,7 +1144,7 @@ std::expected<void, Prepare> SourcePool::find_loop(StreamSlot& slot,
     const FramePlace loop = place_of(slot, data_offset, start.loop_start);
     reader.loop_start = loop.byte;
     slot.loop_skip = loop.skip;
-    if (start.loop_end > 0) {
+    if (start.loop_end > 0 && !ends_in_loop(start)) {
         // The end of the block with the last frame. A decoder plug-in can need
         // some bytes after the ones of the frame.
         const bool plugin = slot.format == StreamFormat::plugin;
@@ -1159,6 +1185,11 @@ void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noe
                 loop_problem_text(std::exchange(reader.loop_problem, LoopProblem::none));
             MessageBuilder message;
             message.append("the stream has ").append(text);
+            warn(user_data, reader.path, message.view());
+        }
+        if (std::exchange(reader.other_layer_rate, false)) {
+            MessageBuilder message;
+            message.append("the stream has ").append(other_layer_rate_text);
             warn(user_data, reader.path, message.view());
         }
         if (!reader.report_markers) {

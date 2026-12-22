@@ -7,7 +7,9 @@
 #include "core/loop_points.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
+#include "data/music_reader.hpp"
 #include "data/reader_support.hpp"
+#include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 
 #include <array>
@@ -29,7 +31,7 @@ namespace {
 // value then plays the `sounds` of the event.
 std::expected<void, Error> read_paths(const TomlValue& list, std::string_view set_name,
                                       std::uint32_t& first, std::uint32_t& count,
-                                      Array<VariantDefinition>& variants,
+                                      Array<SoundDefinition>& variants,
                                       Reporter& reporter) noexcept {
     if (list.type != TomlType::array) {
         reporter.error(list.position, MessageBuilder().append("'").append(list.key).append(
@@ -62,7 +64,7 @@ std::expected<void, Error> read_paths(const TomlValue& list, std::string_view se
                                                             "variant is left out"));
         } else {
             if (const std::expected<void, Error> added = variants.push_back(
-                    VariantDefinition{.path = item->string, .position = item->position});
+                    SoundDefinition{.path = item->string, .position = item->position});
                 !added) {
                 return added;
             }
@@ -70,47 +72,6 @@ std::expected<void, Error> read_paths(const TomlValue& list, std::string_view se
         }
     }
     return {};
-}
-
-// Reads the bus name of an event. The context finds the bus when it knows
-// the mix.
-void read_bus(const TomlValue& bus, EventDefinition& event, Reporter& reporter) noexcept {
-    if (bus.type != TomlType::string) {
-        reporter.error(bus.position, MessageBuilder().append("'bus' must be a string"));
-        return;
-    }
-    if (bus.string.empty()) {
-        // An empty name is in no mix: the event plays on the master bus, as
-        // with each name that is not in the mix.
-        reporter.warning(bus.position,
-                         MessageBuilder().append("the bus name is empty; the event plays on the "
-                                                 "master bus"));
-        return;
-    }
-    event.bus = bus.string;
-    event.bus_position = bus.position;
-}
-
-void read_load(const TomlValue& load, EventDefinition& event, Reporter& reporter) noexcept {
-    struct Mode {
-        std::string_view name;
-        LoadMode mode;
-    };
-    constexpr std::array<Mode, 3> modes = {
-        Mode{.name = "compressed", .mode = LoadMode::compressed},
-        Mode{.name = "decoded", .mode = LoadMode::decoded},
-        Mode{.name = "stream", .mode = LoadMode::stream},
-    };
-    if (load.type == TomlType::string) {
-        for (const Mode& mode : modes) {
-            if (load.string == mode.name) {
-                event.load = mode.mode;
-                return;
-            }
-        }
-    }
-    reporter.error(load.position, MessageBuilder().append(
-                                      R"('load' must be "compressed", "decoded" or "stream")"));
 }
 
 // Reads a number or a list [min, max] of two numbers from `lowest` to
@@ -680,21 +641,6 @@ std::expected<void, Error> read_sound_sets(const TomlValue& table, EventDefiniti
     return {};
 }
 
-// Reads a number from `lowest` to `highest` into `out`, or gives an error.
-void read_number_in(const TomlValue& value, double lowest, double highest,
-                    std::string_view range_text, double& out, Reporter& reporter) noexcept {
-    double number = 0.0;
-    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
-        reporter.error(value.position, MessageBuilder()
-                                           .append("'")
-                                           .append(value.key)
-                                           .append("' must be a number from ")
-                                           .append(range_text));
-        return;
-    }
-    out = number;
-}
-
 // Reads one key of the settings of an event. Gives false for a key that is
 // not a setting.
 bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& reporter) noexcept {
@@ -723,7 +669,7 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         }
     } else if (key.key == "loop_start") {
         std::uint32_t frame = 0;
-        if (read_whole_number(key, max_loop_frame, "0 to 4294967295", frame, reporter)) {
+        if (read_whole_number(key, 0, max_loop_frame, "0 to 4294967295", frame, reporter)) {
             LoopPoints points = settings.loop_points.value_or(LoopPoints());
             points.start = frame;
             settings.loop_points = points;
@@ -733,7 +679,7 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         if (key.type == TomlType::integer && key.integer == 0) {
             reporter.error(key.position,
                            MessageBuilder().append("'loop_end' must be after the first frame"));
-        } else if (read_whole_number(key, max_loop_frame, "1 to 4294967295", frame, reporter)) {
+        } else if (read_whole_number(key, 1, max_loop_frame, "1 to 4294967295", frame, reporter)) {
             LoopPoints points = settings.loop_points.value_or(LoopPoints());
             points.end = frame;
             settings.loop_points = points;
@@ -745,15 +691,16 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         };
         read_name(key, names, "'pass_end' or 'now'", settings.loop_exit, reporter);
     } else if (key.key == "loop_exit_fade") {
-        read_number_in(key, 0.0, max_loop_exit_fade_seconds, "0 to 1",
-                       settings.loop_exit_fade_seconds, reporter);
+        read_number(key, 0.0, max_loop_exit_fade_seconds, "0 to 1", settings.loop_exit_fade_seconds,
+                    reporter);
     } else if (key.key == "priority") {
         std::uint32_t priority = 0;
-        if (read_whole_number(key, max_priority, "0 to 255", priority, reporter)) {
+        if (read_whole_number(key, 0, max_priority, "0 to 255", priority, reporter)) {
             settings.priority = static_cast<std::uint8_t>(priority);
         }
     } else if (key.key == "max_instances") {
-        read_whole_number(key, max_event_instances, "0 to 65536", settings.max_instances, reporter);
+        read_whole_number(key, 0, max_event_instances, "0 to 65536", settings.max_instances,
+                          reporter);
     } else if (key.key == "at_limit") {
         constexpr std::array<NamedValue<LimitBehavior>, 3> names = {
             NamedValue<LimitBehavior>{.name = "skip", .value = LimitBehavior::skip},
@@ -909,18 +856,18 @@ std::expected<void, Error> read_spatial(const TomlValue& table, SpatialDefinitio
                 return read;
             }
         } else if (key->key == "doppler") {
-            read_number_in(*key, 0.0, max_doppler, "0 to 10", spatial.doppler, reporter);
+            read_number(*key, 0.0, max_doppler, "0 to 10", spatial.doppler, reporter);
         } else if (key->key == "cone_inner_degrees") {
             inner_key = key;
-            read_number_in(*key, 0.0, full_cone_degrees, "0 to 360", spatial.cone.inner_degrees,
-                           reporter);
+            read_number(*key, 0.0, full_cone_degrees, "0 to 360", spatial.cone.inner_degrees,
+                        reporter);
         } else if (key->key == "cone_outer_degrees") {
             outer_key = key;
-            read_number_in(*key, 0.0, full_cone_degrees, "0 to 360", spatial.cone.outer_degrees,
-                           reporter);
+            read_number(*key, 0.0, full_cone_degrees, "0 to 360", spatial.cone.outer_degrees,
+                        reporter);
         } else if (key->key == "cone_outer_volume_db") {
-            read_number_in(*key, min_volume_db, 0.0, "-96 to 0", spatial.cone.outer_volume_db,
-                           reporter);
+            read_number(*key, min_volume_db, 0.0, "-96 to 0", spatial.cone.outer_volume_db,
+                        reporter);
         } else {
             reporter.unknown_key(*key);
         }
@@ -1003,7 +950,7 @@ void check_loop_exit(const TomlValue& table, const EventSettings& settings,
 // Reads one [events.NAME] table into `event`.
 std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& event,
                                       EventFileDefinition& file, Reporter& reporter) noexcept {
-    Array<VariantDefinition>& variants = file.variants;
+    Array<SoundDefinition>& variants = file.variants;
     event.name = table.key;
     event.position = table.key_position;
     if (table.key.empty()) {
@@ -1022,9 +969,9 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
                 return read;
             }
         } else if (key->key == "bus") {
-            read_bus(*key, event, reporter);
+            read_bus(*key, "event", event.bus, event.bus_position, reporter);
         } else if (key->key == "load") {
-            read_load(*key, event, reporter);
+            read_load(*key, event.load, reporter);
         } else if (key->key == "curves") {
             curves = key;
         } else if (key->key == "sound_sets") {
@@ -1067,6 +1014,13 @@ std::expected<void, Error> read_event_file(const TomlValue& root, const Diagnost
                                            EventFileDefinition& out) noexcept {
     Reporter reporter(sink);
     for (const TomlValue* key = root.first_child; key != nullptr; key = key->next) {
+        if (key->key == "music") {
+            if (const std::expected<void, Error> read = read_music(*key, out.music, reporter);
+                !read) {
+                return read;
+            }
+            continue;
+        }
         if (key->key != "events") {
             reporter.unknown_key(*key);
             continue;

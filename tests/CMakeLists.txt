@@ -135,6 +135,7 @@ if(RAKIT_AUDIO_VORBIS)
         capi/debug_tests.cpp
         capi/load_mode_tests.cpp
         capi/mix_source_tests.cpp
+        capi/music_vorbis_tests.cpp
         capi/reload_sound_tests.cpp
         capi/source_rules_tests.cpp
         capi/stream_tests.cpp
@@ -160,6 +161,9 @@ rakit_add_test(rakit_audio_capi_tests
         capi/mix_effects_tests.cpp
         capi/mix_tests.cpp
         capi/mono_tests.cpp
+        capi/music_play_tests.cpp
+        capi/music_share_tests.cpp
+        capi/music_tests.cpp
         capi/param_tests.cpp
         capi/playback_control_tests.cpp
         capi/spatial_tests.cpp
@@ -294,6 +298,7 @@ rakit_add_test(rakit_audio_module_tests
         core/reverb_tests.cpp
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp
+        data/music_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav
     SHARDS 8)
