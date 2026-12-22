@@ -45,6 +45,43 @@ struct StereoFrame {
     return (((((cube * fraction) + square) * fraction) + linear) * fraction) + now;
 }
 
+// The part of `position` between two frames, from 0 to 1.
+[[nodiscard]] inline float fraction_of(std::uint64_t position) noexcept {
+    constexpr float fraction_scale = 1.0F / 4294967296.0F;
+    return static_cast<float>(position & position_fraction_mask) * fraction_scale;
+}
+
+// The frame of `samples` at `position`, for a sound with `Channels` (1 or 2)
+// channels, where all four frames that the curve reads are inside the pass. A
+// mono sound gives the same value on the left and the right.
+template <std::uint32_t Channels>
+[[nodiscard]] inline StereoFrame resample_inside(const float* samples,
+                                                 std::uint64_t position) noexcept {
+    static_assert(Channels == 1 || Channels == 2);
+    // The samples of one frame.
+    constexpr std::size_t stride = Channels;
+    const std::size_t index = position >> position_fraction_bits;
+    const float* first = samples + ((index - 1) * stride);
+    // The right channel, or the left one again for a mono sound.
+    const float* first_right = first + stride - 1;
+    if ((position & position_fraction_mask) == 0) {
+        // On a frame, as for a sound at the output rate with no pitch.
+        return StereoFrame{.left = first[stride], .right = first_right[stride]};
+    }
+    const float fraction = fraction_of(position);
+    const float left =
+        hermite(first[0], first[stride], first[2 * stride], first[3 * stride], fraction);
+    if constexpr (Channels == 1) {
+        return StereoFrame{.left = left, .right = left};
+    } else {
+        return StereoFrame{
+            .left = left,
+            .right = hermite(first_right[0], first_right[stride], first_right[2 * stride],
+                             first_right[3 * stride], fraction),
+        };
+    }
+}
+
 // The frame of `sound` at `position`, for a sound with `Channels` (1 or 2)
 // channels. The frames before the first one and after the last one are 0,
 // or, for a loop, the frames from the other end of the loop; the first pass
@@ -54,37 +91,15 @@ struct StereoFrame {
 template <std::uint32_t Channels>
 [[nodiscard]] inline StereoFrame resample_channels(const SoundFrames& sound, std::uint64_t position,
                                                    bool loop) noexcept {
-    static_assert(Channels == 1 || Channels == 2);
-    // The samples of one frame.
-    constexpr std::size_t stride = Channels;
-    constexpr float fraction_scale = 1.0F / 4294967296.0F;
     const std::size_t count = sound.frame_count;
     const std::size_t index = position >> position_fraction_bits;
-    const float* samples = sound.samples;
-    const std::uint64_t fraction_bits = position & position_fraction_mask;
     if (index + 2 < count && index > sound.pass_start) {
-        // All four frames are inside the pass: the fast path.
-        const float* first = samples + ((index - 1) * stride);
-        // The right channel, or the left one again for a mono sound.
-        const float* first_right = first + stride - 1;
-        if (fraction_bits == 0) {
-            // On a frame, as for a sound at the output rate with no pitch.
-            return StereoFrame{.left = first[stride], .right = first_right[stride]};
-        }
-        const float fraction = static_cast<float>(fraction_bits) * fraction_scale;
-        const float left =
-            hermite(first[0], first[stride], first[2 * stride], first[3 * stride], fraction);
-        if constexpr (Channels == 1) {
-            return StereoFrame{.left = left, .right = left};
-        } else {
-            return StereoFrame{
-                .left = left,
-                .right = hermite(first_right[0], first_right[stride], first_right[2 * stride],
-                                 first_right[3 * stride], fraction),
-            };
-        }
+        return resample_inside<Channels>(sound.samples, position);
     }
-    const float fraction = static_cast<float>(fraction_bits) * fraction_scale;
+    // The samples of one frame.
+    constexpr std::size_t stride = Channels;
+    const float* samples = sound.samples;
+    const float fraction = fraction_of(position);
     // The sample of `channel` at frame index + offset (offset -1 to 2).
     const auto sample_at = [&](std::size_t channel, int offset) noexcept {
         if (offset < 0 && index == sound.pass_start) {

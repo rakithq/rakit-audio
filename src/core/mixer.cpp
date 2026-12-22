@@ -36,6 +36,21 @@ std::size_t first_marker_point(std::span<const MarkerPoint> points, std::uint64_
     return static_cast<std::size_t>(found - points.begin());
 }
 
+// How many of the next `most` frames of `voice` have all the frames that the
+// resampler reads inside the pass (resample_inside()). A voice that stops goes
+// only to the end of its fade.
+std::uint32_t frames_inside(const Voice& voice, const SoundFrames& frames,
+                            std::uint32_t most) noexcept {
+    const std::uint64_t index = voice.position >> position_fraction_bits;
+    if (index <= frames.pass_start || index + 2 >= frames.frame_count || voice.step == 0) {
+        return 0;
+    }
+    const std::uint64_t end = std::uint64_t{frames.frame_count - 2} << position_fraction_bits;
+    const std::uint64_t left = ((end - 1 - voice.position) / voice.step) + 1;
+    const std::uint32_t count = voice.stopping ? std::min(most, voice.ramp_left) : most;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(count, left));
+}
+
 } // namespace
 
 void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
@@ -750,14 +765,13 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
     float* const buffer = target.buffer;
     const std::uint32_t frame_count = target.frames;
     const std::size_t channel_count = stride;
-    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+    const auto mix_frame = [&](std::uint32_t frame, const StereoFrame& value) noexcept {
         if (voice.ramp_left > 0) {
             // A straight ramp that reaches its end value at its last frame.
             --voice.ramp_left;
             voice.fade =
                 ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
         }
-        const StereoFrame value = resample_channels<Channels>(frames, voice.position, voice.loop);
         const float gain = (Ramp ? ramp_gain(voice, target, frame) : voice.gain) * voice.fade;
         // Mono and stereo sounds go to front left and front right, the first
         // two channels of each output layout.
@@ -765,6 +779,18 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
         out[0] += value.left * gain;
         out[1] += value.right * gain;
         voice.position += voice.step;
+    };
+    for (std::uint32_t frame = 0; frame < frame_count;) {
+        // Most frames are inside the pass. This loop over them has no check of
+        // the position: a check for each frame takes much of the time of the mix.
+        const std::uint32_t inside = frames_inside(voice, frames, frame_count - frame);
+        for (const std::uint32_t end = frame + inside; frame < end; ++frame) {
+            mix_frame(frame, resample_inside<Channels>(frames.samples, voice.position));
+        }
+        if (inside == 0) {
+            mix_frame(frame, resample_channels<Channels>(frames, voice.position, voice.loop));
+            ++frame;
+        }
         if (wrap_position(voice)) {
             frames.pass_start = frames.loop_start;
         }
