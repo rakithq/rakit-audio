@@ -663,7 +663,7 @@ std::expected<void, Error> read_snapshots(const TomlValue& tables, double sample
             if (key->key == "fade_ms") {
                 read_number(*key, 0.0, max_fade_ms, "0 to 60000", snapshot.fade_ms, reporter);
             } else if (key->key == "priority") {
-                read_whole_number(*key, max_priority, "0 to 255", snapshot.priority, reporter);
+                read_whole_number(*key, 0, max_priority, "0 to 255", snapshot.priority, reporter);
             } else if (key->key != "bus") {
                 reporter.unknown_key(*key);
             } else if (const std::expected<void, Error> read =

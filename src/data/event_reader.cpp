@@ -669,7 +669,7 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         }
     } else if (key.key == "loop_start") {
         std::uint32_t frame = 0;
-        if (read_whole_number(key, max_loop_frame, "0 to 4294967295", frame, reporter)) {
+        if (read_whole_number(key, 0, max_loop_frame, "0 to 4294967295", frame, reporter)) {
             LoopPoints points = settings.loop_points.value_or(LoopPoints());
             points.start = frame;
             settings.loop_points = points;
@@ -679,7 +679,7 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
         if (key.type == TomlType::integer && key.integer == 0) {
             reporter.error(key.position,
                            MessageBuilder().append("'loop_end' must be after the first frame"));
-        } else if (read_whole_number(key, max_loop_frame, "1 to 4294967295", frame, reporter)) {
+        } else if (read_whole_number(key, 1, max_loop_frame, "1 to 4294967295", frame, reporter)) {
             LoopPoints points = settings.loop_points.value_or(LoopPoints());
             points.end = frame;
             settings.loop_points = points;
@@ -695,11 +695,12 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
                     reporter);
     } else if (key.key == "priority") {
         std::uint32_t priority = 0;
-        if (read_whole_number(key, max_priority, "0 to 255", priority, reporter)) {
+        if (read_whole_number(key, 0, max_priority, "0 to 255", priority, reporter)) {
             settings.priority = static_cast<std::uint8_t>(priority);
         }
     } else if (key.key == "max_instances") {
-        read_whole_number(key, max_event_instances, "0 to 65536", settings.max_instances, reporter);
+        read_whole_number(key, 0, max_event_instances, "0 to 65536", settings.max_instances,
+                          reporter);
     } else if (key.key == "at_limit") {
         constexpr std::array<NamedValue<LimitBehavior>, 3> names = {
             NamedValue<LimitBehavior>{.name = "skip", .value = LimitBehavior::skip},

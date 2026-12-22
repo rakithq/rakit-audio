@@ -27,31 +27,13 @@ void table_error(const TomlValue& table, SourcePosition position, std::string_vi
                                  .append(text));
 }
 
-// Reads a whole number from 1 to `highest` into `out`.
-void read_count(const TomlValue& value, std::uint32_t highest, std::string_view range_text,
-                std::uint32_t& out, Reporter& reporter) noexcept {
-    std::uint32_t number = 0;
-    if (!read_whole_number(value, highest, range_text, number, reporter)) {
-        return;
-    }
-    if (number == 0) {
-        reporter.error(value.position, MessageBuilder()
-                                           .append("'")
-                                           .append(value.key)
-                                           .append("' must be a whole number from ")
-                                           .append(range_text));
-        return;
-    }
-    out = number;
-}
-
 // Reads a key of the tempo. Gives false for another key.
 bool read_tempo(const TomlValue& key, double& bpm, std::uint32_t& beats_per_bar,
                 Reporter& reporter) noexcept {
     if (key.key == "bpm") {
         read_number(key, min_bpm, max_bpm, "20 to 400", bpm, reporter);
     } else if (key.key == "beats_per_bar") {
-        read_count(key, max_beats_per_bar, "1 to 16", beats_per_bar, reporter);
+        read_whole_number(key, 1, max_beats_per_bar, "1 to 16", beats_per_bar, reporter);
     } else {
         return false;
     }
@@ -120,7 +102,7 @@ std::expected<void, Error> read_section(const TomlValue& table, SectionDefinitio
     }
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "bars") {
-            read_count(*key, max_section_bars, "1 to 1024", section.bars, reporter);
+            read_whole_number(*key, 1, max_section_bars, "1 to 1024", section.bars, reporter);
         } else if (key->key == "layers") {
             if (const std::expected<void, Error> read = read_layers(*key, section, out, reporter);
                 !read) {

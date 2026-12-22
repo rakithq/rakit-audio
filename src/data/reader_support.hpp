@@ -65,12 +65,12 @@ inline void read_number(const TomlValue& value, double lowest, double highest,
     out = number;
 }
 
-// Reads a whole number from 0 to `highest`. On another value, gives the
+// Reads a whole number from `lowest` to `highest`. On another value, gives the
 // error "'KEY' must be a whole number from RANGE_TEXT" and false.
-inline bool read_whole_number(const TomlValue& value, std::uint32_t highest,
+inline bool read_whole_number(const TomlValue& value, std::uint32_t lowest, std::uint32_t highest,
                               std::string_view range_text, std::uint32_t& out,
                               Reporter& reporter) noexcept {
-    if (value.type != TomlType::integer || value.integer < 0 ||
+    if (value.type != TomlType::integer || std::cmp_less(value.integer, lowest) ||
         std::cmp_greater(value.integer, highest)) {
         reporter.error(value.position, MessageBuilder()
                                            .append("'")
