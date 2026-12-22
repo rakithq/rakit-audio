@@ -385,6 +385,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .plugin_slot_size = reader_slot_size(settings),
                   .stream_ring_size =
                       std::size_t{settings.stream_ring_blocks} * settings.stream_block_size,
+                  .max_streams = settings.max_streams,
               }),
       random_(settings.random_seed) {
     measure_pools();

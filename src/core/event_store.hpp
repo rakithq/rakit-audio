@@ -106,6 +106,7 @@ struct SoundSettings {
     std::size_t plugin_slot_size = 0;
     // The bytes of the ring of a stream.
     std::size_t stream_ring_size = 0;
+    std::uint32_t max_streams = 0;
 };
 
 // The variants of one sound set, and the state of its pick on the game
@@ -430,6 +431,12 @@ class EventStore {
                                                        const data::LayerDefinition& definition,
                                                        MusicSection& section, Fresh& fresh,
                                                        const DiagnosticSink& sink) noexcept;
+    // Warns about a piece with `sections` that needs more streams than the
+    // context has.
+    void report_stream_needs(const data::PieceDefinition& piece,
+                             std::span<const MusicSection> sections,
+                             std::span<const MusicLayer> layers,
+                             const DiagnosticSink& sink) const noexcept;
     // Moves the events of `fresh` to the store and makes `next`, the lists of
     // all events after the reload of the file with the index `file`.
     void put_events(std::uint32_t file, const Fresh& fresh, EventLists& next) noexcept;

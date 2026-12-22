@@ -366,6 +366,7 @@ std::expected<void, Error> EventStore::make_music(std::uint32_t file,
     }
     std::span<MusicSection> sections = fresh.music.sections.span();
     for (const data::PieceDefinition& piece : definitions.pieces.span()) {
+        const std::span<const MusicSection> piece_sections = sections.first(piece.section_count);
         for (const data::SectionDefinition& definition :
              definitions.sections.span().subspan(piece.first_section, piece.section_count)) {
             MusicSection& section = sections.front();
@@ -380,8 +381,41 @@ std::expected<void, Error> EventStore::make_music(std::uint32_t file,
                 }
             }
         }
+        report_stream_needs(piece, piece_sections, fresh.music.layers.span(), sink);
     }
     return {};
+}
+
+void EventStore::report_stream_needs(const data::PieceDefinition& piece,
+                                     std::span<const MusicSection> sections,
+                                     std::span<const MusicLayer> layers,
+                                     const DiagnosticSink& sink) const noexcept {
+    // The most streams of a section, and the most of another one: a change
+    // needs both.
+    std::uint32_t most = 0;
+    std::uint32_t second = 0;
+    for (const MusicSection& section : sections) {
+        const auto streams = static_cast<std::uint32_t>(
+            std::ranges::count_if(layers.subspan(section.first_layer, section.layer_count),
+                                  [](const MusicLayer& layer) noexcept {
+                                      return layer.sound->data.kind == SourceKind::stream;
+                                  }));
+        second = std::max(second, std::min(most, streams));
+        most = std::max(most, streams);
+    }
+    if (most + second <= settings_.max_streams) {
+        return;
+    }
+    MessageBuilder message;
+    message.append("the piece of music '").append(piece.name).append("' ");
+    if (most > settings_.max_streams) {
+        message.append(
+            "has a section that needs more streams than the context has: it cannot play");
+    } else {
+        message.append("needs more streams than the context has for two of its sections: the music "
+                       "cannot change between them");
+    }
+    sink.report(Severity::warning, piece.position, message.view());
 }
 
 namespace {
