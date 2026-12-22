@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -205,6 +206,27 @@ TEST_CASE("3D place after the start applies at the next update with a 5 ms ramp"
     }
 }
 
+TEST_CASE("3D pan ramp goes on over the render calls") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(load_events(context.get(), host, loop_events) == RKAU_OK);
+    const rkau_instance bee = play(context.get(), "bee");
+    REQUIRE(set_place(context.get(), bee, 1.0F, 0.0F, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    render(context.get(), 64, 2);
+    REQUIRE(set_place(context.get(), bee, -1.0F, 0.0F, 0.0F) == RKAU_OK);
+    REQUIRE(rkau_context_update(context.get(), 0.01F) == RKAU_OK);
+    // Calls of 50 frames: the ramp of 240 frames ends inside the fifth one.
+    for (std::uint32_t frame = 0; frame < 300;) {
+        const std::vector<float> samples = render(context.get(), 50, 2);
+        for (std::size_t index = 0; index < 50; ++index, ++frame) {
+            const double part = std::fmin((frame + 1) / 240.0, 1.0);
+            CHECK(near(samples[index * 2], 0.5 * part));
+            CHECK(near(samples[(index * 2) + 1], 0.5 * (1.0 - part)));
+        }
+    }
+}
+
 namespace {
 
 // The output of the bee at -110 degrees (behind on the left) at distance 1,
@@ -240,10 +262,13 @@ TEST_CASE("3D pan in 7.1 uses the two nearest speakers and not center or LFE") {
     REQUIRE(samples.size() == std::size_t{64} * 8);
     // Between side left (-90) and back left (-150): a third of the way.
     const double angle = (20.0 / 60.0) * std::acos(-1.0) / 2.0;
-    CHECK(near(samples[6], 0.5 * std::cos(angle)));
-    CHECK(near(samples[4], 0.5 * std::sin(angle)));
-    for (const std::size_t channel : {0U, 1U, 2U, 3U, 5U, 7U}) {
-        CHECK(near(samples[channel], 0.0));
+    for (std::size_t frame = 0; frame < 64; ++frame) {
+        const std::span<const float> channels = std::span(samples).subspan(frame * 8, 8);
+        CHECK(near(channels[6], 0.5 * std::cos(angle)));
+        CHECK(near(channels[4], 0.5 * std::sin(angle)));
+        for (const std::size_t channel : {0U, 1U, 2U, 3U, 5U, 7U}) {
+            CHECK(near(channels[channel], 0.0));
+        }
     }
 }
 

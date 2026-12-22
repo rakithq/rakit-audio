@@ -29,7 +29,10 @@ option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Cl
 # The build options of the library (src/rkau_build_options.h). CMake gives each
 # one to the compiler as RKAU_CMAKE_<NAME>.
 option(RAKIT_AUDIO_VORBIS "Build the Ogg Vorbis decoder (stb_vorbis)" ON)
-set(RAKIT_AUDIO_BUILD_OPTIONS RKAU_CMAKE_VORBIS=$<BOOL:${RAKIT_AUDIO_VORBIS}>)
+option(RAKIT_AUDIO_SIMD "Build the mixer loops with SIMD instructions too" ON)
+set(RAKIT_AUDIO_BUILD_OPTIONS
+    RKAU_CMAKE_VORBIS=$<BOOL:${RAKIT_AUDIO_VORBIS}>
+    RKAU_CMAKE_SIMD=$<BOOL:${RAKIT_AUDIO_SIMD}>)
 # The sound test room plays Ogg Vorbis files, and the fuzzer starts from Ogg
 # Vorbis files too.
 if(NOT RAKIT_AUDIO_VORBIS AND (RAKIT_AUDIO_BUILD_ROOM OR RAKIT_AUDIO_BUILD_FUZZER))
@@ -66,6 +69,10 @@ add_library(rakit_audio_core OBJECT
     src/core/instance_pool.cpp
     src/core/mix.cpp
     src/core/mix_data.cpp
+    src/core/mix_loops.cpp
+    src/core/mix_loops_avx2.cpp
+    src/core/mix_loops_neon.cpp
+    src/core/mix_loops_sse2.cpp
     src/core/mix_names.cpp
     src/core/mixer.cpp
     src/core/reverb.cpp
@@ -83,6 +90,14 @@ target_compile_definitions(rakit_audio_core PRIVATE
 # Tests at module seams compile files of the core, so they get the same
 # options.
 target_compile_definitions(rakit_audio_core PUBLIC ${RAKIT_AUDIO_BUILD_OPTIONS})
+# MSVC accepts the AVX2 intrinsics in each file, but only with this option are
+# the other instructions around them AVX instructions too: a mix of the two
+# kinds is slow on some processors. The code says for itself what the other
+# compilers must do (src/simd/target.hpp).
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set_source_files_properties(src/core/mix_loops_avx2.cpp PROPERTIES
+        COMPILE_OPTIONS /arch:AVX2)
+endif()
 # The build of the third-party Vorbis decoder (third_party/stb_vorbis). Its
 # code does not follow the warning rules of the project, so it gets no
 # warnings. The sanitizers still check it, except for the left shift of a

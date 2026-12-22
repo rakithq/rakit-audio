@@ -46,13 +46,24 @@ jobs:
             cc: clang-19
             cxx: clang++-19
             preset: ci-tsan
-          # This job also builds without the Ogg Vorbis decoder.
+          # This job also builds without the Ogg Vorbis decoder and the SIMD
+          # loops.
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
             preset: ci-release
             extra-preset: ci-release-no-vorbis
+          # The one Linux job on ARM64: it tests the loops with NEON instructions
+          # (docs/adr/0026-own-simd-layer.md).
+          - name: Linux ARM64 GCC (sanitizers)
+            os: ubuntu-24.04-arm
+            cc: gcc-14
+            cxx: g++-14
+            preset: ci-sanitize
+            # With GCC on ARM64, this check of the address sanitizer makes the
+            # tests about 70 times slower. The jobs on x64 do it.
+            asan_options: detect_stack_use_after_return=0
           - name: macOS Apple Clang (sanitizers)
             os: macos-15
             cc: clang
@@ -71,6 +82,7 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
+      ASAN_OPTIONS: ${{ matrix.asan_options }}
     steps:
       - uses: actions/checkout@v7
 
@@ -111,9 +123,10 @@ jobs:
         if: matrix.preset == 'ci-tsan' && runner.os == 'Linux'
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
-      # ccache cannot keep the files of MSVC debug builds that use /Zi.
+      # ccache cannot keep the files of MSVC debug builds that use /Zi. The
+      # action has no ccache package for Linux on ARM64.
       - name: Use the compiler cache
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !(runner.os == 'Linux' && runner.arch == 'ARM64')
         uses: ./.github/actions/compiler-cache
         with:
           key: ${{ matrix.preset }}-${{ matrix.os }}-${{ matrix.cc }}
@@ -445,7 +458,7 @@ jobs:
       CXX: g++-14
       # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
       # "--no-allocation NAME" for each.
-      NO_ALLOCATION: "--no-allocation render_64_voices --no-allocation render_64_voices_pitched --no-allocation render_64_voices_buses --no-allocation render_64_voices_3d --no-allocation render_64_voices_reverb --no-allocation render_128_voices_1024_virtual --no-allocation update_1152_instances"
+      NO_ALLOCATION: "--no-allocation render_64_voices --no-allocation render_64_voices_pitched --no-allocation render_64_voices_buses --no-allocation render_64_voices_3d --no-allocation render_64_voices_reverb --no-allocation render_128_voices_1024_virtual --no-allocation render_moving_scene --no-allocation update_1152_instances"
     steps:
       - uses: actions/checkout@v7
         with:

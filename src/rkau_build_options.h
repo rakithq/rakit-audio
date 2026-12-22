@@ -42,3 +42,24 @@
 #if RKAU_VORBIS != 0 && RKAU_VORBIS != 1
 #error "RKAU_VORBIS must be 0 or 1"
 #endif
+
+/*
+ * RKAU_SIMD: 1 builds the hot loops of the mixer also with the SIMD
+ * instructions of the processor (docs/adr/0026-own-simd-layer.md): SSE2 and
+ * AVX2 on x64, NEON on ARM64. A context takes the fastest ones that its
+ * processor has. 0 builds only the plain C++ loops, which are slower. The
+ * sound of the two is the same but for the last bits of a sample. Default: 1.
+ * CMake option: RAKIT_AUDIO_SIMD (ON or OFF).
+ */
+#ifdef RKAU_CMAKE_SIMD
+#ifdef RKAU_SIMD
+#error "RKAU_SIMD: set the CMake option RAKIT_AUDIO_SIMD, not RKAU_USER_CONFIG"
+#endif
+#define RKAU_SIMD RKAU_CMAKE_SIMD
+#endif
+#ifndef RKAU_SIMD
+#define RKAU_SIMD 1
+#endif
+#if RKAU_SIMD != 0 && RKAU_SIMD != 1
+#error "RKAU_SIMD must be 0 or 1"
+#endif

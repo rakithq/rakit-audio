@@ -34,3 +34,17 @@
  * CMake option: RAKIT_AUDIO_VORBIS (ON or OFF).
  */
 /* #define RKAU_VORBIS 0 */
+
+/*
+ * RKAU_SIMD: the hot loops of the mixer with SIMD instructions.
+ *   1  builds them for SSE2 and AVX2 on x64 and for NEON on ARM64, and the
+ *      plain C++ loops too (default). A context takes the fastest ones that
+ *      its processor has, so one build runs on each processor.
+ *   0  builds only the plain C++ loops. They are slower. The sound is the
+ *      same but for the last bits of a sample.
+ * With MSVC, compile the file src/core/mix_loops_avx2.cpp, and no other one,
+ * with the option /arch:AVX2: its loops are then faster. The CMake files of
+ * the library do this.
+ * CMake option: RAKIT_AUDIO_SIMD (ON or OFF).
+ */
+/* #define RKAU_SIMD 0 */

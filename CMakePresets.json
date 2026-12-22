@@ -71,7 +71,7 @@
       "name": "abi-options",
       "displayName": "As abi, with each build option at a value that is not its default",
       "inherits": "abi",
-      "cacheVariables": { "RAKIT_AUDIO_VORBIS": "OFF" }
+      "cacheVariables": { "RAKIT_AUDIO_VORBIS": "OFF", "RAKIT_AUDIO_SIMD": "OFF" }
     },
     { "name": "ci-sanitize", "inherits": ["ci", "sanitize"] },
     { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
@@ -79,9 +79,9 @@
     { "name": "ci-release", "inherits": ["ci", "release"] },
     {
       "name": "ci-release-no-vorbis",
-      "displayName": "ci-release without the Ogg Vorbis decoder",
+      "displayName": "ci-release without the Ogg Vorbis decoder and the SIMD loops",
       "inherits": "ci-release",
-      "cacheVariables": { "RAKIT_AUDIO_VORBIS": "OFF" }
+      "cacheVariables": { "RAKIT_AUDIO_VORBIS": "OFF", "RAKIT_AUDIO_SIMD": "OFF" }
     },
     {
       "name": "samples",
@@ -132,7 +132,7 @@
       "name": "base",
       "hidden": true,
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error", "jobs": 4 }
+      "execution": { "noTestsAction": "error", "jobs": 4, "timeout": 600 }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },

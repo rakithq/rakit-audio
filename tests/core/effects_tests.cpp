@@ -1,5 +1,7 @@
 // Tests of the built-in effects module: samples and settings in, samples out.
 #include "core/effects.hpp"
+#include "core/filter_math.hpp"
+#include "core/mix_loops.hpp"
 #include "rakit_test.hpp"
 #include "tone_measure.hpp"
 
@@ -9,12 +11,15 @@
 #include <cstdint>
 #include <numbers>
 #include <span>
+#include <utility>
 #include <vector>
 
 using rakit::audio::Filter;
 using rakit::audio::FilterKind;
 using rakit::audio::Limiter;
 using rakit::audio::LimiterSettings;
+using rakit::audio::plain_mix_loops;
+using rakit::audio::VoiceFilter;
 using rakit::test::butterworth_gain;
 using rakit::test::decibels;
 using rakit::test::FilterShape;
@@ -91,6 +96,22 @@ TEST_CASE("effects high-pass filter gives the Butterworth response at test tones
     }
     CHECK(std::abs(measured_db(FilterKind::high_pass, 1000.0, 1000.0) + 3.01) < 0.05);
     CHECK(measured_db(FilterKind::high_pass, 1000.0, 250.0) < -23.0);
+}
+
+TEST_CASE("effects voice filter moves each of its cutoffs alone") {
+    // A change of only one cutoff, by an octave, or of none.
+    for (const auto& [low, high] :
+         {std::pair(2000.0, 100.0), std::pair(1000.0, 200.0), std::pair(1000.0, 100.0)}) {
+        VoiceFilter filter;
+        filter.start(1000.0, 100.0, sample_rate, ramp_frames);
+        filter.set(low, high);
+        std::vector<float> samples = sine(400.0, 0.5, 48000);
+        filter.process_mono(plain_mix_loops(), samples.data(), 48000);
+        const double expected =
+            decibels(butterworth_gain(FilterShape::low_pass, 400.0, low, sample_rate) *
+                     butterworth_gain(FilterShape::high_pass, 400.0, high, sample_rate));
+        CHECK(std::abs(decibels(amplitude_at(samples, 400.0, 4800) / 0.5) - expected) < 0.01);
+    }
 }
 
 TEST_CASE("effects filters keep the response at the lowest and the highest cutoff") {

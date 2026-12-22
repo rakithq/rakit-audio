@@ -409,6 +409,33 @@ Result render_128_voices_1024_virtual() {
     return result;
 }
 
+// 100 samples of 20 render blocks of the full scene, where each sound moves
+// before each block: the volumes and the pans of all voices ramp. The moves and
+// the updates between the blocks are not in the times.
+Result render_moving_scene() {
+    FullScene scene;
+    Result result;
+    std::vector<float> output(std::size_t{FullScene::block_frames} * 2);
+    const std::size_t before = scene.allocations();
+    double turn = 0.0;
+    for (int sample = 0; sample < 100; ++sample) {
+        double time = 0.0;
+        for (int block = 0; block < 20; ++block) {
+            turn += 0.01;
+            scene.move(turn);
+            scene.update();
+            const double start = now_ms();
+            scene.render(output);
+            time += now_ms() - start;
+        }
+        result.times.push_back(time);
+    }
+    result.allocations = scene.allocations() - before;
+    scene.check_states();
+    result.failed = scene.failed();
+    return result;
+}
+
 // 100 samples of 20 updates of the full scene, where each sound moves before
 // each update: the choice of the real voices and the new pans. The moves and
 // the blocks between them are not in the times.
@@ -446,7 +473,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 9> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 10> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
@@ -455,6 +482,7 @@ int main(int argc, char** argv) {
         {"render_64_voices_filtered", render_64_voices_filtered},
         {"render_64_voices_3d", render_64_voices_3d},
         {"render_128_voices_1024_virtual", render_128_voices_1024_virtual},
+        {"render_moving_scene", render_moving_scene},
         {"update_1152_instances", update_1152_instances},
     }};
     int status = 0;
