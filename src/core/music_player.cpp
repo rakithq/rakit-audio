@@ -20,7 +20,8 @@
 
 namespace rakit::audio {
 
-std::expected<void, Error> MusicPlayer::play(const MusicStore& store, std::uint32_t piece_id,
+std::expected<void, Error> MusicPlayer::play(const MusicStore& store, const MusicState& state,
+                                             std::uint32_t piece_id,
                                              std::uint32_t section_id) noexcept {
     const std::expected<const Piece*, Error> piece = store.piece(piece_id);
     if (!piece) {
@@ -30,99 +31,116 @@ std::expected<void, Error> MusicPlayer::play(const MusicStore& store, std::uint3
     if (!section) {
         return std::unexpected(section.error());
     }
+    // A section can have started since the last update.
+    follow(state);
     const Place place{.piece = piece_id, .section = (*section)->id};
-    if (plays(current_, place) && next_.follows) {
+    if (plays(current_, place) && (next_.group == 0 || next_.follows)) {
+        wanted_ = Place();
         return {};
     }
     if (plays(next_, place)) {
         // It can be the one that would start at the end.
         next_.follows = false;
         instances_->set_music_start(next_.group, (*section)->change_at);
+        wanted_ = Place();
         return {};
     }
-    // The last call wins, also when the pools have no room for its section.
-    cancel_next();
     wanted_ = place;
-    if (plays(current_, place)) {
-        return {};
+    if (next_.group != 0) {
+        // The update takes it back, when no other call comes before: a game
+        // that makes two calls in each frame would never get its files.
+        if (plays(current_, place) || has_room(store, **section)) {
+            return {};
+        }
+        cancel_next();
+        wanted_ = Place();
+        return std::unexpected(Error::pool_full);
     }
-    const std::expected<void, Error> opened = open(store, place, false);
-    if (opened || (opened.error() == Error::pool_full &&
-                   instances_->has_room_for_music(needs_of(store.layers(**section)), true))) {
+    const std::expected<void, Error> opened = open_wanted(store);
+    if (opened || (opened.error() == Error::pool_full && has_room(store, **section))) {
         return {};
     }
     wanted_ = Place();
     return opened;
 }
 
+bool MusicPlayer::has_room(const MusicStore& store, const MusicSection& section) const noexcept {
+    return instances_->has_room_for_music(needs_of(store.layers(section)), true);
+}
+
 void MusicPlayer::cancel_next() noexcept {
     if (next_.group != 0) {
-        cancelled_group_ = std::exchange(next_, Play()).group;
-        instances_->cancel_music(cancelled_group_);
+        instances_->cancel_music(std::exchange(next_, Play()).group);
+        kept_ = instances_->plays_music(current_.group) ? current_.place : Place();
     }
 }
 
 void MusicPlayer::stop(std::uint32_t fade_frames) noexcept {
     cancel_next();
     wanted_ = Place();
+    kept_ = Place();
     instances_->stop_music(0, fade_frames);
 }
 
 void MusicPlayer::stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept {
-    if (wanted_ != Place() && buses[store.found_piece(wanted_.piece).bus]) {
-        wanted_ = Place();
+    for (Place* const place : {&wanted_, &kept_}) {
+        if (*place != Place() && buses[store.found_piece(place->piece).bus]) {
+            *place = Place();
+        }
     }
 }
 
 void MusicPlayer::update(const MusicStore& store, const MusicState& state) noexcept {
-    instances_->take_music_state(state);
-    if (state.started != current_.group) {
-        take_start(state.started);
-    }
+    follow(state);
     if (next_.group != 0 && !instances_->plays_music(next_.group)) {
         // No file of it can play, or its bus stopped.
-        no_following_ = next_.follows;
+        no_following_ = no_following_ || next_.follows;
         next_ = Play();
-        wanted_ = Place();
-    }
-    if (next_.group != 0) {
-        return;
     }
     if (wanted_ != Place()) {
-        open_wanted(store);
-    } else if (!no_following_ && instances_->plays_music(current_.group)) {
+        if (const std::expected<void, Error> opened = open_wanted(store);
+            !opened && opened.error() != Error::pool_full) {
+            // A reload took the section away.
+            wanted_ = Place();
+        }
+    }
+    if (next_.group == 0 && wanted_ == Place() && !no_following_ &&
+        instances_->plays_music(current_.group)) {
         open_following(store);
     }
 }
 
-void MusicPlayer::take_start(std::uint32_t started) noexcept {
-    const MusicPlace* const place = instances_->place_of_music(started);
+void MusicPlayer::follow(const MusicState& state) noexcept {
+    instances_->take_music_state(state);
+    if (state.started == current_.group) {
+        return;
+    }
+    const MusicPlace* const place = instances_->place_of_music(state.started);
     current_ = Play{
-        .group = started,
+        .group = state.started,
         .place =
             place == nullptr ? Place() : Place{.piece = place->piece, .section = place->section},
         .follows = false,
     };
     no_following_ = false;
-    if (next_.group == started) {
+    if (next_.group == state.started) {
         next_ = Play();
-        wanted_ = Place();
+        kept_ = Place();
+    } else if (wanted_ == Place() && (next_.group == 0 || next_.follows)) {
+        // The mixer started it before it could take it back.
+        wanted_ = kept_;
     }
 }
 
-void MusicPlayer::open_wanted(const MusicStore& store) noexcept {
-    if (plays(current_, wanted_)) {
-        // Until the mixer took the other section back, that one can start.
-        if (instances_->place_of_music(cancelled_group_) == nullptr) {
-            wanted_ = Place();
+std::expected<void, Error> MusicPlayer::open_wanted(const MusicStore& store) noexcept {
+    cancel_next();
+    if (!plays(current_, wanted_)) {
+        if (const std::expected<void, Error> opened = open(store, wanted_, false); !opened) {
+            return opened;
         }
-        return;
     }
-    if (const std::expected<void, Error> opened = open(store, wanted_, false);
-        !opened && opened.error() != Error::pool_full) {
-        // A reload took the section away.
-        wanted_ = Place();
-    }
+    wanted_ = Place();
+    return {};
 }
 
 void MusicPlayer::open_following(const MusicStore& store) noexcept {

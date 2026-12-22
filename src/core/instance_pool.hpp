@@ -283,7 +283,7 @@ class InstancePool {
         std::uint32_t streams = 0;
     };
     // Whether the pools have room for `needs`: now, or with `after_fades` when
-    // the music that already stops has ended.
+    // the music that stops or waits is gone.
     [[nodiscard]] bool has_room_for_music(const MusicNeeds& needs, bool after_fades) const noexcept;
     // Lets the instances of the music group of `section`, which play() made,
     // start in one frame, when all of them are ready. The mixer finds that

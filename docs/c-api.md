@@ -405,7 +405,9 @@ the old section plays on up to the next one.
 
 The last call wins, so the game can call `rkau_music_play` in each frame with
 the section that it wants now. A call for the section that plays takes back a
-change that did not come yet, and does nothing else.
+change that did not come yet, and does nothing else. Ask only one time for a
+section that plays once (`loop = false` or `next`), such as a victory part:
+after its end, a call starts it again.
 
 The layers use instances, voices, streams and decoders of the pools of the
 context. They always keep their voices, and `rkau_music_play` gives

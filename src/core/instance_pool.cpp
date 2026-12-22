@@ -203,7 +203,8 @@ bool InstancePool::has_room_for_music(const MusicNeeds& needs, bool after_fades)
     MusicNeeds ends;
     if (after_fades) {
         for (const Instance& instance : instances_) {
-            if (instance.phase == InstancePhase::stopping && is_music(instance)) {
+            if (is_music(instance) && (instance.phase == InstancePhase::stopping ||
+                                       is_opening(instance) || is_waiting(instance))) {
                 ++ends.layers;
                 ends.decoders += has_fixed_decoder(instance) ? 1U : 0U;
                 ends.streams += is_stream(instance) ? 1U : 0U;

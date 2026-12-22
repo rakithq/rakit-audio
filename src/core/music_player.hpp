@@ -25,11 +25,12 @@ class MusicPlayer {
     // start section for 0: when its files are ready, at the frame that its
     // change_at tells. The music before it plays up to then. A play of the
     // section that plays does nothing, and cancels the one of the last play
-    // that waits. Gives
-    // the errors of MusicStore::section(), and Error::pool_full when the pools
-    // have no room for all of its layers, also not when the music that fades
-    // out has ended.
-    [[nodiscard]] std::expected<void, Error> play(const MusicStore& store, std::uint32_t piece_id,
+    // that waits. `state` is the music in the mixer. Gives the errors of
+    // MusicStore::section(), and Error::pool_full when the pools have no room
+    // for all of its layers, also not after the end of the music that fades
+    // out.
+    [[nodiscard]] std::expected<void, Error> play(const MusicStore& store, const MusicState& state,
+                                                  std::uint32_t piece_id,
                                                   std::uint32_t section_id) noexcept;
     // Stops the music with a fade of `fade_frames` frames.
     void stop(std::uint32_t fade_frames) noexcept;
@@ -65,14 +66,19 @@ class MusicPlayer {
     void cancel_next() noexcept;
     [[nodiscard]] static InstancePool::MusicNeeds
     needs_of(std::span<const MusicLayer> layers) noexcept;
-    // Notes the group that the mixer started.
-    void take_start(std::uint32_t started) noexcept;
+    // Whether the pools have room for the layers of `section` when the music
+    // that fades out or waits is gone.
+    [[nodiscard]] bool has_room(const MusicStore& store,
+                                const MusicSection& section) const noexcept;
+    // Takes the state of the music in the mixer, and the section that started.
+    void follow(const MusicState& state) noexcept;
     // Makes the instances of `place`, which wait for their start. With
     // `follows`, they start at the end of the section that plays.
     [[nodiscard]] std::expected<void, Error> open(const MusicStore& store, const Place& place,
                                                   bool follows) noexcept;
-    // Opens the section that the game wants, when it could not open before.
-    void open_wanted(const MusicStore& store) noexcept;
+    // Opens the section that the game wants, in place of the one that waits.
+    // Keeps the wish when that fails.
+    [[nodiscard]] std::expected<void, Error> open_wanted(const MusicStore& store) noexcept;
     // Opens the `next` section of the one that plays, early enough for its
     // start.
     void open_following(const MusicStore& store) noexcept;
@@ -90,12 +96,12 @@ class MusicPlayer {
     Play next_;
     // No file of the `next` section of the current play can play.
     bool no_following_ = false;
-    // The section that the game asked for last, until it starts or the player
-    // hears it. The pools can have no room for it yet, and a section that the
-    // game took back can start at that time.
+    // The section that the game asked for last, until it opens. The pools can
+    // have no room for it yet.
     Place wanted_;
-    // The last group that the game took back.
-    std::uint32_t cancelled_group_ = 0;
+    // The section that played when the game took another one back. That one can
+    // start at the same time: then the music goes back.
+    Place kept_;
     std::uint32_t last_group_ = 0;
 };
 

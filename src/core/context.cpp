@@ -1019,7 +1019,8 @@ std::expected<void, Error> Context::play_music(std::uint32_t music,
     if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
-    const std::expected<void, Error> played = music_.play(events_.music(), music, section);
+    const std::expected<void, Error> played =
+        music_.play(events_.music(), mixer_.music_state(), music, section);
     use_pool(Pool::instances, instances_.live_count());
     return played;
 }

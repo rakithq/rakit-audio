@@ -971,9 +971,10 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  * A section repeats after `bars` * `beats_per_bar` * 60 / `bpm` seconds,
  * rounded down to a whole frame of its sound files. The part of a file after
  * it plays only when the music leaves the section at its end, and a file that
- * is shorter is silent up to the end of the section, with a warning. All layers of a section must
- * have one sample rate: the section plays without a layer that has another one than the first, with
- * a warning. The loop points and the markers of the files have no effect.
+ * is shorter is silent up to the end of the section, with a warning. All
+ * layers of a section must have one sample rate: the section plays without a
+ * layer that has another one than the first, with a warning. The loop points
+ * and the markers of the files have no effect.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
@@ -1747,7 +1748,8 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  * The last call wins, so a game can call this in each frame: a call for the
  * section that plays does nothing, but it cancels a change that did not come
  * yet. The section keeps its `next`. When no file of the section can play, the
- * music that plays goes on.
+ * music that plays goes on. Do not ask in each frame for a section that plays
+ * once: after its end, the call starts it again.
  *
  * The layers use instances, voices, streams and decoders of the pools of the
  * context, for as long as they play. They give no notification.

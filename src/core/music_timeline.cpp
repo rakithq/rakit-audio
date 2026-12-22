@@ -101,8 +101,10 @@ SectionChange MusicTimeline::change(bool at_end) noexcept {
         }
     }
     playing_ = next;
-    pass_frames_ =
-        section_frames(seconds_of_bars(next.bars, next.beats_per_bar, next.bpm), next.sample_rate);
+    pass_frames_ = next.group == 0
+                       ? 0
+                       : section_frames(seconds_of_bars(next.bars, next.beats_per_bar, next.bpm),
+                                        next.sample_rate);
     frame_ = change.position >> position_fraction_bits;
     fraction_ = change.position & position_fraction_mask;
     return change;
