@@ -11,7 +11,6 @@
 #include "core/host_allocator.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
-#include "core/music_settings.hpp"
 #include "core/music_store.hpp"
 #include "core/name_index.hpp"
 #include "core/owned_text.hpp"
