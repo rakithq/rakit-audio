@@ -1,11 +1,13 @@
 // Parts that the readers of the data module share: a reporter of
-// diagnostics, and the numbers of TOML values.
+// diagnostics, and the numbers and the names of TOML values.
 #pragma once
 
 #include "core/diagnostics.hpp"
 #include "data/toml.hpp"
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <utility>
@@ -81,6 +83,52 @@ inline bool read_whole_number(const TomlValue& value, std::uint32_t lowest, std:
     }
     out = static_cast<std::uint32_t>(value.integer);
     return true;
+}
+
+// Reads a number of seconds, 0 or more.
+inline void read_seconds(const TomlValue& value, double& out, Reporter& reporter) noexcept {
+    double number = 0.0;
+    if (!number_value(value, number) || !std::isfinite(number) || number < 0.0) {
+        reporter.error(value.position, MessageBuilder().append("'").append(value.key).append(
+                                           "' must be a number of seconds, 0 or more"));
+        return;
+    }
+    out = number;
+}
+
+// A name that an event file can give as a value, and its meaning.
+template <class T> struct NamedValue {
+    std::string_view name;
+    T value;
+};
+
+// Sets `out` to the value of the string of `value` in `names`. For another
+// value, gives an error that lists the names in `names_text`.
+template <class T, std::size_t Count>
+bool read_name(const TomlValue& value, const std::array<NamedValue<T>, Count>& names,
+               std::string_view names_text, T& out, Reporter& reporter) noexcept {
+    if (value.type == TomlType::string) {
+        for (const NamedValue<T>& named : names) {
+            if (value.string == named.name) {
+                out = named.value;
+                return true;
+            }
+        }
+    }
+    reporter.error(
+        value.position,
+        MessageBuilder().append("'").append(value.key).append("' must be ").append(names_text));
+    return false;
+}
+
+// Reads true or false.
+inline void read_bool(const TomlValue& value, bool& out, Reporter& reporter) noexcept {
+    if (value.type != TomlType::boolean) {
+        reporter.error(value.position, MessageBuilder().append("'").append(value.key).append(
+                                           "' must be true or false"));
+        return;
+    }
+    out = value.boolean;
 }
 
 } // namespace rakit::audio::data
