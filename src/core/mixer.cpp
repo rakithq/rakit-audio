@@ -149,11 +149,11 @@ Mixer::MusicPart Mixer::next_part(std::uint32_t frame_count) noexcept {
     part.changes = true;
     part.at_end = next.at_end;
     for (VoiceSlot& slot : voices_) {
-        if (part.at_end && slot.voice.active && slot.voice.group == music_.playing() &&
-            slot.voice.has_ending) {
-            // It goes on with its ending under the next section.
-            slot.voice.leaves_loop = slot.voice.loop;
+        if (part.at_end && slot.voice.active && slot.voice.group == music_.playing()) {
+            // An ending goes on under the next section.
+            slot.voice.leaves_loop = slot.voice.has_ending && slot.voice.loop;
             slot.voice.exits_now = false;
+            slot.voice.holds_end = !slot.voice.has_ending;
         }
     }
     return part;
@@ -988,6 +988,7 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
         .channel_count = sound.channel_count(),
         .loop_start = static_cast<std::size_t>(voice.loop_start),
         .pass_start = voice.later_pass ? static_cast<std::size_t>(voice.loop_start) : 0,
+        .holds_end = voice.holds_end,
     };
     if ((voice.position >> position_fraction_bits) >= frames.frame_count) {
         // A sound with no frames.
@@ -1154,6 +1155,7 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
         const auto wanted =
             static_cast<std::uint32_t>(std::min<std::uint64_t>(whole, SourceBuffer::max_advance));
         const SourceRead read = source.read(source_buffer_, wanted);
+        hold_end(voice, wanted + SourceBuffer::frames_ahead);
         const bool late = !read.ended && read.frames < wanted + SourceBuffer::frames_ahead;
         // The frames where the voice can play. While more frames come, the
         // resampler needs the two frames after the play position.
@@ -1193,6 +1195,23 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
             underrun(voice);
             skip_frames(slot, target.frames - done);
             return;
+        }
+    }
+}
+
+void Mixer::hold_end(const Voice& voice, std::uint32_t frames) noexcept {
+    // The frames of a late stream can be the ones before a jump.
+    if (!voice.holds_end || voice.frame < voice.behind) {
+        return;
+    }
+    // The frame before the first one is at 0.
+    const std::uint64_t pass = voice.sound_frames - (voice.frame - voice.behind);
+    if (pass < frames) {
+        const auto last = static_cast<std::size_t>(pass);
+        const std::size_t held = frames - last;
+        for (const std::span<float> samples :
+             {std::span(source_buffer_.left), std::span(source_buffer_.right)}) {
+            std::ranges::fill(samples.subspan(last + 1, held), samples[last]);
         }
     }
 }

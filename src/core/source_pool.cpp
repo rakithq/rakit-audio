@@ -484,9 +484,7 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
         opened.ending_frame = 0;
         opened.ending_state = {};
         opened.ring_use.store(RingUse::loop, std::memory_order_relaxed);
-        // The kept endings are for the loop points of sound events.
-        reader.ending =
-            range.is_section() ? nullptr : rakit::audio::find_ending(sound.endings, range.points);
+        reader.ending = rakit::audio::find_ending(sound.endings, range.loop_key());
         send_reads(*host_, memory_.streams[ticket.stream], reader);
     }
     if (reader.phase == StreamReader::Phase::playing) {

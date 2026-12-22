@@ -6,6 +6,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/loop_points.hpp"
 #include "core/music_settings.hpp"
 #include "core/name_index.hpp"
 #include "core/owned_text.hpp"
@@ -47,6 +48,10 @@ struct MusicSection {
     // The time of one pass.
     [[nodiscard]] double seconds() const noexcept {
         return seconds_of_bars(bars, beats_per_bar, bpm);
+    }
+    // The loop of its layers in their sounds.
+    [[nodiscard]] LoopKey loop_key() const noexcept {
+        return {.points = {}, .section_seconds = seconds()};
     }
 };
 

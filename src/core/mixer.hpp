@@ -83,6 +83,9 @@ struct Voice {
     // end_loop command told.
     bool leaves_loop = false;
     bool exits_now = false;
+    // The next section of the music starts at the end of this pass, and the
+    // sound has no ending (SoundFrames::holds_end).
+    bool holds_end = false;
     bool active = false;
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
@@ -428,6 +431,8 @@ class Mixer {
     // Lets a voice of the music play from `position` on, a 32.32 fixed-point
     // number of frames of its sound.
     static void release(Voice& voice, std::uint64_t position) noexcept;
+    // Does for the frames in source_buffer_ what SoundFrames::holds_end does.
+    void hold_end(const Voice& voice, std::uint32_t frames) noexcept;
     // Fades a voice out, and then ends it. With `keeps_shorter`, a fade out that
     // ends first goes on.
     void stop_voice(VoiceSlot& slot, std::uint32_t fade_frames, bool keeps_shorter) noexcept;

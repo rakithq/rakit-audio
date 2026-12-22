@@ -485,13 +485,14 @@ class EventStore {
     // unused_sounds_, which has room for them.
     void drop_sounds() noexcept;
     // Takes the memory for the ending of the loop of a stream sound, when it
-    // can have one and has no memory for these loop points.
+    // can have one and has no memory for this loop.
     [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound,
                                                         const EventSettings& settings) noexcept;
-    [[nodiscard]] std::expected<void, Error>
-    add_ending(Sound& sound, const std::optional<LoopPoints>& points, std::size_t samples) noexcept;
-    // Marks the endings that an event uses.
+    [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound, const LoopKey& loop,
+                                                        std::size_t samples) noexcept;
+    // Marks the endings that an event or a section of music uses.
     void name_endings() noexcept;
+    static void name_ending(const Sound& sound, const LoopKey& loop) noexcept;
     [[nodiscard]] static bool has_unused_ending(const Sound& sound) noexcept;
     void release_unused_endings(Sound& sound) const noexcept;
     void release_ending(StreamEnding* ending) const noexcept;

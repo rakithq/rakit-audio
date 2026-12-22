@@ -421,6 +421,11 @@ std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadM
         } else if (length.frame_count < section_frames(section.seconds(), length.sample_rate)) {
             report_problem_text(*sound, LoopProblem::shorter_than_section, position, sink);
         }
+    } else if (const std::expected<void, Error> added = add_ending(
+                   *sound, section.loop_key(), settings_.stream_ring_size / sizeof(float));
+               !added) {
+        // The frames of its file after the last bar.
+        return added;
     }
     fresh.music.layers.push_back_within_capacity(
         MusicLayer{.sound = sound, .volume_db = definition.volume_db});
@@ -878,7 +883,7 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
     }
     for (const StreamEnding* ending = old->endings; ending != nullptr; ending = ending->next) {
         if (const std::expected<void, Error> added =
-                add_ending(*sound, ending->points, ending->samples.size());
+                add_ending(*sound, ending->loop, ending->samples.size());
             !added) {
             destroy_sound(sound);
             return added;
@@ -924,15 +929,14 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
     constexpr double sample_rate = 48000.0;
     const double fade =
         settings.loop_exit == LoopExit::now ? settings.loop_exit_fade_seconds * sample_rate : 0.0;
-    return add_ending(sound, settings.loop_points,
+    return add_ending(sound, LoopKey{.points = settings.loop_points, .section_seconds = 0.0},
                       (settings_.stream_ring_size / sizeof(float)) +
                           (static_cast<std::size_t>(std::ceil(fade)) * 2));
 }
 
-std::expected<void, Error> EventStore::add_ending(Sound& sound,
-                                                  const std::optional<LoopPoints>& points,
+std::expected<void, Error> EventStore::add_ending(Sound& sound, const LoopKey& loop,
                                                   std::size_t samples) noexcept {
-    if (const StreamEnding* found = find_ending(sound.endings, points);
+    if (const StreamEnding* found = find_ending(sound.endings, loop);
         found != nullptr && found->samples.size() >= samples) {
         return {};
     }
@@ -947,10 +951,10 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
         allocator_.deallocate_array(*memory, samples, RKAU_MEMORY_TAG_SOUND);
         return std::unexpected(ending.error());
     }
-    (*ending)->points = points;
+    (*ending)->loop = loop;
     (*ending)->samples = std::span(*memory, samples);
     (*ending)->rest_samples = settings_.stream_ring_size / sizeof(float) / 2;
-    // The first one for its points wins, so a larger one replaces another.
+    // The first one for its loop wins, so a larger one replaces another.
     (*ending)->next = sound.endings;
     sound.endings = *ending;
     sound.data.endings = *ending;
@@ -970,12 +974,25 @@ void EventStore::name_endings() noexcept {
         }
         for (const Sound* sound : sounds_.span()) {
             if (sound->endings != nullptr && uses_sound(event, sound)) {
-                if (StreamEnding* ending = find_ending(sound->endings, event.settings.loop_points);
-                    ending != nullptr) {
-                    ending->named = true;
-                }
+                name_ending(*sound, LoopKey{
+                                        .points = event.settings.loop_points,
+                                        .section_seconds = 0.0,
+                                    });
             }
         }
+    }
+    for (const Piece& piece : music_.pieces()) {
+        for (const MusicSection& section : music_.sections(piece)) {
+            for (const MusicLayer& layer : music_.layers(section)) {
+                name_ending(*layer.sound, section.loop_key());
+            }
+        }
+    }
+}
+
+void EventStore::name_ending(const Sound& sound, const LoopKey& loop) noexcept {
+    if (StreamEnding* const ending = find_ending(sound.endings, loop); ending != nullptr) {
+        ending->named = true;
     }
 }
 

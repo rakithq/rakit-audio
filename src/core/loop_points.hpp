@@ -20,6 +20,16 @@ struct LoopPoints {
     friend bool operator==(const LoopPoints&, const LoopPoints&) = default;
 };
 
+// What tells the loop of a play in its sound: one sound can have many loops.
+struct LoopKey {
+    // The loop points of the event, or none for those of the sound file.
+    std::optional<LoopPoints> points;
+    // The length of the section of music, or 0 for a sound event.
+    double section_seconds = 0.0;
+
+    friend bool operator==(const LoopKey&, const LoopKey&) = default;
+};
+
 // Which part of its sound a play plays.
 struct PlayRange {
     double start_seconds = 0.0;
@@ -31,6 +41,9 @@ struct PlayRange {
     double section_seconds = 0.0;
 
     [[nodiscard]] bool is_section() const noexcept { return section_seconds > 0.0; }
+    [[nodiscard]] LoopKey loop_key() const noexcept {
+        return {.points = points, .section_seconds = section_seconds};
+    }
 };
 
 enum class LoopProblem : std::uint8_t {
