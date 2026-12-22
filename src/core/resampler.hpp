@@ -16,8 +16,13 @@ constexpr std::uint64_t position_fraction_mask = (std::uint64_t{1} << position_f
 // The frames of a sound: interleaved, 1 or 2 channels.
 struct SoundFrames {
     const float* samples = nullptr;
+    // The frames up to the end of a pass: all frames, or up to the loop end.
     std::size_t frame_count = 0;
     std::uint32_t channel_count = 1;
+    // Where a loop goes back to, and the first frame of the pass that plays:
+    // 0, then loop_start.
+    std::size_t loop_start = 0;
+    std::size_t pass_start = 0;
 };
 
 struct StereoFrame {
@@ -42,9 +47,10 @@ struct StereoFrame {
 
 // The frame of `sound` at `position`, for a sound with `Channels` (1 or 2)
 // channels. The frames before the first one and after the last one are 0,
-// or, for a loop, the frames from the other end. For a loop, the frame of
-// `position` must be inside the sound. A mono sound gives the same value on
-// the left and the right.
+// or, for a loop, the frames from the other end of the loop; the first pass
+// of a loop that starts later in the sound has no frame before it. For a
+// loop, the frame of `position` must be inside the pass. A mono sound gives
+// the same value on the left and the right.
 template <std::uint32_t Channels>
 [[nodiscard]] inline StereoFrame resample_channels(const SoundFrames& sound, std::uint64_t position,
                                                    bool loop) noexcept {
@@ -56,8 +62,8 @@ template <std::uint32_t Channels>
     const std::size_t index = position >> position_fraction_bits;
     const float* samples = sound.samples;
     const std::uint64_t fraction_bits = position & position_fraction_mask;
-    if (index + 2 < count && index >= 1) {
-        // All four frames are inside the sound: the fast path.
+    if (index + 2 < count && index > sound.pass_start) {
+        // All four frames are inside the pass: the fast path.
         const float* first = samples + ((index - 1) * stride);
         // The right channel, or the left one again for a mono sound.
         const float* first_right = first + stride - 1;
@@ -81,16 +87,21 @@ template <std::uint32_t Channels>
     const float fraction = static_cast<float>(fraction_bits) * fraction_scale;
     // The sample of `channel` at frame index + offset (offset -1 to 2).
     const auto sample_at = [&](std::size_t channel, int offset) noexcept {
-        // The frame number moved up by `count`, so that it never goes
-        // below 0.
-        const std::size_t frame = index + count - 1 + static_cast<std::size_t>(offset + 1);
-        if (frame >= count && frame < 2 * count) {
-            return samples[((frame - count) * stride) + channel];
+        if (offset < 0 && index == sound.pass_start) {
+            return loop && sound.pass_start == sound.loop_start
+                       ? samples[((count - 1) * stride) + channel]
+                       : 0.0F;
+        }
+        // The frame number moved up by 1, so that it never goes below 0.
+        const std::size_t frame = index + static_cast<std::size_t>(offset + 1);
+        if (frame <= count) {
+            return samples[((frame - 1) * stride) + channel];
         }
         if (!loop) {
             return 0.0F;
         }
-        return samples[((frame % count) * stride) + channel];
+        const std::size_t over = (frame - 1 - count) % (count - sound.loop_start);
+        return samples[((sound.loop_start + over) * stride) + channel];
     };
     const auto channel_value = [&](std::size_t channel) noexcept {
         return hermite(sample_at(channel, -1), sample_at(channel, 0), sample_at(channel, 1),

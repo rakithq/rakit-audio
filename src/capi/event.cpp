@@ -43,13 +43,19 @@ extern "C" rkau_result rkau_event_find(rkau_context* context, const char* name,
 
 extern "C" rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                        rkau_instance* out_instance) {
+    return rkau_event_play_at(context, event, 0.0, out_instance);
+}
+
+extern "C" rkau_result rkau_event_play_at(rkau_context* context, rkau_event_id event,
+                                          double start_seconds, rkau_instance* out_instance) {
     if (out_instance != nullptr) {
         *out_instance = 0;
     }
     if (context == nullptr) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    const std::expected<std::uint64_t, Error> instance = from_handle(context)->play_event(event);
+    const std::expected<std::uint64_t, Error> instance =
+        from_handle(context)->play_event(event, start_seconds);
     if (!instance) {
         return to_result(instance.error());
     }
@@ -69,6 +75,24 @@ extern "C" rkau_result rkau_instance_stop(rkau_context* context, rkau_instance i
     return stopped ? RKAU_OK : to_result(stopped.error());
 }
 
+extern "C" rkau_result rkau_instance_end_loop(rkau_context* context, rkau_instance instance) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> ended = from_handle(context)->end_instance_loop(instance);
+    return ended ? RKAU_OK : to_result(ended.error());
+}
+
+extern "C" rkau_result rkau_instance_set_paused(rkau_context* context, rkau_instance instance,
+                                                std::uint32_t paused) {
+    if (context == nullptr || paused > 1) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> set =
+        from_handle(context)->set_instance_paused(instance, paused == 1);
+    return set ? RKAU_OK : to_result(set.error());
+}
+
 extern "C" rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
                                                rkau_instance_state* out_state) {
     if (out_state == nullptr) {
@@ -84,5 +108,24 @@ extern "C" rkau_result rkau_instance_get_state(rkau_context* context, rkau_insta
         return to_result(state.error());
     }
     *out_state = rakit::audio::capi::to_state(*state);
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_instance_get_play_position(rkau_context* context,
+                                                       rkau_instance instance,
+                                                       double* out_seconds) {
+    if (out_seconds == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    *out_seconds = 0.0;
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<double, Error> position =
+        from_handle(context)->instance_play_position(instance);
+    if (!position) {
+        return to_result(position.error());
+    }
+    *out_seconds = *position;
     return RKAU_OK;
 }

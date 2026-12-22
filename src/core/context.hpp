@@ -142,6 +142,16 @@ class Context {
     // Error::invalid_argument for an id that the mix never gave.
     [[nodiscard]] std::expected<BusMeter::Levels, Error>
     bus_levels(std::uint32_t bus_id) const noexcept;
+    // Game thread: turns the mono output on or off from the next update
+    // (rkau_context_set_mono).
+    void set_mono(bool mono) noexcept {
+        // A game can set it again in each frame: the same value sends no
+        // command.
+        if (mono != next_mono_) {
+            next_mono_ = mono;
+            mono_changed_ = true;
+        }
+    }
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return settings_.channel_count; }
     // The render times of the last render call and the last complete window.
     [[nodiscard]] RenderTimes render_times() const noexcept { return mixer_.timer().times(); }
@@ -198,7 +208,14 @@ class Context {
     find_event(std::string_view name) const noexcept {
         return events_.find(name);
     }
-    [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event) noexcept;
+    // Game thread: plays an event from `start_seconds` of its sound
+    // (rkau_event_play_at).
+    [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event,
+                                                                 double start_seconds) noexcept;
+    [[nodiscard]] std::expected<double, Error>
+    instance_play_position(std::uint64_t instance) noexcept {
+        return instances_.play_position(instance);
+    }
     // The id of the parameter with `name`: its index plus 1.
     [[nodiscard]] std::expected<std::uint32_t, Error>
     find_param(std::string_view name) const noexcept;
@@ -225,6 +242,13 @@ class Context {
                                                             bool paused) noexcept {
         return mix_.set_paused(bus, paused);
     }
+    [[nodiscard]] std::expected<void, Error> set_bus_volume(std::uint32_t bus,
+                                                            float volume) noexcept {
+        return mix_.set_player_volume(bus, volume);
+    }
+    [[nodiscard]] std::expected<float, Error> bus_volume(std::uint32_t bus) const noexcept {
+        return mix_.player_volume_of_id(bus);
+    }
     [[nodiscard]] std::expected<std::uint32_t, Error>
     find_snapshot(std::string_view name) const noexcept {
         return mix_.find_snapshot(name);
@@ -235,6 +259,15 @@ class Context {
     }
     [[nodiscard]] std::expected<void, Error> stop_instance(std::uint64_t instance,
                                                            float fade_seconds) noexcept;
+    // Game thread: ends the loop of an instance (rkau_instance_end_loop).
+    [[nodiscard]] std::expected<void, Error> end_instance_loop(std::uint64_t instance) noexcept;
+    // Game thread: pauses or resumes an instance (rkau_instance_set_paused).
+    [[nodiscard]] std::expected<void, Error> set_instance_paused(std::uint64_t instance,
+                                                                 bool paused) noexcept;
+    // Game thread: stops the instances on a bus and the buses below it
+    // (rkau_bus_stop_all).
+    [[nodiscard]] std::expected<void, Error> stop_bus(std::uint32_t bus,
+                                                      float fade_seconds) noexcept;
     // Game thread: sets the listener for the next update
     // (rkau_listener_set).
     [[nodiscard]] std::expected<void, Error> set_listener(const Listener& listener) noexcept;
@@ -298,6 +331,16 @@ class Context {
     [[nodiscard]] SpatialSource spatial_source() noexcept {
         return SpatialSource{.user_data = this, .evaluate = &Context::evaluate_place_for};
     }
+    // The fade of a stop from the C API: its frames, or the fade out of the
+    // event.
+    struct StopRequest {
+        std::uint32_t fade_frames = 0;
+        bool event_fade = false;
+    };
+    // Checks a stop and its fade time. Gives Error::invalid_argument for a
+    // fade that is not valid, and from a host call.
+    [[nodiscard]] std::expected<StopRequest, Error>
+    find_stop_fade(float fade_seconds) const noexcept;
     // Gives a marker notification for each marker in the marker queue.
     void notify_markers() noexcept;
     // Sets the sizes and the bytes of the pools.
@@ -380,6 +423,9 @@ class Context {
     // them on.
     BusMeter* meter_ = nullptr;
     bool debug_changed_ = false;
+    // The last mono setting, and whether it waits for the next update.
+    bool next_mono_ = false;
+    bool mono_changed_ = false;
 };
 
 } // namespace rakit::audio

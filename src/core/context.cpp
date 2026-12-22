@@ -14,13 +14,14 @@
 #include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
 #include "core/instance_pool.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/mono_mix.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
-#include "core/resampler.hpp"
 #include "core/source_pool.hpp"
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
@@ -29,7 +30,7 @@
 #include "rakit_audio_debug.h"
 
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -47,6 +48,11 @@ namespace {
 std::size_t decoder_slot_size(const ContextSettings& settings) noexcept {
     return codec::vorbis_memory_units(settings.decoder_memory_size) *
            sizeof(codec::VorbisMemoryUnit);
+}
+
+// The bytes of the decoder memory of one stream, with its decoder states.
+std::size_t stream_decoder_size(const ContextSettings& settings) noexcept {
+    return decoder_slot_size(settings) + stream_state_memory_size();
 }
 
 // The bytes of the reader slot of a Vorbis file in memory, in whole memory
@@ -119,7 +125,7 @@ class PoolMaker {
             return decoders;
         }
         if (const std::expected<void, Error> decoders = make_decoders(
-                decoder_slot_size(settings), settings.max_streams, pools_.stream_decoders);
+                stream_decoder_size(settings), settings.max_streams, pools_.stream_decoders);
             !decoders) {
             return decoders;
         }
@@ -348,14 +354,15 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       commands_(pools.commands), markers_(pools.markers),
       mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
       mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
-             settings.channel_count, settings.sample_rate, mix_.ramp_frames()),
+             settings.channel_count, settings.sample_rate, mix_.ramp_frames(),
+             ramp_frames_of(mono_ramp_seconds, settings.sample_rate)),
       streams_(settings.streams),
       sources_(
           SourceMemory{
               .decoders = std::as_writable_bytes(pools.decoders),
               .decoder_stride = reader_slot_size(settings),
               .stream_decoders = std::as_writable_bytes(pools.stream_decoders),
-              .stream_decoder_stride = decoder_slot_size(settings),
+              .stream_decoder_stride = stream_decoder_size(settings),
               .free_decoders = pools.free_decoders,
               .streams = pools.streams,
               .readers = pools.readers,
@@ -371,6 +378,8 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .decoder_memory_size = decoder_slot_size(settings),
                   .plugins = &plugins_,
                   .plugin_slot_size = reader_slot_size(settings),
+                  .stream_ring_size =
+                      std::size_t{settings.stream_ring_blocks} * settings.stream_block_size,
               }),
       random_(settings.random_seed) {
     measure_pools();
@@ -586,11 +595,12 @@ void Context::warn_missing_buses(std::uint32_t file) noexcept {
     diagnostics_file_ = load_file;
 }
 
-std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noexcept {
+std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
+                                                        double start_seconds) noexcept {
     // A stream callback runs in the middle of a change of the instances: a
     // play could stop the instance that the change is about, at the limit of
     // its event.
-    if (in_host_call()) {
+    if (in_host_call() || !std::isfinite(start_seconds) || start_seconds < 0.0) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<Event*, Error> found = events_.event(event);
@@ -659,7 +669,14 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event) noe
             .volume_place = values.volume_place,
             .pitch_place = values.pitch_place,
             .fade_in_frames = seconds_to_frames(event_settings.fade_in_seconds),
-            .loop = event_settings.loop,
+            .range =
+                PlayRange{
+                    .start_seconds = start_seconds,
+                    .loop = event_settings.loop,
+                    .points = event_settings.loop_points,
+                },
+            .loop_exit = event_settings.loop_exit,
+            .loop_exit_fade_seconds = event_settings.loop_exit_fade_seconds,
             .bus = found_event.bus,
             // A new 3D instance is at 0,0,0 until set_instance_place().
             .spatial = found_event.spatial.enabled,
@@ -827,6 +844,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
         command.debug = next_debug_;
         debug_changed_ = !commands_.push(command);
     }
+    if (mono_changed_) {
+        Command command;
+        command.type = CommandType::set_mono;
+        command.mono = next_mono_;
+        mono_changed_ = !commands_.push(command);
+    }
     // The new buses and pauses go first, so that no start names a bus that
     // the audio thread does not know yet.
     const bool buses_sent = mix_.send_commands(commands_);
@@ -843,11 +866,12 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     }
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
-    instances_.update(game_time_, buses_sent, mix_.find_bus_gains());
+    const std::span<const float> bus_gains = mix_.find_bus_gains();
+    instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
         // moves from the first frame of a sound.
-        instances_.find_playing_buses(playing_buses_);
+        instances_.find_playing_buses(playing_buses_, bus_gains);
         mix_.step_ducking(playing_buses_, delta_seconds);
     }
     mix_.step_snapshots(delta_seconds);
@@ -855,7 +879,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     values_wait_ = !values_sent && !values_first;
     // The streams that opened read their markers: their warnings come now,
     // when no change of the instances is in progress.
-    sources_.report_marker_problems(&Context::report_stream, this);
+    sources_.report_stream_problems(&Context::report_stream, this);
     plugins_.report_misuse(&Context::report_plugin, this);
     // The update read the "finished" values of the voices, which the audio
     // thread writes after the markers of the voice: each marker of an
@@ -946,16 +970,52 @@ void Context::notify_markers() noexcept {
 
 std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
                                                   float fade_seconds) noexcept {
+    return find_stop_fade(fade_seconds).and_then([&](StopRequest stop) noexcept {
+        return instances_.stop(instance, stop.fade_frames, stop.event_fade);
+    });
+}
+
+std::expected<void, Error> Context::end_instance_loop(std::uint64_t instance) noexcept {
     if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
-    const bool event_fade = fade_seconds == RKAU_FADE_EVENT;
-    if (!event_fade && (!std::isfinite(fade_seconds) || fade_seconds < 0.0F)) {
+    return instances_.end_loop(instance);
+}
+
+std::expected<void, Error> Context::set_instance_paused(std::uint64_t instance,
+                                                        bool paused) noexcept {
+    if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
     }
-    return instances_.stop(instance,
-                           event_fade ? 0 : seconds_to_frames(static_cast<double>(fade_seconds)),
-                           event_fade);
+    return instances_.set_paused(instance, paused);
+}
+
+std::expected<void, Error> Context::stop_bus(std::uint32_t bus, float fade_seconds) noexcept {
+    const std::expected<StopRequest, Error> stop = find_stop_fade(fade_seconds);
+    if (!stop) {
+        return std::unexpected(stop.error());
+    }
+    std::array<bool, data::max_buses> buses{};
+    return mix_.find_buses_below(bus, buses).transform([&] noexcept {
+        instances_.stop_buses(buses, stop->fade_frames, stop->event_fade);
+    });
+}
+
+std::expected<Context::StopRequest, Error>
+Context::find_stop_fade(float fade_seconds) const noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    if (fade_seconds == RKAU_FADE_EVENT) {
+        return StopRequest{.fade_frames = 0, .event_fade = true};
+    }
+    if (!std::isfinite(fade_seconds) || fade_seconds < 0.0F) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return StopRequest{
+        .fade_frames = seconds_to_frames(static_cast<double>(fade_seconds)),
+        .event_fade = false,
+    };
 }
 
 std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
@@ -1015,13 +1075,8 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
         .play_seconds = 0.0,
         .position = instance.start.voice.spatial ? instance.place.position : Vector3(),
     };
-    if (instance.sound_rate > 0) {
-        constexpr auto fraction_scale =
-            static_cast<double>(std::uint64_t{1} << position_fraction_bits);
-        const std::uint64_t position =
-            pools_.voices[index].debug_position.load(std::memory_order_relaxed);
-        voice.play_seconds = static_cast<double>(position) / fraction_scale /
-                             static_cast<double>(instance.sound_rate);
+    if ((next_debug_.flags & RKAU_DEBUG_PLAY_POSITIONS) != 0) {
+        voice.play_seconds = instances_.play_position_at(index);
     }
     return voice;
 }

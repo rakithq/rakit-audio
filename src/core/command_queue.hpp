@@ -33,10 +33,12 @@ struct VoiceStart {
     float low_pass_hz = 0.0F;
     float high_pass_hz = 0.0F;
     std::uint32_t fade_in_frames = 0;
-    bool loop = false;
     // False for a voice that starts virtual: it moves its position on and
     // makes no sound, until make_real.
     bool real = true;
+    // For start: the game paused the instance, so the voice waits at its first
+    // frame.
+    bool paused = false;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     // The marker points that the voice gives notifications for, and the
@@ -49,8 +51,14 @@ struct VoiceStart {
 enum class CommandType : std::uint8_t {
     // Start the sound of `start` on `voice`, which plays nothing.
     start,
-    // Fade `voice` out over `fade_frames` frames, then stop it.
+    // Fade `voice` out over `fade_frames` frames, then stop it. With
+    // `keeps_shorter_fade`, a fade out that ends first goes on.
     stop,
+    // Let `voice` leave its loop: it plays the rest of its pass, then the
+    // ending of its sound. With `exits_now`, it crosses over to the ending in
+    // `cross_frames` frames of the sound, or fades out over `fade_frames`
+    // frames when it has none.
+    end_loop,
     // Use the buses of `graph` from now on, in place of the buses before: at
     // once, or when the output faded out for a graph with fades(). The
     // commands after it wait for that, and name the buses of `graph`.
@@ -79,8 +87,12 @@ enum class CommandType : std::uint8_t {
     // all values of `start`. A voice that still fades out for a make_virtual
     // fades in again.
     make_real,
+    // Pause or resume `voice`, apart from the pause of its bus.
+    set_voice_paused,
     // Use the debug settings `debug` from now on.
     set_debug,
+    // Turn the mono output on or off.
+    set_mono,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -93,22 +105,31 @@ struct Command {
     // Make virtual: the number of this change.
     std::uint32_t leave_number = 0;
     VoiceStart start;
-    // Stop: the frames of the fade out. Set bus ducking and set bus value:
-    // the frames of the ramp.
+    // Stop and end loop: the frames of the fade out. Set bus ducking and set
+    // bus value: the frames of the ramp.
     std::uint32_t fade_frames = 0;
+    bool keeps_shorter_fade = false;
+    // End loop: whether the voice leaves its loop at once, and the
+    // frames of its crossfade.
+    bool exits_now = false;
+    std::uint32_t cross_frames = 0;
     // Set bus graph: the new graph. The audio thread owns it until it took
     // the next one (Mixer::graphs_taken()).
     BusGraph* graph = nullptr;
-    // Set bus paused: the bus and its new pause.
+    // Set bus paused: the bus and its new pause. Set voice paused: the new
+    // pause.
     std::uint32_t bus = 0;
     bool paused = false;
     // Set bus ducking: the new volume from the ducking rules.
     float ducking_gain = 1.0F;
-    // Set bus value: the value from the snapshots, in the unit of its kind.
+    // Set bus value: the value from the snapshots or the player volume, in the
+    // unit of its kind.
     BusValue value_kind = BusValue::volume;
     double value = 0.0;
     // Set debug: the new settings.
     DebugSettings debug{};
+    // Set mono: true for the mono output.
+    bool mono = false;
 };
 
 // The queue of commands from the game thread to the audio thread.

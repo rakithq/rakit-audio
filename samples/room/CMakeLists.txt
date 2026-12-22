@@ -1,17 +1,17 @@
 # The sound test room: a tour of Rakit Audio with on-screen controls from
-# Rakit UI 0.1.1. Only this sample uses Rakit UI; the library does not.
+# Rakit UI 0.2.0. Only this sample uses Rakit UI; the library does not.
 # README.md tells what the room shows and which control does what.
 
 # Rakit UI and what it needs to build: HarfBuzz, FreeType, Wuffs and slangc.
-# Rakit UI 0.1.1 builds its SDL3 GPU backend only with its samples option,
+# Rakit UI 0.2.0 builds its SDL3 GPU backend only with its samples option,
 # and EXCLUDE_FROM_ALL builds only the targets that the room links, so its
 # samples are not built.
 include(FetchContent)
 set(RAKIT_UI_BUILD_TESTS OFF)
 set(RAKIT_UI_BUILD_SAMPLES ON)
 FetchContent_Declare(rakit_ui
-    URL https://github.com/rakithq/rakit-ui/archive/refs/tags/v0.1.1.tar.gz
-    URL_HASH SHA256=f00ad31f88c29d184652fd3e7293915267f46a84be8347d81a8e8fad526f22b8
+    URL https://github.com/rakithq/rakit-ui/archive/refs/tags/v0.2.0.tar.gz
+    URL_HASH SHA256=b510c82952c8b2ba6ef5cf59d05e89f1b6c77f224bdd4d16587b0c9c993d95fc
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
 
@@ -33,6 +33,7 @@ set(_room_sounds
     grass_1.ogg grass_2.ogg grass_3.ogg grass_4.ogg grass_5.ogg grass_6.ogg
     drone.ogg
     dialog.wav
+    ui_hover.ogg ui_move.ogg ui_press.ogg ui_tick.ogg ui_toggle.ogg
     CREDITS.txt)
 list(TRANSFORM _room_sounds PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/sounds/")
 set(_room_fonts NotoSans-Regular.ttf NotoSans-Bold.ttf OFL.txt)
@@ -57,8 +58,9 @@ rakit_audio_copy_sdl3_library(room)
 
 # The tour of --auto with the dummy audio driver of SDL3: it needs no audio
 # device, no display and no GPU. It fails on an error or a warning in a file,
-# a file that it cannot read, a failed call or a dialog line with no
-# subtitle.
+# a file that it cannot read, a failed call, a dialog line with no subtitle, a
+# control that does not play its sounds or a volume range that does not set the
+# player volume of its bus.
 if(RAKIT_AUDIO_BUILD_TESTS)
     add_test(NAME room_auto COMMAND room --auto)
     set_tests_properties(room_auto PROPERTIES
@@ -89,4 +91,12 @@ if(RAKIT_AUDIO_BUILD_TESTS)
     target_link_libraries(room_problems_test PRIVATE rakit::audio rakit::ui)
     set_target_properties(room_problems_test PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME room_problems COMMAND room_problems_test)
+
+    # The link from the UI sounds to the sound events, also with no audio
+    # device and no window.
+    add_executable(room_ui_sounds_test ui_sounds_test.c room.c)
+    target_include_directories(room_ui_sounds_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
+    target_link_libraries(room_ui_sounds_test PRIVATE rakit::audio rakit::ui)
+    set_target_properties(room_ui_sounds_test PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME room_ui_sounds COMMAND room_ui_sounds_test)
 endif()

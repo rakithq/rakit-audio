@@ -23,9 +23,19 @@ option(RAKIT_AUDIO_BUILD_SDL3 "Build the SDL3 backend adapter (needs SDL3 3.2 or
 option(RAKIT_AUDIO_BUILD_SAMPLES
     "Build the sample programs (needs SDL3 3.2 or later; builds the SDL3 backend adapter too)" OFF)
 option(RAKIT_AUDIO_BUILD_ROOM
-    "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.1.1, HarfBuzz, FreeType, Wuffs and slangc)"
+    "Build the sound test room sample (needs SDL3 3.2 or later; downloads Rakit UI 0.2.0, HarfBuzz, FreeType, Wuffs and slangc)"
     OFF)
 option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Clang only)" OFF)
+# The build options of the library (src/rkau_build_options.h). CMake gives each
+# one to the compiler as RKAU_CMAKE_<NAME>.
+option(RAKIT_AUDIO_VORBIS "Build the Ogg Vorbis decoder (stb_vorbis)" ON)
+set(RAKIT_AUDIO_BUILD_OPTIONS RKAU_CMAKE_VORBIS=$<BOOL:${RAKIT_AUDIO_VORBIS}>)
+# The sound test room plays Ogg Vorbis files, and the fuzzer starts from Ogg
+# Vorbis files too.
+if(NOT RAKIT_AUDIO_VORBIS AND (RAKIT_AUDIO_BUILD_ROOM OR RAKIT_AUDIO_BUILD_FUZZER))
+    message(FATAL_ERROR "RAKIT_AUDIO_BUILD_ROOM and RAKIT_AUDIO_BUILD_FUZZER need the Ogg Vorbis "
+        "decoder: set RAKIT_AUDIO_VORBIS to ON")
+endif()
 if(RAKIT_AUDIO_BUILD_FUZZER)
     # Coverage marks in all code, so that libFuzzer sees which paths a file
     # takes. The program itself links the libFuzzer main (tests/CMakeLists.txt).
@@ -35,6 +45,7 @@ endif()
 # The core: all behavior, in C++, with the data module and the decoders.
 # Internal; tests at module seams use it.
 add_library(rakit_audio_core OBJECT
+    src/codec/file_loop.cpp
     src/codec/ima_adpcm.cpp
     src/codec/vorbis.cpp
     src/codec/vorbis_file.cpp
@@ -48,6 +59,7 @@ add_library(rakit_audio_core OBJECT
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/mono_mix.cpp
     src/core/panner.cpp
     src/core/param_names.cpp
     src/core/plugins.cpp
@@ -59,13 +71,18 @@ add_library(rakit_audio_core OBJECT
     src/core/reverb.cpp
     src/core/snapshots.cpp
     src/core/source_pool.cpp
+    src/core/stream_window.cpp
     src/core/voice_source.cpp
+    src/core/vorbis_search.cpp
     src/data/event_reader.cpp
     src/data/mix_reader.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE
     $<$<BOOL:${BUILD_SHARED_LIBS}>:RKAU_SHARED RKAU_BUILD>)
+# Tests at module seams compile files of the core, so they get the same
+# options.
+target_compile_definitions(rakit_audio_core PUBLIC ${RAKIT_AUDIO_BUILD_OPTIONS})
 # The build of the third-party Vorbis decoder (third_party/stb_vorbis). Its
 # code does not follow the warning rules of the project, so it gets no
 # warnings. The sanitizers still check it, except for the left shift of a
@@ -80,6 +97,7 @@ set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
 
 # The public library: the stable C API over the core.
 add_library(rakit_audio
+    src/capi/build_options.cpp
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/event.cpp
@@ -92,15 +110,20 @@ add_library(rakit_audio
     $<TARGET_OBJECTS:rakit_audio_core>)
 add_library(rakit::audio ALIAS rakit_audio)
 target_include_directories(rakit_audio PRIVATE src)
+target_compile_definitions(rakit_audio PRIVATE ${RAKIT_AUDIO_BUILD_OPTIONS})
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 
 # Desktop helpers: the WAV writer for offline renders. The only module that
-# calls the operating system, so it is a library of its own.
+# calls the operating system, so it is a library of its own. The generic file
+# code comes from the desktop family files
+# (docs/adr/0021-desktop-helpers-as-family-files.md).
 add_library(rakit_audio_desktop
     src/desktop/clock.cpp
+    src/desktop/file_system.cpp
     src/desktop/files.cpp
     src/desktop/native_path.cpp
     src/desktop/watch.cpp
+    src/desktop/watch_list.cpp
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
 target_include_directories(rakit_audio_desktop PRIVATE src)

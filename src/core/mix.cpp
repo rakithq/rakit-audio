@@ -2,6 +2,7 @@
 
 #include "core/array.hpp"
 #include "core/bus_graph.hpp"
+#include "core/bus_value.hpp"
 #include "core/command_queue.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
@@ -16,7 +17,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -31,11 +31,12 @@ Mix::Mix(const HostAllocator& allocator, std::uint32_t sample_rate, std::uint32_
       format_{
           .sample_rate = static_cast<double>(sample_rate),
           .channel_count = channel_count,
-          .ramp_frames =
-              std::max(std::uint32_t{1},
-                       static_cast<std::uint32_t>(std::lround(bus_ramp_seconds * sample_rate))),
+          .ramp_frames = ramp_frames_of(bus_ramp_seconds, sample_rate),
       },
-      path_(allocator, RKAU_MEMORY_TAG_MIX), bus_names_(allocator), snapshot_names_(allocator) {}
+      path_(allocator, RKAU_MEMORY_TAG_MIX), bus_names_(allocator), snapshot_names_(allocator),
+      player_volume_ramp_frames_(ramp_frames_of(player_volume_ramp_seconds, sample_rate)) {
+    sent_player_volumes_.fill(1.0F);
+}
 
 Mix::~Mix() {
     if (data_ != sent_) {
@@ -114,7 +115,9 @@ void Mix::use(MixData& data) noexcept {
     MixData* const old = data_;
     if (old == nullptr) {
         // The master bus is the first one of each mix.
-        bus_names_[data.bus_numbers()[0]].paused_or_active = master_paused_;
+        MixNames::Name& master = bus_names_[data.bus_numbers()[0]];
+        master.paused_or_active = master_paused_;
+        master.player_volume = master_player_volume_;
     } else {
         data.map_buses(*old, moved_buses_);
         for (const std::uint32_t number : old->bus_numbers()) {
@@ -155,13 +158,29 @@ std::expected<std::uint32_t, Error> Mix::find(std::string_view name) const noexc
 }
 
 std::expected<void, Error> Mix::set_paused(std::uint32_t bus_id, bool paused) noexcept {
-    if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
+    if (!is_bus_id(bus_id)) {
         return std::unexpected(Error::invalid_argument);
     }
     (loaded() ? bus_names_[bus_id - 1].paused_or_active : master_paused_) = paused;
     pauses_changed_ = true;
     find_paused_buses();
     return {};
+}
+
+std::expected<void, Error> Mix::set_player_volume(std::uint32_t bus_id, float gain) noexcept {
+    if (!is_bus_id(bus_id)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    (loaded() ? bus_names_[bus_id - 1].player_volume : master_player_volume_) = gain;
+    player_volumes_changed_ = true;
+    return {};
+}
+
+std::expected<float, Error> Mix::player_volume_of_id(std::uint32_t bus_id) const noexcept {
+    if (!is_bus_id(bus_id)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return loaded() ? bus_names_[bus_id - 1].player_volume : master_player_volume_;
 }
 
 std::expected<std::uint32_t, Error> Mix::find_snapshot(std::string_view name) const noexcept {
@@ -201,10 +220,24 @@ std::span<const float> Mix::find_bus_gains() noexcept {
 }
 
 std::expected<std::uint32_t, Error> Mix::index_of_id(std::uint32_t bus_id) const noexcept {
-    if (bus_id == 0 || bus_id > (loaded() ? bus_names_.size() : 1)) {
+    if (!is_bus_id(bus_id)) {
         return std::unexpected(Error::invalid_argument);
     }
     return loaded() ? bus_names_[bus_id - 1].index : 0;
+}
+
+std::expected<void, Error> Mix::find_buses_below(std::uint32_t bus_id,
+                                                 std::span<bool> inside) const noexcept {
+    const std::expected<std::uint32_t, Error> top = index_of_id(bus_id);
+    if (!top) {
+        return std::unexpected(top.error());
+    }
+    std::ranges::fill(inside, false);
+    // Each parent comes before its children.
+    for (std::uint32_t bus = 0; bus < bus_count(); ++bus) {
+        inside[bus] = bus == *top || (bus > 0 && inside[data_->parents()[bus]]);
+    }
+    return {};
 }
 
 std::uint32_t Mix::bus_id(std::uint32_t bus) const noexcept {
@@ -217,18 +250,26 @@ std::string_view Mix::bus_name(std::uint32_t bus) const noexcept {
 
 void Mix::compute_bus_gains(std::span<float> gains) const noexcept {
     if (!loaded()) {
-        gains[0] = 1.0F;
+        gains[0] = master_player_volume_;
         return;
     }
     std::ranges::copy(data_->file_gains(), gains.begin());
     data_->snapshots().set_volumes(gains);
     data_->ducking().apply(gains);
+    for (std::uint32_t bus = 0; bus < gains.size(); ++bus) {
+        gains[bus] *= player_volume(bus);
+    }
     // Each parent and each target of a send comes before the bus, and the
     // master bus is its own parent.
     for (std::uint32_t bus = 1; bus < gains.size(); ++bus) {
         float loudest = gains[data_->parents()[bus]];
         for (const BusSend& send : data_->sends(bus)) {
-            loudest = std::max(loudest, send.gain * gains[send.target]);
+            float gain = send.gain * gains[send.target];
+            for (std::uint32_t parent = data_->parents()[bus]; parent != send.joins;
+                 parent = data_->parents()[parent]) {
+                gain *= player_volume(parent);
+            }
+            loudest = std::max(loudest, gain);
         }
         gains[bus] *= loudest;
     }
@@ -254,6 +295,7 @@ bool Mix::send_graph(CommandQueue& commands) noexcept {
         const std::uint32_t old =
             sent_ == nullptr ? bus : sent_->find_bus(data_->bus_numbers()[bus]);
         new_paused[bus] = old != BusState::no_bus && old_paused[old];
+        data_->graph().start_player_volume(bus, player_volume(bus));
     }
     if (!commands.push(Command{
             .type = CommandType::set_bus_graph,
@@ -268,6 +310,10 @@ bool Mix::send_graph(CommandQueue& commands) noexcept {
         return false;
     }
     sent_paused_ = new_pauses;
+    const std::span<float> sent_volumes(sent_player_volumes_);
+    for (std::uint32_t bus = 0; bus < data_->bus_count(); ++bus) {
+        sent_volumes[bus] = player_volume(bus);
+    }
     ++graphs_sent_;
     if (sent_ != nullptr) {
         sent_->retire(retired_, graphs_sent_);
@@ -278,9 +324,11 @@ bool Mix::send_graph(CommandQueue& commands) noexcept {
 }
 
 bool Mix::send_commands(CommandQueue& commands) noexcept {
-    if (data_ != sent_ && !send_graph(commands)) {
-        return false;
-    }
+    return (data_ == sent_ || send_graph(commands)) && send_pauses(commands) &&
+           send_player_volumes(commands);
+}
+
+bool Mix::send_pauses(CommandQueue& commands) noexcept {
     if (!pauses_changed_) {
         return true;
     }
@@ -305,6 +353,37 @@ bool Mix::send_commands(CommandQueue& commands) noexcept {
         sent[bus] = wanted;
     }
     pauses_changed_ = false;
+    return true;
+}
+
+bool Mix::send_player_volumes(CommandQueue& commands) noexcept {
+    if (!player_volumes_changed_) {
+        return true;
+    }
+    const std::span<float> sent(sent_player_volumes_);
+    for (std::uint32_t bus = 0; bus < bus_count(); ++bus) {
+        const float wanted = player_volume(bus);
+        if (wanted == sent[bus]) {
+            continue;
+        }
+        if (!commands.push(Command{
+                .type = CommandType::set_bus_value,
+                .voice = 0,
+                .start_number = 0,
+                .start = VoiceStart(),
+                .fade_frames = player_volume_ramp_frames_,
+                .graph = nullptr,
+                .bus = bus,
+                .paused = false,
+                .ducking_gain = 1.0F,
+                .value_kind = BusValue::player_volume,
+                .value = static_cast<double>(wanted),
+            })) {
+            return false;
+        }
+        sent[bus] = wanted;
+    }
+    player_volumes_changed_ = false;
     return true;
 }
 

@@ -25,7 +25,10 @@ rules 7.2).
    underruns and dropped markers. `rkau_debug_enable` turns on the values
    that cost time on the audio thread: the render times, the play positions
    and the bus levels. The change applies at the next update, through the
-   command queue, as all other changes for the audio thread.
+   command queue, as all other changes for the audio thread. Since
+   [ADR 0024](0024-start-position-and-loop-points.md), games need the play
+   positions too, so the audio thread always stores them. The switch only
+   tells if `rkau_debug_voice` has them, else 0.
 3. A meter between the library and the host allocator counts the memory of
    each tag, now and at its peak. The values are the same as the host
    counts, with no help from the host.

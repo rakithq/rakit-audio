@@ -182,9 +182,13 @@ std::vector<float> render_event(std::string_view event, std::size_t frames, bool
     return left;
 }
 
-// The sound of the pause test: `event` plays 1000 frames, its bus pauses
-// for 2000 frames, then it resumes for 1000 frames, in blocks of 256 frames
-// with an update before each. The first block where it sounds is frame 0.
+// What a pause test pauses: the bus of the sound, or its instance.
+enum class PauseOf : std::uint8_t { bus, instance };
+
+// The sound of the pause test: `event` plays 1000 frames, its bus or its
+// instance pauses for 2000 frames, then it resumes for 1000 frames, in blocks
+// of 256 frames with an update before each. The first block where it sounds
+// is frame 0.
 struct PauseRun {
     std::vector<float> before;
     std::vector<float> paused;
@@ -192,12 +196,18 @@ struct PauseRun {
     std::uint64_t underruns = 0;
 };
 
-PauseRun pause_run(std::string_view event) {
+PauseRun pause_run(std::string_view event, PauseOf target = PauseOf::bus) {
     PauseRun result;
     const SourceContext context;
-    if (!context.ok() || context.play(event) == 0) {
+    const rkau_instance instance = context.ok() ? context.play(event) : 0;
+    if (instance == 0) {
         return result;
     }
+    const auto set_paused = [&](std::uint32_t paused) {
+        static_cast<void>(target == PauseOf::bus
+                              ? context.pause("steps", paused)
+                              : rkau_instance_set_paused(context.context, instance, paused));
+    };
     // Wait for the first sound, so that the stream and the decoded sound
     // line up.
     for (int step = 0; step < 16; ++step) {
@@ -211,9 +221,9 @@ PauseRun pause_run(std::string_view event) {
             break;
         }
     }
-    static_cast<void>(context.pause("steps", 1));
+    set_paused(1);
     result.paused = context.run(2000);
-    static_cast<void>(context.pause("steps", 0));
+    set_paused(0);
     result.resumed = context.run(1000);
     result.underruns = underruns(context.context);
     return result;
@@ -269,6 +279,19 @@ TEST_CASE("mix source pause of a stream and of a compressed sound resumes at the
         CHECK(max_difference(run->paused, sweep_decoded.paused) <= 1e-5F);
         CHECK(max_difference(run->resumed, sweep_decoded.resumed) <= 1e-5F);
         CHECK(run->underruns == 0);
+    }
+}
+
+TEST_CASE("mix source pause of an instance gives the same samples as a pause of its bus") {
+    for (const std::string_view event :
+         {"ramp_decoded", "ramp_stream", "sweep_decoded", "sweep_compressed", "sweep_stream"}) {
+        const PauseRun bus = pause_run(event);
+        const PauseRun instance = pause_run(event, PauseOf::instance);
+        REQUIRE(peak(bus.before) > 0.0F);
+        CHECK(instance.before == bus.before);
+        CHECK(instance.paused == bus.paused);
+        CHECK(instance.resumed == bus.resumed);
+        CHECK(instance.underruns == 0);
     }
 }
 

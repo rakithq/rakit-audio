@@ -34,10 +34,17 @@ struct VorbisPacket {
     // The frames that the packet gives. Can be 0, for example for the first
     // packet of a stream.
     std::uint32_t frame_count = 0;
+    // Only for skip(): how many of these frames come after the middle of the
+    // packet. An Ogg page gives the middle of its last packet as its position,
+    // so the decoder is so many frames after it. At most a quarter of the
+    // largest block, max_early_frames.
+    std::uint32_t early_frames = 0;
     // One array of frame_count samples for each channel, in memory of the
     // decoder. They stay valid until the next call of the decoder.
     const float* const* channels = nullptr;
 };
+
+constexpr std::uint32_t max_early_frames = 2048;
 
 // The message of the failure for a file that needs more memory.
 constexpr std::string_view vorbis_memory_message =
@@ -88,6 +95,24 @@ class VorbisDecoder {
     // decode the audio again from header_size(), with the same frames.
     void restart() const noexcept;
 
+    // Moves on over the next packet as decode() does, with the same result but
+    // no channels: it decodes no audio, and the packet after it gives wrong
+    // samples.
+    [[nodiscard]] VorbisPacket skip(std::string_view bytes) const noexcept;
+
+    // Makes the decoder ready for the start of any page that starts with a
+    // packet, in place of header_size(). The first packet gives no frames.
+    void start_at_page() const noexcept;
+
+    // The bytes of the state of a decoder: its place in the file, without the
+    // samples of the last packet that the next packet needs.
+    [[nodiscard]] static std::size_t state_size() noexcept;
+    // Copies the state to and from `state`, of state_size() bytes and with the
+    // alignment of decoder work memory. After a restore, the first packet
+    // gives wrong samples.
+    void save(std::span<std::byte> state) const noexcept;
+    void restore(std::span<const std::byte> state) const noexcept;
+
     [[nodiscard]] bool is_open() const noexcept { return handle_ != nullptr; }
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return channel_count_; }
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
@@ -116,5 +141,10 @@ decode_vorbis(std::string_view bytes, std::span<std::byte> memory, const HostAll
 
 // True when `bytes` start like an Ogg file.
 [[nodiscard]] bool is_ogg(std::string_view bytes) noexcept;
+
+// True when `bytes` start like an Ogg file and the library has the Ogg
+// Vorbis decoder (the build option RKAU_VORBIS, src/rkau_build_options.h).
+// Without the decoder, an Ogg file is a file of no known format.
+[[nodiscard]] bool is_vorbis_file(std::string_view bytes) noexcept;
 
 } // namespace rakit::audio::codec

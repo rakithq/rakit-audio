@@ -36,12 +36,23 @@ button { font-family: inherit; color: inherit; border: 0; }
 .button, .choice { font-size: 15px; font-weight: bold; padding: 6px 16px; border-radius: 6px;
                    background-color: var(--button); transition: background-color 0.15s, color 0.15s; }
 .button:hover, .choice:hover { background-color: var(--button-hover); }
-.button:focus, .choice:focus { background-color: var(--ink); color: var(--dark); }
+.on, .selected, .on:hover, .selected:hover { background-color: var(--orange); color: var(--dark); }
+.button:focus, .choice:focus { box-shadow: 0 0 0 2px var(--dark), 0 0 0 4px var(--ink); }
 .button:active, .choice:active { background-color: var(--orange-light); color: var(--dark); }
-.on, .selected { background-color: var(--orange); color: var(--dark); }
 input[type=range] { width: 180px; }
+.volume { min-height: 28px; }
+.volume .name { width: 52px; font-size: 14px; }
+.volume input[type=range] { width: 210px; }
+.volume .small { width: 44px; text-align: right; }
 #fly-speed, #path-size { width: 170px; margin-bottom: 4px; }
 label { font-size: 15px; }
+
+/* The sounds of the controls: the names of events in events.toml. */
+.button, .choice { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "ui_press"; }
+input { -rk-sound-focus: "ui_move"; }
+label { -rk-sound-press: "ui_press"; }
+input[type=checkbox] { -rk-sound-press: "ui_press"; -rk-sound-input: "ui_toggle"; }
+input[type=range] { -rk-sound-input: "ui_tick"; }
 
 .source { display: flex; gap: 14px; }
 .view { position: relative; width: 168px; height: 168px; flex-shrink: 0; border-radius: 84px;
@@ -73,7 +84,7 @@ label { font-size: 15px; }
 .voice { display: flex; gap: 6px; height: 18px; }
 .voice span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .head { color: var(--muted); font-weight: bold; }
-.event { width: 52px; }
+.event { width: 70px; }
 .bus-name { width: 52px; }
 .state { width: 64px; }
 .priority { width: 34px; text-align: right; }

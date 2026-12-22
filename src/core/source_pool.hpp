@@ -1,11 +1,17 @@
 #pragma once
 
+#include "codec/vorbis.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/error.hpp"
+#include "core/loop_points.hpp"
 #include "core/plugins.hpp"
+#include "core/prepare.hpp"
 #include "core/stream_calls.hpp"
+#include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
+#include "core/stream_window.hpp"
 #include "core/voice_source.hpp"
+#include "core/vorbis_search.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,14 +28,6 @@ struct SourceTicket {
     std::uint32_t stream = none;
 };
 
-// Why a source is not ready to start.
-enum class Prepare : std::uint8_t {
-    // A stream waits for its first blocks.
-    wait,
-    // The sound cannot play.
-    failed,
-};
-
 // The state of the reads of one stream. Only the game thread uses it.
 struct StreamReader {
     enum class Phase : std::uint8_t { free, reserved, opening, playing, closing };
@@ -41,6 +39,8 @@ struct StreamReader {
     std::uint64_t next_offset = 0;
     std::uint64_t pass_end = 0;
     bool loop = false;
+    // The ring sends no reads: a search in the file uses its memory.
+    bool on_hold = false;
     // The loop range is known after the header of the file.
     bool header_read = false;
     std::uint64_t loop_start = 0;
@@ -55,16 +55,65 @@ struct StreamReader {
     // The markers of the stream are read (or it has none).
     bool markers_read = false;
     // What the markers had that the author must know, for a warning at the
-    // next report_marker_problems().
+    // next report_stream_problems().
     bool report_markers = false;
     codec::WavMarkerProblems marker_problems;
     // The markers did not fit in the marker memory of the stream.
     bool markers_too_large = false;
+
+    // The steps to the frames of the play, in this order.
+    enum class RangeStep : std::uint8_t {
+        frames,
+        loop_start,
+        loop_end,
+        ending,
+        ending_start,
+        keep_ending,
+        ending_kept,
+        start,
+        refill,
+        ready,
+    };
+    RangeStep range_step = RangeStep::frames;
+    // The loop points of the file.
+    LoopPoints file_loop;
+    // The file can have a "smpl" chunk after the chunks that the read of the
+    // markers has: find_loop_chunk() goes on from tail_offset.
+    bool finds_loop = false;
+    std::uint32_t chunks_seen = 0;
+    StreamWindow chunk_window;
+    // The problem with the loop points, for a warning at the next
+    // report_stream_problems().
+    LoopProblem loop_problem = LoopProblem::none;
+    // The frames that the voice plays, and the byte where it starts.
+    SourceStart start;
+    std::uint64_t start_byte = 0;
+    // The start of the samples or of the encoded audio.
+    std::uint64_t data_offset = 0;
+    VorbisSearch search;
+    // The ending of the loop that plays share, or null, and the byte of the
+    // first frame after the ones that it has.
+    StreamEnding* ending = nullptr;
+    std::uint64_t ending_byte = 0;
+    // Decodes the frames of the ending on the game thread.
+    VoiceSource filler;
+    std::uint32_t filled = 0;
+    // The file for a search. It has no host before the search starts.
+    StreamFile search_file;
 };
 
-// Gets a warning about the markers of the stream sound at `path`.
+// Gets a warning about the markers or the loop points of the stream sound at
+// `path`.
 using StreamWarning = void (*)(void* user_data, std::string_view path,
                                std::string_view message) noexcept;
+
+// The memory for the decoder states of a stream: one after the kept frames of
+// the ending and one at the loop start, which the voice uses, and two for the
+// search.
+[[nodiscard]] inline std::size_t stream_state_memory_size() noexcept {
+    constexpr std::size_t state_count = 4;
+    return state_count * codec::VorbisDecoder::state_size();
+}
 
 // The fixed-size memory of the source pool, from the host allocator.
 struct SourceMemory {
@@ -73,7 +122,8 @@ struct SourceMemory {
     std::span<std::byte> decoders;
     std::size_t decoder_stride = 0;
     // The memory of the Vorbis decoders of the streams, one for each stream:
-    // a stream has its own setup tables, as only its header tells them.
+    // a stream has its own setup tables, as only its header tells them. Each
+    // one ends with stream_state_memory_size() bytes for decoder states.
     std::span<std::byte> stream_decoders;
     std::size_t stream_decoder_stride = 0;
     std::span<std::uint32_t> free_decoders;
@@ -116,9 +166,10 @@ class SourcePool {
     // Makes the source of a play ready to start: opens its stream, and gives
     // the start of its voice. With no decoder, the start of a Vorbis file
     // has no reader memory: it is for a virtual voice. A stream is ready when its
-    // header is read and its first blocks are done.
+    // header is read and its first blocks are done. A start position after the
+    // end of a sound with no loop gives Prepare::failed.
     [[nodiscard]] std::expected<SourceStart, Prepare>
-    prepare(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
+    prepare(const SourceTicket& ticket, const SoundData& sound, const PlayRange& range) noexcept;
     // Gives back the slots of a play that ended. A stream closes when its
     // last read is done.
     void release(SourceTicket& ticket) noexcept;
@@ -129,21 +180,66 @@ class SourcePool {
     // Closes each open stream, for the destroy of the context. Call it only
     // when no read is pending.
     void close_all() noexcept;
-    // Gives the warnings about the markers of the streams that opened since
-    // the last call. Call it when no stream callback and no change of the
+    // Gives the warnings about the markers and the loop points of the streams
+    // that opened since the last call. Call it when no stream callback and no change of the
     // instances is in progress: the warning callback of the host can play
     // and stop events.
-    void report_marker_problems(StreamWarning warn, void* user_data) noexcept;
+    void report_stream_problems(StreamWarning warn, void* user_data) noexcept;
 
   private:
-    [[nodiscard]] std::expected<void, Prepare>
-    prepare_stream(const SourceTicket& ticket, const SoundData& sound, bool loop) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> prepare_stream(const SourceTicket& ticket,
+                                                              const SoundData& sound,
+                                                              const PlayRange& range) noexcept;
     [[nodiscard]] std::expected<void, Prepare>
     read_header(const SourceTicket& ticket) const noexcept;
-    // Reads the markers of a WAV stream: sends the read of the chunks after
-    // its samples, and makes the markers when it is done. Gives
-    // Prepare::wait while the read is pending.
-    [[nodiscard]] std::expected<void, Prepare> read_markers(const SourceTicket& ticket) noexcept;
+    // Reads the markers and the loop points of a WAV stream: sends the read of
+    // the chunks after its samples, and makes the markers when it is done.
+    // Gives Prepare::wait while the read is pending.
+    [[nodiscard]] std::expected<void, Prepare> read_chunks(const SourceTicket& ticket,
+                                                           const PlayRange& range) noexcept;
+    // Keeps the ring free for a search in the file. Gives Prepare::wait while
+    // the host uses a block.
+    [[nodiscard]] std::expected<void, Prepare> hold_ring(StreamSlot& slot,
+                                                         StreamReader& reader) const noexcept;
+    // Finds the "smpl" chunk after a large chunk of a WAV stream.
+    [[nodiscard]] std::expected<void, Prepare> find_loop_chunk(StreamSlot& slot,
+                                                               StreamReader& reader) const noexcept;
+    // Makes the markers of a WAV stream from its chunks.
+    void make_markers(const codec::WavMarkerChunks& chunks, StreamSlot& slot,
+                      StreamReader& reader) const noexcept;
+    // Makes the ring start at the first frame of the play and go back at its
+    // loop points. Gives Prepare::wait while the search for them reads.
+    [[nodiscard]] std::expected<void, Prepare> prepare_range(const SourceTicket& ticket,
+                                                             const PlayRange& range) noexcept;
+    // The steps of prepare_range(): the frames of the play, and their bytes in
+    // an Ogg Vorbis file or in another file.
+    [[nodiscard]] std::expected<void, Prepare> find_frames(const SourceTicket& ticket,
+                                                           const PlayRange& range) noexcept;
+    [[nodiscard]] std::expected<void, Prepare>
+    find_vorbis_loop(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare>
+    find_vorbis_start(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] static std::expected<void, Prepare> find_loop(StreamSlot& slot,
+                                                                StreamReader& reader) noexcept;
+    static void find_start(StreamSlot& slot, StreamReader& reader) noexcept;
+    // Finds the ending of the loop, and gets its first frames into memory when
+    // no play did it before. Gives Prepare::wait while it reads.
+    [[nodiscard]] std::expected<void, Prepare> prepare_ending(const SourceTicket& ticket) noexcept;
+    // prepare_ending(), up to the end of the reads.
+    [[nodiscard]] std::expected<void, Prepare> read_ending(const SourceTicket& ticket) noexcept;
+    // The steps of read_ending(): the byte after the kept frames, the start of
+    // the ring at the ending, and its frames.
+    [[nodiscard]] std::expected<void, Prepare> find_ending(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> start_keep(const SourceTicket& ticket) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> keep_ending(const SourceTicket& ticket) noexcept;
+    // The decoder state with the index `index` of a stream: see
+    // stream_state_memory_size().
+    [[nodiscard]] std::span<std::byte> state_of(std::uint32_t stream,
+                                                std::size_t index) const noexcept;
+    [[nodiscard]] std::span<std::byte> decoder_memory_of(std::uint32_t stream) const noexcept {
+        return memory_.stream_decoders.subspan(std::size_t{stream} * memory_.stream_decoder_stride,
+                                               memory_.stream_decoder_stride);
+    }
     void close(std::uint32_t stream) noexcept;
 
     SourceMemory memory_;

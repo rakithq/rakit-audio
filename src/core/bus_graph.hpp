@@ -12,12 +12,15 @@
 #include "core/plugins.hpp"
 #include "core/reverb.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 
 namespace rakit::audio {
 
 class BusMeter;
+class MonoMix;
 
 // The frames of one mixer block. A render call fills its frames block by
 // block, so that the work memory of each bus has a fixed size.
@@ -26,6 +29,17 @@ constexpr std::uint32_t block_frames = 256;
 // The time of the ramps of a bus volume change, a pause and a resume, so
 // that they do not click.
 constexpr double bus_ramp_seconds = 0.005;
+
+// The time of the ramp of a player volume. It is longer than a frame of a
+// game with 60 frames per second, so that a slider that moves gives one
+// smooth change, and not a ramp and a stop in each frame.
+constexpr double player_volume_ramp_seconds = 0.02;
+
+// The frames of a ramp of `seconds`, at least 1.
+[[nodiscard]] inline std::uint32_t ramp_frames_of(double seconds, double sample_rate) noexcept {
+    return std::max(std::uint32_t{1},
+                    static_cast<std::uint32_t>(std::lround(seconds * sample_rate)));
+}
 
 // Where the voices of one bus go in the current block.
 struct VoiceTarget {
@@ -37,6 +51,9 @@ struct VoiceTarget {
     std::uint32_t frames = 0;
     float pause_start = 1.0F;
     float pause_step = 0.0F;
+    // The same for the pause of one voice (Mixer::step_pause()).
+    float voice_pause_start = 1.0F;
+    float voice_pause_step = 0.0F;
 };
 
 // A volume as a gain, with a straight ramp to a new value.
@@ -47,6 +64,9 @@ class RampedGain {
 
     [[nodiscard]] bool is_moving() const noexcept { return left_ > 0; }
 
+    // The gain after the next `frames` frames.
+    [[nodiscard]] float gain_after(std::uint32_t frames) const noexcept;
+
     // Moves to `target` over the next `frames` frames, 1 or more, from the
     // gain of now.
     void move_to(float target, std::uint32_t frames) noexcept;
@@ -55,6 +75,10 @@ class RampedGain {
     // forward.
     void add(const float* frames, float* sum, std::uint32_t frame_count,
              std::uint32_t channel_count) noexcept;
+    // The same, with a second gain that goes from `start` to `end` in these
+    // frames.
+    void add(const float* frames, float* sum, std::uint32_t frame_count,
+             std::uint32_t channel_count, float start, float end) noexcept;
 
     // Multiplies interleaved frames by the gain, and moves the ramp forward.
     void apply(float* frames, std::uint32_t frame_count, std::uint32_t channel_count) noexcept;
@@ -78,6 +102,10 @@ class RampedGain {
 // `gain`.
 struct BusSend {
     std::uint32_t target = 0;
+    // The first bus on the way of the sending bus to the output that is also
+    // the target or on the way of the target. The send goes past the parents
+    // before it, so it takes their player volumes itself.
+    std::uint32_t joins = 0;
     float gain = 1.0F;
     // The gain of now, which the audio thread moves to `gain`.
     RampedGain level;
@@ -119,10 +147,11 @@ struct BusState {
     // The sends of the bus. Like the parent, each target has a lower index
     // than this bus.
     std::span<BusSend> sends;
-    // The volume of the mix file or the snapshots, and the one of the
-    // ducking rules on top of it.
+    // The volume of the mix file or the snapshots, and on top of it the one
+    // of the ducking rules and the one that the game set for the player.
     RampedGain volume;
     RampedGain ducking;
+    RampedGain player_volume;
     // The pause of this bus itself, not of a parent.
     bool paused = false;
     // The volume of the voices of the bus for a pause, in frames of the
@@ -162,6 +191,12 @@ class BusGraph {
     // 1 or more. A bus index that the graph does not have does nothing.
     void set_ducking(std::uint32_t bus, float gain, std::uint32_t ramp_frames) noexcept;
 
+    // Sets the player volume that a bus of a new graph starts with, before the
+    // graph goes to the audio thread.
+    void start_player_volume(std::uint32_t bus, float gain) noexcept {
+        buses_[bus].player_volume = RampedGain(gain);
+    }
+
     // Moves a value of a bus to `value`, in the unit of `kind` and in the
     // limits of the mix file, over `ramp_frames` frames, 1 or more. A bus
     // index that the graph does not have does nothing, and a bus with no
@@ -191,7 +226,7 @@ class BusGraph {
         return bus < moved_buses_.size() ? moved_buses_[bus] : 0;
     }
 
-    // Takes the pause and the volume of the master bus of the graph that this
+    // Takes the pause and the volumes of the master bus of the graph that this
     // one replaces, so that the change does not click: for the first mix,
     // after a graph with only the master bus.
     void take_master_state(const BusGraph& old) noexcept;
@@ -222,9 +257,10 @@ class BusGraph {
 
     // Ends the block: filters each bus, plays it through its reverb, applies
     // its effects and its volumes and adds it to its parent and to the targets of its sends,
-    // then filters the master bus in `out` and limits it.
+    // then filters the master bus in `out`, mixes it to mono with `mono` and
+    // limits it.
     // `meter` measures the output of each bus, or is null.
-    void end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept;
+    void end_block(float* out, std::uint32_t frame_count, MonoMix& mono, BusMeter* meter) noexcept;
 
   private:
     [[nodiscard]] float* buffer_of(std::uint32_t bus) const noexcept;
@@ -238,6 +274,8 @@ class BusGraph {
     // The parts of take_state() for one bus.
     void take_bus_state(const BusGraph& old, BusState& bus) const noexcept;
     void take_send_levels(std::span<const BusSend> old, std::span<BusSend> sends) const noexcept;
+    // Adds `buffer`, the output of `bus`, to the targets of its sends.
+    void add_to_sends(BusState& bus, const float* buffer, std::uint32_t frame_count) noexcept;
     // Filters the buffer of a bus, plays it through its reverb and applies
     // its volumes.
     void process(BusState& bus, float* buffer, std::uint32_t frame_count) const noexcept;

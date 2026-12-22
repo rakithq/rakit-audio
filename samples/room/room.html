@@ -51,9 +51,33 @@
             <span class="key">W</span>
           </div>
         </div>
+        <div class="panel" id="volume-panel">
+          <h2>Volume</h2>
+          <div class="row volume">
+            <span class="name">Music</span>
+            <input type="range" id="music-volume" min="0" max="100" step="5"
+                   data-value="music_volume">
+            <span class="small">{{music_volume}}%</span>
+          </div>
+          <div class="row volume">
+            <span class="name">Game</span>
+            <input type="range" id="game-volume" min="0" max="100" step="5"
+                   data-value="game_volume">
+            <span class="small">{{game_volume}}%</span>
+          </div>
+          <div class="row volume">
+            <span class="name">UI</span>
+            <input type="range" id="ui-volume" min="0" max="100" step="5" data-value="ui_volume">
+            <span class="small">{{ui_volume}}%</span>
+          </div>
+          <div class="row">
+            <input type="checkbox" id="mono" data-value="mono">
+            <label for="mono">Mono: the same sound on both sides</label>
+            <span class="key">N</span>
+          </div>
+        </div>
         <div class="panel" id="hall-panel">
           <h2>Hall reverb</h2>
-          <p class="note">The game sound and the dialog send to a bus with a hall reverb.</p>
           <div class="row">
             <input type="checkbox" id="hall" data-value="hall">
             <label for="hall">Hall: fade in the echoes</label>

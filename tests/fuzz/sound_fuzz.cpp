@@ -183,17 +183,24 @@ bool check_vorbis(std::string_view bytes) {
            (!decoder || (check_reader(*decoder, bytes) && decode_like_a_stream(*decoder, bytes)));
 }
 
-// Plays the file in a context in each load mode, two of them looped, and
-// checks the output and the host side after the destroy.
+// Plays the file in a context in each load mode, two of them looped, from its
+// start, from a place in the middle, and with loop points, and checks the
+// output and the host side after the destroy.
 bool check_context(std::string_view bytes) {
     TestHost host;
     host.files.add("events.toml", "[events.c]\nsounds = ['a']\nloop = true\n"
                                   "[events.d]\nsounds = ['a']\nload = 'decoded'\n"
-                                  "[events.s]\nsounds = ['a']\nload = 'stream'\nloop = true\n");
+                                  "[events.s]\nsounds = ['a']\nload = 'stream'\nloop = true\n"
+                                  "[events.e]\nsounds = ['a']\nloop = true\n"
+                                  "loop_start = 1500\nloop_end = 4000\n"
+                                  "[events.f]\nsounds = ['a']\nload = 'decoded'\nloop = true\n"
+                                  "loop_start = 1500\nloop_end = 4000\n"
+                                  "[events.t]\nsounds = ['a']\nload = 'stream'\nloop = true\n"
+                                  "loop_start = 1500\nloop_end = 14000\n");
     host.files.add("a", std::string(bytes));
     host.streams.add("a", std::string(bytes));
     rkau_context_desc desc = host.context_desc();
-    desc.max_decoders = 4;
+    desc.max_decoders = 8;
     desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
     rkau_context* context = nullptr;
@@ -206,12 +213,18 @@ bool check_context(std::string_view bytes) {
         passed = passed && rkau_event_find(context, name, 1, &event) == RKAU_OK;
         passed = passed && rkau_event_play(context, event, nullptr) == RKAU_OK;
     }
+    for (const char* name : {"e", "f", "t", "s"}) {
+        constexpr double start_seconds = 0.19;
+        rkau_event_id event = 0;
+        passed = passed && rkau_event_find(context, name, 1, &event) == RKAU_OK;
+        passed = passed && rkau_event_play_at(context, event, start_seconds, nullptr) == RKAU_OK;
+    }
     std::vector<float> block(std::size_t{4096} * 2);
     for (int step = 0; passed && step < 4; ++step) {
         passed = rkau_context_update(context, 0.0F) == RKAU_OK &&
                  rkau_context_render(context, block.data(), 4096) == RKAU_OK &&
                  std::ranges::all_of(block, [](float sample) {
-                     return std::isfinite(sample) && std::fabs(sample) <= 3.0F * max_resampled;
+                     return std::isfinite(sample) && std::fabs(sample) <= 7.0F * max_resampled;
                  });
     }
     passed = rkau_context_destroy(context) == RKAU_OK && passed;

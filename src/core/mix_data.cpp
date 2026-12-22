@@ -80,6 +80,11 @@ BlendedValue base_value(const data::BusDefinition& bus, std::uint32_t bus_index,
         base = bus.reverb.damping;
         start = base;
         break;
+    case BusValue::player_volume:
+        // The game sets it: no mix file or snapshot has one.
+        base = 1.0;
+        start = base;
+        break;
     }
     BlendedValue value;
     value.bus = bus_index;
@@ -364,8 +369,20 @@ std::expected<void, Error> MixData::make_sends(const Source& source) noexcept {
     for (std::size_t index = 0; index < buses_.size(); ++index) {
         const data::BusDefinition& bus = source.definition->buses[index];
         buses_[index].sends = sends_.subspan(bus.first_send, bus.send_count);
+        for (BusSend& send : buses_[index].sends) {
+            send.joins = find_join(static_cast<std::uint32_t>(index), send.target);
+        }
     }
     return {};
+}
+
+std::uint32_t MixData::find_join(std::uint32_t bus, std::uint32_t target) const noexcept {
+    // Each parent has a lower index than its children.
+    while (bus != target) {
+        std::uint32_t& lower = bus > target ? bus : target;
+        lower = parents()[lower];
+    }
+    return bus;
 }
 
 std::expected<void, Error> MixData::make_reverbs(const Source& source,

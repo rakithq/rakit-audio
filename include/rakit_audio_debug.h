@@ -22,8 +22,9 @@ extern "C" {
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief The parts of the debug data that cost time on the audio thread, for
+ * @brief The parts of the debug data that a game turns on, for
  * rkau_debug_desc.flags. They are off until rkau_debug_enable turns them on.
+ * The render times and the bus levels cost time on the audio thread.
  * The memory, the pools and the counters are always on.
  */
 typedef uint32_t rkau_debug_flags;
@@ -167,8 +168,8 @@ RKAU_API rkau_result rkau_debug_get_render_times(const rkau_context* context,
 /**
  * @brief The levels of one bus in the last complete window, as linear
  * amplitudes (1 is full scale). They are measured at the output of the bus:
- * after its filters, reverb, effects, volume, ducking and pause. For the
- * master bus, this is after the limiter.
+ * after its filters, reverb, effects, volume, ducking, player volume and
+ * pause. For the master bus, this is after the limiter.
  *
  * Set all fields to zero first, then set struct_size to
  * sizeof(rkau_debug_bus_levels). All levels are 0 until the first window of
@@ -184,6 +185,13 @@ typedef struct rkau_debug_bus_levels {
     float peak[RKAU_DEBUG_MAX_CHANNELS];
     /** @brief The root mean square of the samples of each channel. */
     float rms[RKAU_DEBUG_MAX_CHANNELS];
+    /**
+     * @brief The player volume that the game set last for the bus
+     * (rkau_bus_set_volume), 1 when it set none. It needs no
+     * RKAU_DEBUG_BUS_LEVELS. For a bus that the mix of now does not have, it
+     * is the one that the bus gets when it is back.
+     */
+    float player_volume;
 } rkau_debug_bus_levels;
 
 /**
@@ -247,7 +255,7 @@ typedef struct rkau_debug_voice {
     /**
      * @brief The play position in seconds of the sound, at the end of the
      * last render call. A virtual voice moves on too. Only with
-     * RKAU_DEBUG_PLAY_POSITIONS: else it stays at the last value, 0 at first.
+     * RKAU_DEBUG_PLAY_POSITIONS, else 0.
      */
     double play_seconds;
     /** @brief The position of a 3D instance in the world, else 0. */

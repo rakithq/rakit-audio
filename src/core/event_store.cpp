@@ -1,5 +1,6 @@
 #include "core/event_store.hpp"
 
+#include "codec/file_loop.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
@@ -7,11 +8,14 @@
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
+#include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
 #include "core/host_file.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
+#include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/toml.hpp"
@@ -19,10 +23,12 @@
 #include "rakit_audio.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -85,6 +91,8 @@ void link_data(Sound& sound) noexcept {
         data.decoded = &sound.decoded;
     }
     data.markers = sound.marker_points.points();
+    data.loop = sound.loop;
+    data.endings = sound.endings;
     sound.data = data;
 }
 
@@ -266,6 +274,7 @@ std::expected<void, Error> EventStore::replace_events(std::uint32_t file,
     put_events(file, fresh, next);
     lists_.swap(next);
     drop_sounds();
+    name_endings();
     return {};
 }
 
@@ -399,7 +408,7 @@ std::expected<void, Error> EventStore::load_event(const data::EventDefinition& d
     // A variant whose sound file cannot be used is left out, with a
     // warning, so that the event never plays silence for it.
     if (const std::expected<void, Error> loaded = load_set(
-            event.file, definition.load,
+            event.file, definition.load, definition.settings,
             definitions.variants.span().subspan(definition.first_variant, definition.variant_count),
             event.sounds, lists, sink);
         !loaded) {
@@ -409,7 +418,7 @@ std::expected<void, Error> EventStore::load_event(const data::EventDefinition& d
         const data::SoundSetDefinition& set_definition =
             definitions.sets[definition.first_set + set];
         if (const std::expected<void, Error> loaded =
-                load_set(event.file, definition.load,
+                load_set(event.file, definition.load, definition.settings,
                          definitions.variants.span().subspan(set_definition.first_variant,
                                                              set_definition.variant_count),
                          lists.sets[event.first_set + set_definition.value], lists, sink);
@@ -517,6 +526,7 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
 }
 
 std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMode mode,
+                                                const EventSettings& settings,
                                                 std::span<const data::VariantDefinition> paths,
                                                 SoundSet& set, EventLists& lists,
                                                 const DiagnosticSink& sink) noexcept {
@@ -528,6 +538,10 @@ std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMo
             return std::unexpected(found.error());
         }
         if ((*found)->problem == SoundProblem::none) {
+            if (const std::expected<void, Error> added = add_ending(**found, settings); !added) {
+                return added;
+            }
+            report_loop_problem(**found, settings, variant.position, sink);
             lists.variants.push_back_within_capacity(*found);
             ++set.variant_count;
         } else {
@@ -722,12 +736,12 @@ std::expected<void, Error> EventStore::reload_sound(std::string_view path,
                                                     const DiagnosticSink& sink) noexcept {
     // A file can be one sound for each load mode. A failed sound needs its
     // event files again (misses_sound()), and each play of a stream opens
-    // its file again.
+    // its file again: only its kept endings are from the old file.
     std::expected<void, Error> result;
     for (std::size_t index = 0; index < sounds_.size(); ++index) {
         const Sound* const old = sounds_[index];
         if (old->path() != path || old->problem != SoundProblem::none ||
-            old->data.kind == SourceKind::stream) {
+            (old->data.kind == SourceKind::stream && old->endings == nullptr)) {
             continue;
         }
         if (const std::expected<void, Error> replaced = replace_sound(index, sink); !replaced) {
@@ -760,7 +774,21 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
         destroy_sound(sound);
         return std::unexpected(error);
     }
+    for (const StreamEnding* ending = old->endings; ending != nullptr; ending = ending->next) {
+        if (const std::expected<void, Error> added =
+                add_ending(*sound, ending->points, ending->samples.size());
+            !added) {
+            destroy_sound(sound);
+            return added;
+        }
+    }
     report_marker_problems(*sound, SourcePosition(), sink);
+    // An event that loops uses the loop points of the new file.
+    for (const Event& event : events_.span()) {
+        if (!event.removed && uses_sound(event, old)) {
+            report_loop_problem(*sound, event.settings, SourcePosition(), sink);
+        }
+    }
     // The key of the place in the list stays, so its index does too.
     sounds_[index] = sound;
     std::ranges::replace(lists_.variants.span(), old, sound);
@@ -770,7 +798,105 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
         }
     }
     unused_sounds_.push_back_within_capacity(old);
+    name_endings();
     return {};
+}
+
+std::expected<void, Error> EventStore::add_ending(Sound& sound,
+                                                  const EventSettings& settings) noexcept {
+    // A loop to the end of the sound has no ending. The points of a sound file
+    // are not known before the first play.
+    const bool can_have_one =
+        settings.loop && (!settings.loop_points || settings.loop_points->end > 0);
+    if (sound.data.kind != SourceKind::stream || !can_have_one) {
+        return {};
+    }
+    // One ring, and the frames of the crossfade in stereo. The sample rate is
+    // not known here: a crossfade at a higher one takes a part of the ring.
+    constexpr double sample_rate = 48000.0;
+    const double fade =
+        settings.loop_exit == LoopExit::now ? settings.loop_exit_fade_seconds * sample_rate : 0.0;
+    return add_ending(sound, settings.loop_points,
+                      (settings_.stream_ring_size / sizeof(float)) +
+                          (static_cast<std::size_t>(std::ceil(fade)) * 2));
+}
+
+std::expected<void, Error> EventStore::add_ending(Sound& sound,
+                                                  const std::optional<LoopPoints>& points,
+                                                  std::size_t samples) noexcept {
+    if (const StreamEnding* found = find_ending(sound.endings, points);
+        found != nullptr && found->samples.size() >= samples) {
+        return {};
+    }
+    const std::expected<float*, Error> memory =
+        allocator_.allocate_array<float>(samples, RKAU_MEMORY_TAG_SOUND);
+    if (!memory) {
+        return std::unexpected(memory.error());
+    }
+    const std::expected<StreamEnding*, Error> ending =
+        allocator_.create<StreamEnding>(RKAU_MEMORY_TAG_SOUND);
+    if (!ending) {
+        allocator_.deallocate_array(*memory, samples, RKAU_MEMORY_TAG_SOUND);
+        return std::unexpected(ending.error());
+    }
+    (*ending)->points = points;
+    (*ending)->samples = std::span(*memory, samples);
+    (*ending)->rest_samples = settings_.stream_ring_size / sizeof(float) / 2;
+    // The first one for its points wins, so a larger one replaces another.
+    (*ending)->next = sound.endings;
+    sound.endings = *ending;
+    sound.data.endings = *ending;
+    return {};
+}
+
+void EventStore::name_endings() noexcept {
+    for (const Sound* sound : sounds_.span()) {
+        for (StreamEnding* ending = sound->endings; ending != nullptr; ending = ending->next) {
+            ending->named = false;
+            has_unused_endings_ = true;
+        }
+    }
+    for (const Event& event : events_.span()) {
+        if (event.removed || !event.settings.loop) {
+            continue;
+        }
+        for (const Sound* sound : sounds_.span()) {
+            if (sound->endings != nullptr && uses_sound(event, sound)) {
+                if (StreamEnding* ending = find_ending(sound->endings, event.settings.loop_points);
+                    ending != nullptr) {
+                    ending->named = true;
+                }
+            }
+        }
+    }
+}
+
+bool EventStore::has_unused_ending(const Sound& sound) noexcept {
+    const StreamEnding* ending = sound.endings;
+    while (ending != nullptr && ending->named) {
+        ending = ending->next;
+    }
+    return ending != nullptr;
+}
+
+void EventStore::release_unused_endings(Sound& sound) const noexcept {
+    StreamEnding** place = &sound.endings;
+    while (*place != nullptr) {
+        StreamEnding* const ending = *place;
+        if (ending->named) {
+            place = &ending->next;
+        } else {
+            *place = ending->next;
+            release_ending(ending);
+        }
+    }
+    sound.data.endings = sound.endings;
+}
+
+void EventStore::release_ending(StreamEnding* ending) const noexcept {
+    allocator_.deallocate_array(ending->samples.data(), ending->samples.size(),
+                                RKAU_MEMORY_TAG_SOUND);
+    allocator_.destroy(ending, RKAU_MEMORY_TAG_SOUND);
 }
 
 std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view event_file,
@@ -892,7 +1018,8 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
         }
         return read;
     }
-    if (codec::is_ogg(file.bytes())) {
+    sound.loop = codec::read_file_loop(file.bytes());
+    if (codec::is_vorbis_file(file.bytes())) {
         const std::expected<void, Error> read = read_vorbis(file.bytes(), mode, sound);
         if (read && !sound.file.empty()) {
             // The compressed mode keeps the bytes of the host.
@@ -940,6 +1067,40 @@ void EventStore::report_marker_problems(const Sound& sound, SourcePosition posit
         message.append("the sound file '").append(sound.path()).append("' has ").append(text);
         sink.report(Severity::warning, position, message.view());
     });
+}
+
+bool EventStore::uses_sound(const Event& event, const Sound* sound) const noexcept {
+    const auto has_sound = [this, sound](const SoundSet& set) noexcept {
+        return std::ranges::contains(
+            lists_.variants.span().subspan(set.first_variant, set.variant_count), sound);
+    };
+    if (has_sound(event.sounds)) {
+        return true;
+    }
+    return event.set_param != Event::no_param &&
+           std::ranges::any_of(lists_.sets.span().subspan(
+                                   event.first_set, params(event)[event.set_param].value_count),
+                               has_sound);
+}
+
+void EventStore::report_loop_problem(const Sound& sound, const EventSettings& settings,
+                                     SourcePosition position, const DiagnosticSink& sink) noexcept {
+    if (!settings.loop || sound.data.kind == SourceKind::stream) {
+        return;
+    }
+    const SoundLength length = length_of(sound.data);
+    const LoopProblem problem =
+        resolve_loop(settings.loop_points.value_or(sound.loop), length.frame_count,
+                     min_loop_frames_of(sound.data.kind, length.sample_rate))
+            .problem;
+    if (problem != LoopProblem::none) {
+        MessageBuilder message;
+        message.append("the sound file '")
+            .append(sound.path())
+            .append("' has ")
+            .append(loop_problem_text(problem));
+        sink.report(Severity::warning, position, message.view());
+    }
 }
 
 std::expected<void, Error> EventStore::read_markers(std::string_view bytes,
@@ -1163,6 +1324,9 @@ EventStore::find_or_make_setup(std::string_view bytes) noexcept {
 void EventStore::clear_sound(Sound& sound) const noexcept {
     if (!sound.file.empty()) {
         release_host_file(settings_.files, sound.file);
+    }
+    while (sound.endings != nullptr) {
+        release_ending(std::exchange(sound.endings, sound.endings->next));
     }
     Sound failed;
     failed.key = sound.key;

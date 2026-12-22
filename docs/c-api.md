@@ -75,6 +75,22 @@ compare the major and the minor version:
     }
 ```
 
+## Build options
+
+`rkau_get_build_options` gives the build options of the compiled library:
+a set of `RKAU_BUILD_OPTION_*` bits. A build without the Ogg Vorbis decoder
+(the CMake option `RAKIT_AUDIO_VORBIS=OFF`) has no `RKAU_BUILD_OPTION_VORBIS`
+bit. A game that ships Ogg Vorbis files can check the bit at start:
+
+```c
+    if ((rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) == 0) {
+        fprintf(stderr, "the library cannot decode Ogg Vorbis files\n");
+    }
+```
+
+The options never change the header or the ABI. The README tells all
+options.
+
 ## Memory
 
 The game gives an allocator in `rkau_context_desc.allocator`
@@ -266,7 +282,8 @@ instance starts, its place applies at once, so the sound starts there.
     check(rkau_listener_set(context, &listener), "rkau_listener_set");
 
     /* Music and a line of dialog, which ducks the music. */
-    check(rkau_event_play(context, music, NULL), "music");
+    rkau_instance music_sound = 0;
+    check(rkau_event_play(context, music, &music_sound), "music");
     check(rkau_event_play(context, line, NULL), "line");
 
     /* An alarm 10 m in front of the listener, which points at it. */
@@ -296,7 +313,7 @@ knows it:
 | State | What it means |
 | --- | --- |
 | `RKAU_INSTANCE_STATE_PLAYING` | It plays with a voice, or starts at the next update. |
-| `RKAU_INSTANCE_STATE_VIRTUAL` | It plays with no voice: it makes no sound, but its play position moves on. |
+| `RKAU_INSTANCE_STATE_VIRTUAL` | It plays with no voice: it makes no sound, but its play position moves on. In a pause of the instance or its bus, the position waits. |
 | `RKAU_INSTANCE_STATE_STOPPING` | It fades out after a stop. |
 | `RKAU_INSTANCE_STATE_ENDED` | It ended. Its handle is stale: other functions give `RKAU_ERROR_STALE_HANDLE` for it. |
 
@@ -308,6 +325,45 @@ knows it:
     printf("%d instances ended\n", ended);
 ```
 
+`rkau_event_play_at` starts a sound in the middle, and
+`rkau_instance_get_play_position` tells where a sound is. Both use seconds of
+the sound file as a `double`. So music can go on where it stopped, also after
+the load of a saved game:
+
+<!-- example: tests/docs/guide.c#position -->
+```c
+    /* A fight stops the music, which goes on from the same place after it. */
+    double music_position = 0.0;
+    check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
+    check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+    /* After the fight: */
+    check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
+```
+
+Read the position before the stop: an instance that ended has none. For an
+exact frame of a file, give `frame / sample_rate` as a `double`, for example
+`529200 / 44100.0`. A saved game must keep the full `double`: as text, it needs
+17 significant digits. The loop of an event can repeat only a part of its sound
+([loop points](event-files.md#loop_start-and-loop_end)). A position after such
+a loop plays the rest of the sound once. When the loop goes to the end of the
+sound, a position after it goes on at the correct place inside the loop. A
+sound with no loop ends at once.
+
+`rkau_instance_end_loop` lets a sound leave its loop: it plays the part after
+the loop once, and then it ends with its "ended" notification. The event tells
+whether the loop ends at the end of its pass or at once
+([`loop_exit`](event-files.md#loop_exit-and-loop_exit_fade)):
+
+<!-- example: tests/docs/guide.c#end-loop -->
+```c
+    /* The level is done: the music plays its last bars, and ends. */
+    check(rkau_instance_end_loop(context, music_sound), "end loop");
+```
+
+The sound still plays until its ending is over: a stop fades it out, and it
+counts for the `max_instances` of its event. A paused sound leaves its loop
+after the resume. The call does nothing for a sound with no loop.
+
 ## Notifications
 
 The notification callback (`rkau_context_desc.notifications`) gets an
@@ -316,7 +372,8 @@ The notification callback (`rkau_context_desc.notifications`) gets an
 - `RKAU_NOTIFICATION_ENDED`: an instance ended. Each instance gives it once.
 - `RKAU_NOTIFICATION_MARKER`: an instance reached a marker of its WAV file,
   or the start of a region. The fields give its id, name, place and length.
-- `RKAU_NOTIFICATION_MARKER_END`: an instance reached the end of a region.
+- `RKAU_NOTIFICATION_MARKER_END`: an instance reached the end of a region, or
+  the jump of a loop left the region.
 
 All markers of an instance come before its "ended" notification. The
 callback can play and stop sounds.
@@ -392,6 +449,11 @@ with the WAV writer of the desktop helpers:
         } else if (frame == 90) {
             check(rkau_snapshot_set_active(context, pause, 0), "pause off");
             check(rkau_bus_set_paused(context, game, 0), "resume game");
+        } else if (frame == 110) {
+            /* Only the alarm waits. */
+            check(rkau_instance_set_paused(context, alarm_sound, 1), "pause alarm");
+        } else if (frame == 140) {
+            check(rkau_instance_set_paused(context, alarm_sound, 0), "resume alarm");
         } else if (frame == 165) {
             check(rkau_instance_stop(context, car, RKAU_FADE_EVENT), "stop car");
             check(rkau_instance_stop(context, alarm_sound, 0.1f), "stop alarm");
@@ -414,10 +476,70 @@ the render is the same for the same seed and the same calls.
 
 - `rkau_bus_set_paused` pauses or resumes a bus and all buses below it at
   the next update. Paused sounds keep their play position.
+- `rkau_instance_set_paused` pauses or resumes one instance in the same way.
+  An instance plays only when neither it nor its bus is paused.
+- `rkau_bus_set_volume` sets the player volume of a bus, for the sliders of a
+  settings screen.
+- `rkau_bus_stop_all` stops all sounds on a bus and on the buses below it,
+  with a fade as `rkau_instance_stop`. The echoes of a reverb die away.
 - `rkau_snapshot_set_active` turns a snapshot on or off. Its fade moves with
   the time of `rkau_context_update`.
+- `rkau_context_set_mono` turns the mono output on or off, for a player who
+  hears with one ear.
 
-The loop above uses both for a pause menu.
+The loop above uses a snapshot and a bus pause for a pause menu, and pauses
+one alarm.
+
+The player volume goes from 0 (silence) to 1 (the volume of the mix), so a
+player can only make a bus quieter. The bus plays at its volume of the mix
+file, times the player volume. The snapshots, the ducking and a reload of the
+mix file change the first one and leave the player volume as it is. A volume
+is a gain: half of it is only 6 dB quieter. So do not give the position of a
+slider as it is, but its square:
+
+<!-- example: tests/docs/guide.c#volume -->
+```c
+/* Sets the volume of a bus from a slider of the settings screen, which goes
+ * from 0 to 1. The square of the position makes the steps of the slider sound
+ * more even: the middle is 12 dB quieter. */
+static void set_player_volume(rkau_context* context, rkau_bus_id bus, float slider) {
+    check(rkau_bus_set_volume(context, bus, slider * slider), "rkau_bus_set_volume");
+}
+```
+
+The library does not save the volumes. The game keeps the slider positions in
+its settings, and sets the volumes after `rkau_mix_load`.
+
+A player who hears with one ear, or who uses one earphone, misses each sound
+that plays on the other side. So a settings screen should have a switch for
+the mono output:
+
+<!-- example: tests/docs/guide.c#mono -->
+```c
+/* Turns the mono output on or off, from a switch of the settings screen. */
+static void set_mono_output(rkau_context* context, bool mono) {
+    check(rkau_context_set_mono(context, mono ? 1 : 0), "rkau_context_set_mono");
+}
+```
+
+Front left and front right then both play half of the sum of all speakers. The
+low frequency channel is not in the sum and plays as before, and the other
+speakers of 5.1 and 7.1 are silent. A stereo output never gets a higher peak.
+A sound in the middle keeps its level, and a sound that was on one speaker
+only plays 6 dB quieter there, and as loud on the other one. The sum of 5.1 or
+7.1 speakers can be higher than each of them, so give such a mix a
+[limiter](mix-files.md#limiter): it works on the mono signal. The change takes 20 ms, a reload of the mix file does not change
+it, and the library does not save it.
+
+At the end of a level, the game stops the sounds of its world and lets the
+music play on:
+
+<!-- example: tests/docs/guide.c#level-end -->
+```c
+    /* The level ends: all sounds of the game world fade out in 0.5 s. */
+    check(rkau_bus_stop_all(context, game, 0.5f), "stop game");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+```
 
 ## Streams
 
@@ -488,6 +610,14 @@ The fields `max_streams`, `stream_block_size` and `stream_blocks_ahead` of
 complete in time plays silence until it is. [Threads](threads.md) tells
 more.
 
+A stream with a start position or with loop points can read some blocks again
+before it starts, to find the place in the file. So with slow reads it starts
+some updates later than a stream from the start of its file. The first play of
+a stream with a part after its loop also reads the start of that part, and
+keeps it in memory for all plays of the sound. With the default blocks, it
+lasts 0.43 seconds in stereo at 48 kHz: when the reads for the rest take longer
+than that, the part after the loop has a gap.
+
 ## Hot reload
 
 `rkau_file_changed` loads a changed file of the context again: an event file,
@@ -520,8 +650,9 @@ The functions of `rakit_audio_debug.h` show what the library does, for a
 debug panel of the game. They are for the game thread
 ([adr/0019-debug-data.md](adr/0019-debug-data.md)).
 
-`rkau_debug_enable` turns on the parts that cost time on the audio thread:
-the render times, the play positions and the bus levels. The render times
+`rkau_debug_enable` turns on the render times, the play positions and the bus
+levels. The render times and the levels cost time on the audio thread. The
+render times
 need a clock; `rkau_desktop_clock_get` gives the steady clock of the
 operating system.
 
@@ -543,7 +674,7 @@ get functions read the last complete window:
 - `rkau_debug_get_voices`: one row for each live instance, with its event,
   bus, state, loudness and play position.
 - `rkau_debug_get_bus_levels`: the peak and RMS level of each channel of a
-  bus.
+  bus, and its player volume.
 - `rkau_debug_get_memory`: the memory of the context with one memory tag.
 - `rkau_debug_get_pool`: the use of one fixed-size pool. When a pool is
   often full, give it more room in `rkau_context_desc`.

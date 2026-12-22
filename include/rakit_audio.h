@@ -35,7 +35,7 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKAU_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKAU_VERSION_MINOR 1
+#define RKAU_VERSION_MINOR 2
 /** @brief The patch version of this header. */
 #define RKAU_VERSION_PATCH 0
 
@@ -65,12 +65,39 @@ extern "C" {
 /**
  * @brief Gives the version of the compiled library.
  *
- * This is the only function that does not return a result code, because it
- * cannot fail. A host can compare the result with RKAU_VERSION.
+ * It does not return a result code, because it cannot fail
+ * (docs/c-api-rules.md, rule 5.5). A host can compare the result with
+ * RKAU_VERSION.
  *
  * @return The version of the library, packed with RKAU_MAKE_VERSION.
  */
 RKAU_API uint32_t rkau_get_version(void);
+
+/* ------------------------------------------------------------------------
+ * Build options
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The library has the Ogg Vorbis decoder (the build option
+ * RKAU_VORBIS, on by default). Without it, an Ogg Vorbis file is a file of
+ * no known format: its load gives the same warning as such a file, and its
+ * stream plays nothing. A decoder plug-in can still decode it.
+ */
+#define RKAU_BUILD_OPTION_VORBIS RKAU_U32(0x1u)
+
+/**
+ * @brief Gives the build options of the compiled library.
+ *
+ * Build options are choices that change the compiled library, for example a
+ * decoder that a build leaves out. They never change this header or the ABI
+ * (docs/c-api-rules.md, section 10). A host or a language binding can use
+ * this function to check what a prebuilt library can do. It does not return
+ * a result code, because it cannot fail.
+ *
+ * @return A set of RKAU_BUILD_OPTION_* bits. A build with the default
+ * options gives RKAU_BUILD_OPTION_VORBIS.
+ */
+RKAU_API uint32_t rkau_get_build_options(void);
 
 /* ------------------------------------------------------------------------
  * Results
@@ -239,15 +266,18 @@ typedef struct rkau_stream_request rkau_stream_request;
  * The library calls these functions only on the game thread, during
  * rkau_event_file_load, rkau_file_changed, rkau_context_update and
  * rkau_context_destroy. They can call the game thread functions of the
- * context that only read, such as rkau_event_find and rkau_instance_get_state, and
- * rkau_bus_set_paused and rkau_snapshot_set_active (the change goes to the audio thread at the next
- * rkau_context_update). rkau_context_destroy, rkau_context_update, rkau_event_file_load,
- * rkau_mix_load, rkau_file_changed, rkau_event_play and rkau_instance_stop give
- * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle
- * of a change of the instances and their streams.
- * The host does each read on
- * any thread it chooses, and then calls rkau_stream_read_complete, also
- * from any thread. It can also complete a read inside `read`.
+ * context that only read, such as rkau_event_find and rkau_instance_get_state,
+ * and rkau_bus_set_paused, rkau_bus_set_volume, rkau_snapshot_set_active and
+ * rkau_context_set_mono (the change goes to the audio thread at the next
+ * rkau_context_update).
+ * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
+ * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_event_play_at,
+ * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused and
+ * rkau_bus_stop_all give RKAU_ERROR_INVALID_ARGUMENT and do nothing: the
+ * library is in the middle of a change of the instances and their streams.
+ * The host does each read on any thread it chooses, and then calls
+ * rkau_stream_read_complete, also from any thread. It can also complete a
+ * read inside `read`.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
  */
@@ -352,8 +382,8 @@ typedef struct rkau_diagnostic {
  * @brief The host callback for warnings and errors in files. The library
  * calls it only on the game thread, during rkau_event_file_load,
  * rkau_mix_load and rkau_file_changed, and during rkau_context_update for
- * the markers of a stream that opens (rkau_context_desc.max_stream_markers);
- * such a warning has line and column 0.
+ * the markers (rkau_context_desc.max_stream_markers) and the loop points of a
+ * stream that opens; such a warning has line and column 0.
  *
  * The callback can call the game thread functions of the context, except
  * rkau_event_file_load, rkau_mix_load, rkau_file_changed and
@@ -404,8 +434,9 @@ enum {
     RKAU_NOTIFICATION_MARKER = 1,
     /**
      * @brief The play position of an instance reached the end of a region
-     * of its sound file. The marker fields tell which region, with
-     * marker_position at the end of the region.
+     * of its sound file, or the jump of a loop left the region. The marker
+     * fields tell which region, with marker_position at the end of the
+     * region.
      */
     RKAU_NOTIFICATION_MARKER_END = 2
 };
@@ -625,8 +656,8 @@ typedef struct rkau_context_desc {
      * the blocks ahead must hold the frames that the audio thread renders
      * until the next update and the host completes the read: a block should
      * hold more frames than that time. Each pass of a looped stream ends
-     * with a shorter block, and a looped file that is shorter than one block
-     * takes one block for each pass. All headers of a stream file (the
+     * with a shorter block, and a loop that is shorter than one block takes one
+     * block for each pass. All headers of a stream file (the
      * chunks of a WAV file before its samples, the three Vorbis headers)
      * must fit in the blocks ahead and the block that plays; a stream with
      * larger headers plays no sound. When a read is not complete in time,
@@ -776,6 +807,30 @@ RKAU_API rkau_result rkau_context_render(rkau_context* context, float* out_frame
  */
 RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seconds);
 
+/**
+ * @brief Turns the mono output on or off at the next rkau_context_update,
+ * for a player who hears with one ear. A game should give this choice in its
+ * settings.
+ *
+ * With the mono output, front left and front right both play one signal:
+ * half of the sum of all speakers, without the low frequency channel. So a
+ * stereo output never gets a higher peak. A sound in the middle keeps its
+ * level, and a sound that was on one speaker only plays 6 dB quieter there,
+ * and as loud on the other one. The low frequency channel plays as before,
+ * and the other speakers of 5.1 and 7.1 are silent. The limiter of the master
+ * bus works on the mono signal. The change moves over 20 ms, so that it does
+ * not click.
+ *
+ * It is off in a new context, and a mix file does not change it. The library
+ * does not save it.
+ *
+ * @param context The context.
+ * @param mono 1 for mono, 0 for the speakers of the context.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for `mono` other than
+ * 0 and 1).
+ */
+RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono);
+
 /* ------------------------------------------------------------------------
  * Events
  * ------------------------------------------------------------------------ */
@@ -797,7 +852,22 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  *   for each new instance, from -24 to 24. The default is 0.
  * - `fade_in`, `fade_out`: seconds, 0 or more. `fade_out` applies to a
  *   stop with RKAU_FADE_EVENT and to a stop by the instance limit.
- * - `loop`: true plays the picked variant again with no gap until a stop.
+ * - `loop`: true plays the picked variant again with no gap until a stop or
+ *   until rkau_instance_end_loop.
+ * - `loop_start`, `loop_end`: the loop points, for music with an intro: the
+ *   first frame of the loop, and the frame after its last one, in frames of
+ *   the sound file. The first pass plays from the start of the sound to
+ *   `loop_end`, and the next passes from `loop_start` to `loop_end`. The
+ *   default is the loop in the sound file (the first forward loop of the
+ *   "smpl" chunk of a WAV file, or the comments LOOPSTART with LOOPLENGTH or
+ *   LOOPEND of an Ogg Vorbis file), or else the whole sound. A loop has at
+ *   least 0.25 seconds in a stream, and 0.01 seconds in a sound in memory
+ *   that decodes while it plays; a shorter one gives a warning, and the whole
+ *   sound loops.
+ * - `loop_exit`, `loop_exit_fade`: how the sound leaves its loop after
+ *   rkau_instance_end_loop: "pass_end" (the default) at the end of the pass, or
+ *   "now" with a crossfade of `loop_exit_fade` seconds, 0 to 1. The default is
+ *   0.01.
  * - `priority`: 0 to 255, the default is 128. When there are more
  *   instances than voices, the ones with the highest priority play, and the
  *   others are virtual (rkau_context_update).
@@ -879,7 +949,8 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
  * 1000 to 384000 frames per second. The comment header of a Vorbis file
- * must fit in one Ogg page (about 64 KB, so no large cover image). The
+ * must fit in one Ogg page (about 64 KB, so no large cover image). A build
+ * without RKAU_BUILD_OPTION_VORBIS cannot decode Ogg Vorbis files. The
  * markers of a WAV file are the cue points of its "cue " chunk, with the
  * names ("labl") and region lengths ("ltxt") of its LIST "adtl" chunk
  * (RKAU_NOTIFICATION_MARKER). The diagnostics callback gets each warning
@@ -926,9 +997,10 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
 /**
  * @brief Plays a new instance of a sound event. The sound starts at the
  * next rkau_context_update. A stream starts at the first update after its
- * first blocks are read, and for a WAV stream of a context with a
- * notification callback, also the chunks after its samples (its markers,
- * see rkau_context_desc.max_stream_markers).
+ * first blocks are read. A WAV stream also reads the chunks after its samples
+ * first, for its markers when the context has a notification callback
+ * (rkau_context_desc.max_stream_markers), and for its loop points when the
+ * event loops and has none.
  *
  * The play picks a variant and draws the random volume and pitch, in this
  * order, from the random values of the context (rkau_context_desc,
@@ -951,6 +1023,43 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
  */
 RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
                                      rkau_instance* out_instance);
+
+/**
+ * @brief Plays a new instance of a sound event, as rkau_event_play does, but
+ * starts in the middle of the sound. A game uses it to go on with music where
+ * it stopped, with a value of rkau_instance_get_play_position.
+ *
+ * The sound starts at the frame of the sound file that is nearest to
+ * `start_seconds`. For an exact frame, give `frame / sample_rate` as a double,
+ * for example `529200 / 44100.0`. The start has a fade in of 5 ms, so that it
+ * does not click, or the `fade_in` of the event when that is longer.
+ *
+ * After the end of the sound, the instance ends at the next
+ * rkau_context_update, with its "ended" notification. A position after the
+ * loop end plays the rest of the sound once, with no loop. When the loop ends
+ * at the end of the sound, a position after it goes on inside the loop: at the
+ * place where the sound would be after that time. A stream of a decoder
+ * plug-in that gives no frame count does not know its end before the voice is
+ * there: a position after it gives the loop start of a sound that loops, or
+ * the end of one that does not.
+ *
+ * A marker region with the start position in it gives its start
+ * (RKAU_NOTIFICATION_MARKER). The other markers before the start position give
+ * nothing. A stream reads its first blocks again at the position, and for an
+ * Ogg Vorbis file a few more to find it, so it can start some updates later
+ * than from position 0.
+ *
+ * @param context The context.
+ * @param event An id from rkau_event_find.
+ * @param start_seconds The start position in seconds of the sound file with no
+ * pitch change, 0 or more.
+ * @param out_instance Gets the handle of the new instance, or 0 on failure.
+ * Can be null when the host does not need the handle.
+ * @return The results of rkau_event_play. RKAU_ERROR_INVALID_ARGUMENT also for
+ * a position below 0 and one that is not finite.
+ */
+RKAU_API rkau_result rkau_event_play_at(rkau_context* context, rkau_event_id event,
+                                        double start_seconds, rkau_instance* out_instance);
 
 /* ------------------------------------------------------------------------
  * Game parameters
@@ -1046,8 +1155,8 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief A fade time for rkau_instance_stop: the `fade_out` of the event of
- * the instance.
+ * @brief A fade time for rkau_instance_stop and rkau_bus_stop_all: the
+ * `fade_out` of the event of the instance.
  */
 #define RKAU_FADE_EVENT (-1.0f)
 
@@ -1069,6 +1178,59 @@ RKAU_API rkau_result rkau_instance_set_param(rkau_context* context, rkau_instanc
 RKAU_API rkau_result rkau_instance_stop(rkau_context* context, rkau_instance instance,
                                         float fade_seconds);
 
+/**
+ * @brief Ends the loop of an event instance: it leaves its loop, plays the
+ * part of its sound after the loop end once, and ends with its "ended"
+ * notification. The change goes to the audio thread at the next
+ * rkau_context_update.
+ *
+ * The key `loop_exit` of the event tells how the sound leaves the loop. With
+ * `pass_end`, the default, the pass that plays goes on to the loop end. With
+ * `now`, the sound crosses over to the part after the loop end at once, in the
+ * time of the key `loop_exit_fade`. A loop with no part after it ends after
+ * the pass that plays, or fades out in that time.
+ *
+ * A paused instance leaves its loop after the resume. Until it ends, the
+ * instance is a playing one: it counts for `max_instances` of its event, and
+ * rkau_instance_stop fades it out. The call changes nothing for a sound that
+ * does not loop, for one that leaves its loop already and for an instance that
+ * fades out after a stop.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0, for
+ * a handle that rkau_event_play never gave, and from a stream callback) or
+ * RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_end_loop(rkau_context* context, rkau_instance instance);
+
+/**
+ * @brief Pauses or resumes one event instance at the next
+ * rkau_context_update, with a ramp of 5 ms so that it does not click. The
+ * other sounds of its bus play on.
+ *
+ * A paused instance makes no sound and keeps its play position, and it plays
+ * on from there after the resume. An instance that did not start waits at its
+ * first frame. The pause of the instance and the pause of its bus
+ * (rkau_bus_set_paused) are apart: it plays only when both are off.
+ *
+ * As on a paused bus, a paused instance is virtual
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and gives its voice to other sounds; only a
+ * stream keeps its voice. It counts for `max_instances` of its event, and it
+ * ducks no bus. A stop ends it at once with no fade, and a pause ends an
+ * instance that fades out after a stop.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param paused 1 to pause, 0 to resume. A pause of a paused instance changes
+ * nothing.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0, for
+ * a handle that rkau_event_play never gave, for `paused` other than 0 and 1,
+ * and from a stream callback) or RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_set_paused(rkau_context* context, rkau_instance instance,
+                                              uint32_t paused);
+
 /** @brief The state of an event instance. */
 typedef uint32_t rkau_instance_state;
 enum {
@@ -1086,7 +1248,8 @@ enum {
      * @brief The instance plays with no real voice, so it makes no sound: there
      * are more instances than voices, or the player cannot hear it
      * (rkau_context_update). Its play position, loops and parameters move
-     * on (on a paused bus, the position waits for the resume), it gives
+     * on (for a paused instance and on a paused bus, the position waits for
+     * the resume), it gives
      * its markers and its "ended" notification, and it counts for
      * `max_instances` of its event. It ducks no bus. It gets a voice again
      * with no call of the host. A stop ends it at once. An instance with
@@ -1100,7 +1263,8 @@ enum {
 /**
  * @brief Gives the state of an event instance, as the game thread knows it.
  * The function does no work with the audio thread: the state changes only at
- * rkau_event_play, rkau_instance_stop and rkau_context_update, and at
+ * rkau_event_play, rkau_instance_stop, rkau_bus_stop_all and
+ * rkau_context_update, and at rkau_instance_set_paused and
  * rkau_bus_set_paused for an instance that did not start.
  *
  * @param context The context.
@@ -1112,6 +1276,29 @@ enum {
  */
 RKAU_API rkau_result rkau_instance_get_state(rkau_context* context, rkau_instance instance,
                                              rkau_instance_state* out_state);
+
+/**
+ * @brief Gives the play position of an event instance: how far it is in its
+ * sound file. rkau_event_play_at can start the sound there again, also in a
+ * later run of the game: read the position before the stop, as an instance
+ * that ended has none.
+ *
+ * The position is in seconds of the sound file, so a pitch change does not
+ * change its unit, and in a loop it goes back at each pass. It is the position
+ * after the last rkau_context_render: the player hears it later, by the delay
+ * of the output device. It stands still in a pause and moves on for a virtual
+ * instance. Before the start of the instance, it is the start position of the
+ * play. A saved game must keep the full double: as text, it needs 17
+ * significant digits.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play.
+ * @param out_seconds Gets the position, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0 and
+ * for a handle that rkau_event_play never gave) or RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_get_play_position(rkau_context* context, rkau_instance instance,
+                                                     double* out_seconds);
 
 /* ------------------------------------------------------------------------
  * 3D sound
@@ -1377,6 +1564,60 @@ RKAU_API rkau_result rkau_bus_find(rkau_context* context, const char* name, size
 RKAU_API rkau_result rkau_bus_set_paused(rkau_context* context, rkau_bus_id bus, uint32_t paused);
 
 /**
+ * @brief Sets the player volume of a bus, for example for a volume slider of
+ * a settings screen. The change starts at the next rkau_context_update and
+ * moves in a straight line over 20 ms, so that it does not click.
+ *
+ * The bus plays at its volume of the mix file, times the player volume. So
+ * the snapshots, the ducking and a reload of the mix file change the volume
+ * of the bus as before, and the player volume stays. It works on the output
+ * of the bus: on all sounds of the bus and of the buses below it, and on
+ * what all these buses send to other buses. It starts at 1.
+ *
+ * With the player volume 0, the bus is silent: its instances are virtual
+ * (RKAU_INSTANCE_STATE_VIRTUAL) and play on with no sound, and they duck no
+ * other bus. Only streams keep their voices. The other instances fade out over
+ * the 5 ms of a change to virtual, before the 20 ms end.
+ *
+ * A volume is a gain, so 0.5 is only 6 dB quieter. For a slider, give the
+ * square of its position (0 to 1): its middle is then 12 dB quieter.
+ *
+ * Without a mix, the master bus has a player volume too, which stays when the
+ * mix loads. The library does not save the volumes: the game does.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find.
+ * @param volume The volume from 0 (silence) to 1 (the volume of the mix).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that
+ * rkau_bus_find never gave, and for a volume outside 0 to 1).
+ */
+RKAU_API rkau_result rkau_bus_set_volume(rkau_context* context, rkau_bus_id bus, float volume);
+
+/**
+ * @brief Stops all event instances on a bus and on the buses below it with a
+ * fade out, for example the sounds of a level at its end. The master bus
+ * stops all sounds. The fades start at the next rkau_context_update.
+ *
+ * It stops the instances of now, as rkau_instance_stop does for each one. An
+ * instance that plays after this call is not stopped, also when it plays
+ * before the next update. An instance that fades out already never gets a
+ * longer fade. A paused instance, and one on a paused bus, ends at once with
+ * no fade.
+ *
+ * It stops no effect of a bus: the echoes of a reverb die away.
+ *
+ * @param context The context.
+ * @param bus An id from rkau_bus_find. For a bus that a reload removed, it
+ * does nothing: the instances of the bus play on another one now.
+ * @param fade_seconds The time of the fade, 0 or more, or RKAU_FADE_EVENT for
+ * the `fade_out` of the event of each instance. 0 stops at once.
+ * @return RKAU_OK (also with no instance on the bus), or
+ * RKAU_ERROR_INVALID_ARGUMENT (also for a bus id that rkau_bus_find never
+ * gave, and from a stream callback).
+ */
+RKAU_API rkau_result rkau_bus_stop_all(rkau_context* context, rkau_bus_id bus, float fade_seconds);
+
+/**
  * @brief Finds a snapshot of the mix (rkau_mix_load) by its name. Call it
  * once, not for each frame.
  *
@@ -1431,8 +1672,8 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  * keeps its place in its range. A parameter that the game set keeps its
  * value, inside the new range; another one moves to the new default. The
  * other keys apply from the next play: `sounds`, `sound_sets`, `pick`,
- * `load`, `loop`, `fade_in`, `max_instances`, `at_limit`, and whether the
- * event is a 3D event.
+ * `load`, `loop`, `loop_start`, `loop_end`, `loop_exit`, `loop_exit_fade`,
+ * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
  *
  * The mix file (rkau_mix_load): all of it can change, and it applies to all
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active
@@ -1445,7 +1686,8 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  *
  * A sound file: the instances that play keep the old file until they end,
  * and the next play uses the new one. Each play of a stream opens its file
- * again, so a stream needs no call for a new file. How a stream that plays
+ * again, so a stream needs a call for a new file only when it has a part after
+ * its loop, whose start stays in memory. How a stream that plays
  * keeps its old file is up to the stream interface. A sound file that was
  * missing or broken at the load joins its events when it changes: their
  * event files load again, with their warnings when it is still broken.
@@ -1737,10 +1979,16 @@ typedef struct rkau_decoder_desc {
      * @brief Audio thread: makes `voice` ready to decode from the frame
      * `frame` of the sound. Gives the byte where the decode goes on, from the
      * start of the encoded audio, and the frames that the library then drops
-     * from the first decode calls. The library calls it with frame 0 at the
-     * start of each pass of a sound, and with other frames only for a sound
-     * in memory: a stream always gets frame 0, and its byte must be 0. In the
-     * decoded mode, the game thread calls it at the load. Required.
+     * from the first decode calls. The library calls it at the start of each
+     * pass of a sound, with frame 0 or with the start of the loop, at a start
+     * in the middle (rkau_event_play_at, or a voice that was virtual), and when
+     * the sound leaves its loop (rkau_instance_end_loop).
+     * In the decoded mode, the game thread calls it at the load. For a
+     * stream, the game thread also calls it before the voice starts, with the
+     * memory of that voice, to find the bytes to read; for the same frame it
+     * must always give the same byte. The frames before a loop end must come
+     * from the bytes before the byte of the loop end, or from the one stream
+     * block after it. Required.
      */
     void (*seek)(void* user_data, void* voice, const rkau_decoder_info* info, uint64_t frame,
                  uint64_t* out_byte, uint64_t* out_skip_frames);
@@ -1754,8 +2002,11 @@ typedef struct rkau_decoder_desc {
      * call that gives no frames and uses no bytes asks for more bytes; when
      * the library has no more, the pass ends. A plug-in can keep frames in
      * its voice memory for the next call. Samples that are not finite play
-     * as 0. In the decoded mode, the game thread calls it at the load.
-     * Required.
+     * as 0. In the decoded mode, the game thread calls it at the load. For a
+     * stream with a part after its loop, the game thread also calls it in
+     * rkau_context_update before the first play starts, to keep the start of
+     * that part. Voices can decode on the audio thread at the same time, so a
+     * plug-in keeps the state of a voice in the voice memory only. Required.
      */
     uint32_t (*decode)(void* user_data, void* voice, const rkau_decoder_info* info,
                        const void* bytes, size_t size, float* frames, uint32_t max_frames,

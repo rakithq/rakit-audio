@@ -1,3 +1,5 @@
+#include "rkau_build_options.h"
+
 #include "codec/vorbis.hpp"
 
 #include "codec/vorbis_stb.h"
@@ -47,8 +49,7 @@ std::expected<VorbisDecoder, VorbisFailure> VorbisDecoder::open(std::span<std::b
                                                                 std::string_view bytes) noexcept {
     // The copy of the state for restart() comes first, then the work memory
     // of stb_vorbis.
-    const std::size_t state_size =
-        (rakit_audio_vorbis_state_size() + (memory_alignment - 1)) & ~(memory_alignment - 1);
+    const std::size_t state_size = VorbisDecoder::state_size();
     if (memory.size() < min_vorbis_memory_size || memory.size() < state_size + memory_alignment) {
         return invalid(vorbis_memory_message);
     }
@@ -107,18 +108,49 @@ VorbisPacket VorbisDecoder::decode(std::string_view bytes) const noexcept {
         return VorbisPacket{
             .bytes_used = static_cast<std::size_t>(std::max(used, 0)),
             .frame_count = 0,
+            .early_frames = 0,
             .channels = nullptr,
         };
     }
     return VorbisPacket{
         .bytes_used = static_cast<std::size_t>(std::max(used, 0)),
         .frame_count = static_cast<std::uint32_t>(frames),
+        .early_frames = 0,
         .channels = channels,
     };
 }
 
 void VorbisDecoder::restart() const noexcept {
     rakit_audio_vorbis_restore(handle_, state_);
+}
+
+VorbisPacket VorbisDecoder::skip(std::string_view bytes) const noexcept {
+    int frames = 0;
+    int early = 0;
+    const int used = rakit_audio_vorbis_skip(handle_, unsigned_bytes(bytes),
+                                             clamp_size(bytes.size()), &frames, &early);
+    return VorbisPacket{
+        .bytes_used = static_cast<std::size_t>(std::max(used, 0)),
+        .frame_count = static_cast<std::uint32_t>(std::max(frames, 0)),
+        .early_frames = static_cast<std::uint32_t>(std::max(early, 0)),
+        .channels = nullptr,
+    };
+}
+
+void VorbisDecoder::start_at_page() const noexcept {
+    rakit_audio_vorbis_set_place(handle_, 0, 0);
+}
+
+std::size_t VorbisDecoder::state_size() noexcept {
+    return (rakit_audio_vorbis_state_size() + (memory_alignment - 1)) & ~(memory_alignment - 1);
+}
+
+void VorbisDecoder::save(std::span<std::byte> state) const noexcept {
+    rakit_audio_vorbis_save(handle_, state.data());
+}
+
+void VorbisDecoder::restore(std::span<const std::byte> state) const noexcept {
+    rakit_audio_vorbis_restore(handle_, state.data());
 }
 
 std::expected<DecodedSound, VorbisFailure> decode_vorbis(std::string_view bytes,
@@ -178,6 +210,10 @@ std::expected<DecodedSound, VorbisFailure> decode_vorbis(std::string_view bytes,
 
 bool is_ogg(std::string_view bytes) noexcept {
     return bytes.starts_with("OggS");
+}
+
+bool is_vorbis_file(std::string_view bytes) noexcept {
+    return RKAU_VORBIS != 0 && is_ogg(bytes);
 }
 
 } // namespace rakit::audio::codec

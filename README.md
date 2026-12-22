@@ -10,7 +10,7 @@ mixer and data-driven sound events: a sound designer writes the events and the
 mix in TOML files, and the game plays an event by name. A change to a TOML
 file applies while the game runs (hot reload).
 
-> **Status: 0.1.0.** Milestone 1 (the sound test room) is done. Before 1.0,
+> **Status: 0.2.0.** Milestone 1 (the sound test room) is done. Before 1.0,
 > each minor version can break the API. See [CHANGELOG.md](CHANGELOG.md) for
 > the changes in each release and
 > [docs/specs/m1-sound-test-room.md](docs/specs/m1-sound-test-room.md) for
@@ -53,6 +53,24 @@ To run some test cases only, give a part of the name:
 build/debug/tests/rakit_audio_capi_tests version
 ```
 
+### Build options
+
+Build options change the compiled library, but never the public headers or
+the ABI ([docs/c-api-rules.md](docs/c-api-rules.md), section 10).
+`rkau_get_build_options()` gives the options of a compiled library.
+
+| Option | CMake option | Values |
+| --- | --- | --- |
+| `RKAU_VORBIS` | `RAKIT_AUDIO_VORBIS` | `1` (`ON`, default): the Ogg Vorbis decoder. `0` (`OFF`): no decoder; an Ogg Vorbis file is then a file of no known format, which a decoder plug-in can still decode. |
+
+With CMake, set the CMake option, for example `-DRAKIT_AUDIO_VORBIS=OFF`.
+With another build system, compile the source files of the library with a
+user config file:
+[config/rakit_audio_config_example.h](config/rakit_audio_config_example.h)
+tells how, and
+[tests/foreign_build/CMakeLists.txt](tests/foreign_build/CMakeLists.txt)
+shows such a build.
+
 ## Hear sound: the SDL3 backend adapter
 
 The library opens no audio device. The SDL3 backend adapter
@@ -86,9 +104,10 @@ The sound test room ([samples/room](samples/room/README.md)) is a tour of all
 parts of the library in one window, with on-screen controls from
 [Rakit UI](https://github.com/rakithq/rakit-ui) and the debug data of the
 context: streamed music with a pause snapshot, footsteps with surface and
-speed parameters, a 3D source with Doppler, a hall reverb, dialog that ducks
-the music and shows subtitles from markers, and hot reload. The `samples`
-preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`, which downloads Rakit UI):
+speed parameters, a 3D source with Doppler, volume sliders for the player, a
+hall reverb, dialog that ducks the music and shows subtitles from markers,
+controls that play sound events, and hot reload. The `samples` preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`,
+which downloads Rakit UI):
 
 ```sh
 build/samples/samples/room/room
@@ -147,11 +166,13 @@ The C API benchmarks and the CI compare with the base commit are in
 
 ```sh
 sh scripts/abi-check.sh develop
+sh scripts/abi-check.sh --options
 ```
 
 It needs Linux, Python 3, and `abidiff` and `abidw` (package
-`abigail-tools`). See
-[docs/c-api-rules.md](docs/c-api-rules.md), section 9.
+`abigail-tools`). The second command checks that the build options do not
+change the ABI. See [docs/c-api-rules.md](docs/c-api-rules.md), sections 9
+and 10.
 
 ## Releases
 

@@ -9,6 +9,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/name_index.hpp"
 #include "core/panner.hpp"
@@ -16,6 +17,7 @@
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
+#include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "rakit_audio.h"
@@ -23,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -68,6 +71,11 @@ struct Sound {
     // their points.
     codec::WavMarkers markers;
     MarkerPoints marker_points;
+    // The loop points of a WAV or an Ogg Vorbis file in the decoded or the
+    // compressed mode.
+    LoopPoints loop;
+    // The endings of the loops of a stream, a list.
+    StreamEnding* endings = nullptr;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.
@@ -98,6 +106,8 @@ struct SoundSettings {
     // voices.
     const PluginRegistry* plugins = nullptr;
     std::size_t plugin_slot_size = 0;
+    // The bytes of the ring of a stream.
+    std::size_t stream_ring_size = 0;
 };
 
 // The variants of one sound set, and the state of its pick on the game
@@ -280,6 +290,18 @@ class EventStore {
             }
         }
         unused_sounds_.truncate(kept);
+        if (has_unused_endings_) {
+            has_unused_endings_ = false;
+            for (Sound* sound : sounds_.span()) {
+                if (has_unused_ending(*sound)) {
+                    if (in_use(sound->data)) {
+                        has_unused_endings_ = true;
+                    } else {
+                        release_unused_endings(*sound);
+                    }
+                }
+            }
+        }
     }
 
     // The id of the event with `name`: its index plus 1, so that 0 is never
@@ -413,7 +435,7 @@ class EventStore {
                                      const EventLists& lists) const noexcept;
     // Loads the variants of `paths` into `set`.
     [[nodiscard]] std::expected<void, Error>
-    load_set(std::uint32_t file, data::LoadMode mode,
+    load_set(std::uint32_t file, data::LoadMode mode, const EventSettings& settings,
              std::span<const data::VariantDefinition> paths, SoundSet& set, EventLists& lists,
              const DiagnosticSink& sink) noexcept;
     // Removes the sounds and names that a failed load added, and undoes its
@@ -441,6 +463,17 @@ class EventStore {
     // Moves the sounds that no event and no missing sound names to
     // unused_sounds_, which has room for them.
     void drop_sounds() noexcept;
+    // Takes the memory for the ending of the loop of a stream sound, when it
+    // can have one and has no memory for these loop points.
+    [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound,
+                                                        const EventSettings& settings) noexcept;
+    [[nodiscard]] std::expected<void, Error>
+    add_ending(Sound& sound, const std::optional<LoopPoints>& points, std::size_t samples) noexcept;
+    // Marks the endings that an event uses.
+    void name_endings() noexcept;
+    [[nodiscard]] static bool has_unused_ending(const Sound& sound) noexcept;
+    void release_unused_endings(Sound& sound) const noexcept;
+    void release_ending(StreamEnding* ending) const noexcept;
 
     // The sound of `variant` of the event file at `event_file`. Gives a
     // warning for a sound with a problem, which cannot play.
@@ -475,6 +508,12 @@ class EventStore {
     // had, at `position`.
     static void report_marker_problems(const Sound& sound, SourcePosition position,
                                        const DiagnosticSink& sink) noexcept;
+    // True when `sound` is a variant of `event`.
+    [[nodiscard]] bool uses_sound(const Event& event, const Sound* sound) const noexcept;
+    // Gives a warning when the loop points of `sound` in an event with
+    // `settings` are bad.
+    static void report_loop_problem(const Sound& sound, const EventSettings& settings,
+                                    SourcePosition position, const DiagnosticSink& sink) noexcept;
     // Gives the warning about the problem of `sound`, and `result`: what the
     // library does now.
     static void report_problem(const Sound& sound, SourcePosition position, std::string_view result,
@@ -517,6 +556,8 @@ class EventStore {
     // The sounds that a reload replaced or that no event names any more: an
     // instance can still use them.
     Array<Sound*> unused_sounds_;
+    // A sound of sounds_ can have an ending that no event uses.
+    bool has_unused_endings_ = false;
     // An event never leaves the list, so that its id stays (Event::removed).
     Array<Event> events_;
     Array<OwnedText> files_;

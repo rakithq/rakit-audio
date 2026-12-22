@@ -71,6 +71,9 @@ the library (for example `ui`).
      `is_always_lock_free` checks each `std::atomic` type that the core
      uses. Do not use `wait` or `notify`, because they can block.
 
+   It also adds `<optional>`, for a value that can be missing with no error
+   ([ADR 0024](adr/0024-start-position-and-loop-points.md)).
+
    Do not use other headers in the core, for example `<vector>`, `<string>`,
    `<memory>`, `<functional>`, `<format>`, `<print>` or `<iostream>`.
 3. The core gets all memory from the host allocator (c-api-rules.md, rule
@@ -133,10 +136,11 @@ the library (for example `ui`).
 1. `.clang-tidy` turns on these check groups: `bugprone`, `cppcoreguidelines`,
    `misc`, `modernize`, `performance`, `portability` and `readability`. Each
    warning is an error. `tests/.clang-tidy` turns off more checks for test
-   code.
+   code. `src/desktop/.clang-tidy` turns off `cppcoreguidelines-no-malloc`
+   for the desktop module, which gives memory from the C heap.
 2. A check is turned off only when it fights low-level code or a rule in this
-   file. Each turned-off check has a comment with the reason in `.clang-tidy`
-   or `tests/.clang-tidy`.
+   file. Each turned-off check has a comment with the reason in the
+   `.clang-tidy` file that turns it off.
 3. A `NOLINT` comment names the check and gives a reason. Do not write a
    `NOLINT` with no check name.
 

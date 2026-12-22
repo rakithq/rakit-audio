@@ -52,8 +52,10 @@ A callback must not call a function that would change what the call does:
 - The notification callback can play and stop sounds, but cannot update,
   load or destroy. A play in it starts at the next update.
 - The stream interface can call the functions that only read, and
-  `rkau_bus_set_paused` and `rkau_snapshot_set_active`. A play, a stop, a
-  load, an update or a destroy from it gives `RKAU_ERROR_INVALID_ARGUMENT`.
+  `rkau_bus_set_paused`, `rkau_bus_set_volume`, `rkau_snapshot_set_active`
+  and `rkau_context_set_mono`. A play, a stop, an end of a loop, a
+  pause of an instance, a load, an update or a destroy from it gives
+  `RKAU_ERROR_INVALID_ARGUMENT`.
 - Plug-in callbacks get no context, and a call that loads, plays, stops,
   updates or destroys gives `RKAU_ERROR_INVALID_ARGUMENT`.
 
@@ -64,6 +66,10 @@ Each header tells which functions a callback can call.
 The `process` function of an effect plug-in, and the `seek` and `decode`
 functions of a decoder plug-in, run on the audio thread. They must not wait,
 lock or allocate. A plug-in gets its memory in its calls on the game thread.
+The game thread also calls `seek` and `decode`: at the load in the decoded
+mode, and in `rkau_context_update` for a stream, to find its first bytes and to
+keep the start of the part after its loop. So `decode` can run on the two
+threads at the same time, with different voice memory.
 See [plug-ins](plugins.md).
 
 ## Streams on a thread of the game

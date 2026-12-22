@@ -145,6 +145,8 @@ class MixData {
                                                             const MixFormat& format) noexcept;
     void make_buses(const Source& source, const MixFormat& format) noexcept;
     [[nodiscard]] std::expected<void, Error> make_sends(const Source& source) noexcept;
+    // The first bus on both ways to the output: from `bus` and from `target`.
+    [[nodiscard]] std::uint32_t find_join(std::uint32_t bus, std::uint32_t target) const noexcept;
     [[nodiscard]] std::expected<void, Error> make_reverbs(const Source& source,
                                                           const MixFormat& format) noexcept;
     [[nodiscard]] std::expected<SharedReverb*, Error>

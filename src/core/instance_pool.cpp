@@ -8,6 +8,8 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
+#include "core/prepare.hpp"
+#include "core/resampler.hpp"
 #include "core/source_pool.hpp"
 #include "core/voice_source.hpp"
 
@@ -28,13 +30,15 @@ constexpr std::uint64_t index_mask = 0xFFFFFFFFU;
 
 // The command that fades `voice` out over `fade_frames` frames, then stops
 // it.
-Command stop_command(std::uint32_t voice, std::uint32_t fade_frames) noexcept {
+Command stop_command(std::uint32_t voice, std::uint32_t fade_frames,
+                     bool keeps_shorter_fade) noexcept {
     return Command{
         .type = CommandType::stop,
         .voice = voice,
         .start_number = 0,
         .start = VoiceStart(),
         .fade_frames = fade_frames,
+        .keeps_shorter_fade = keeps_shorter_fade,
     };
 }
 
@@ -155,11 +159,14 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.phase = InstancePhase::playing;
     instance.start_sent = false;
     instance.stop_requested = false;
+    instance.loop_end_requested = false;
     instance.stop_fade = StopFade{};
     instance.fade_frames = 0;
     instance.voice = VoiceState::is_virtual;
     instance.chosen = false;
     instance.replaced = false;
+    instance.paused = false;
+    instance.sent_paused = false;
     instance.start = start;
     instance.params = params;
     instance.curve = start.curve;
@@ -169,9 +176,6 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.source = source;
     instance.play_number = ++play_count_;
     stream_count_ += is_stream(instance) ? 1U : 0U;
-    // The voice of a free slot finished, so the audio thread does not write
-    // its play position until the start of this instance.
-    voices_[index].debug_position.store(0, std::memory_order_relaxed);
     add_pending(index);
     return handle_of(index);
 }
@@ -185,6 +189,49 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
     request_stop(static_cast<std::uint32_t>(*instance - instances_.data()),
                  event_fade ? (*instance)->start.fade_out_frames : fade_frames);
     return {};
+}
+
+std::expected<void, Error> InstancePool::end_loop(std::uint64_t handle) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
+    }
+    if ((*instance)->phase == InstancePhase::stopping) {
+        // The fade out ends the instance in its loop.
+        return {};
+    }
+    (*instance)->loop_end_requested = true;
+    add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
+    return {};
+}
+
+std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool paused) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (!instance) {
+        return std::unexpected(instance.error());
+    }
+    (*instance)->paused = paused;
+    add_pending(static_cast<std::uint32_t>(*instance - instances_.data()));
+    return {};
+}
+
+void InstancePool::stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
+                              bool event_fade) noexcept {
+    for (std::uint32_t index = 0; index < instances_.size(); ++index) {
+        Instance& instance = instances_[index];
+        if (!is_live(instance) || !buses[instance.start.voice.bus]) {
+            continue;
+        }
+        const std::uint32_t frames = event_fade ? instance.start.fade_out_frames : fade_frames;
+        if (instance.stop_requested) {
+            instance.fade_frames = std::min(instance.fade_frames, frames);
+            continue;
+        }
+        // Only the mixer knows how much of a fade out is left: the game time
+        // can stand or run at another speed.
+        request_stop(index, frames);
+        instance.keeps_shorter_fade = true;
+    }
 }
 
 std::expected<std::uint32_t, Error> InstancePool::event_of(std::uint64_t handle) noexcept {
@@ -338,6 +385,23 @@ std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) co
     return InstanceState::ended;
 }
 
+std::expected<double, Error> InstancePool::play_position(std::uint64_t handle) noexcept {
+    return find(handle).transform([this](const Instance* instance) noexcept {
+        return play_position_at(static_cast<std::uint32_t>(instance - instances_.data()));
+    });
+}
+
+double InstancePool::play_position_at(std::uint32_t index) const noexcept {
+    const Instance& instance = instances_[index];
+    if (!instance.start_sent) {
+        return instance.start.voice.range.start_seconds;
+    }
+    constexpr auto fraction_scale = static_cast<double>(std::uint64_t{1} << position_fraction_bits);
+    const std::uint64_t position = voices_[index].play_position.load(std::memory_order_relaxed);
+    return static_cast<double>(position) / fraction_scale /
+           static_cast<double>(instance.sound_rate);
+}
+
 void InstancePool::read_voices() noexcept {
     // Instances whose voice finished end now, also when a stop waits. A
     // command that is still in the queue for the voice comes before the next
@@ -428,6 +492,12 @@ void InstancePool::choose_voices(std::span<const float> bus_gains) noexcept {
 bool InstancePool::send_losers() noexcept {
     for (std::size_t index = 0; index < instances_.size(); ++index) {
         Instance& instance = instances_[index];
+        // A pause comes before the change to virtual: the voice then ramps out
+        // for the pause and keeps its position.
+        if (is_live(instance) && instance.start_sent && instance.paused &&
+            !send_pause(static_cast<std::uint32_t>(index))) {
+            return false;
+        }
         if (instance.chosen || !instance.start_sent || !can_lose_voice(instance)) {
             continue;
         }
@@ -560,7 +630,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     }
     // A stream opens here, on the game thread.
     const std::expected<SourceStart, Prepare> source =
-        sources_->prepare(instance.source, *plan.sound, plan.loop);
+        sources_->prepare(instance.source, *plan.sound, plan.range);
     if (!source) {
         if (source.error() == Prepare::wait) {
             return PendingStep::wait;
@@ -575,13 +645,17 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     VoiceStart start = voice_values(instance);
     start.source = *source;
     start.fade_in_frames = plan.fade_in_frames;
-    start.loop = plan.loop;
     start.real = real;
+    start.paused = instance.paused;
     // A stream reads its markers when it opens.
     start.markers = source->kind == SourceKind::stream ? source->stream->markers : plan.markers;
     start.instance = handle_of(index);
     start.event = instance.start.rules.event;
     voices_[index].virtual_step.store(start.step, std::memory_order_relaxed);
+    // The voice of an earlier instance finished, so the audio thread does not
+    // write its play position until this start.
+    voices_[index].play_position.store(source->first_frame << position_fraction_bits,
+                                       std::memory_order_relaxed);
     if (!commands_->push(Command{
             .type = CommandType::start,
             .voice = index,
@@ -597,6 +671,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start_count_ = start_number;
     instance.start_number = start_number;
     instance.start_sent = true;
+    instance.sent_paused = instance.paused;
     instance.start_time = time_;
     instance.sent_bus = plan.bus;
     instance.voice = real ? VoiceState::real : VoiceState::is_virtual;
@@ -616,7 +691,7 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
         return PendingStep::wait;
     }
     const std::expected<SourceStart, Prepare> source =
-        sources_->prepare(instance.source, *plan.sound, plan.loop);
+        sources_->prepare(instance.source, *plan.sound, plan.range);
     if (!source) {
         // Only a stream can fail or wait, and it is never virtual.
         return PendingStep::done;
@@ -663,6 +738,28 @@ InstancePool::PendingStep InstancePool::send_voice_values(std::uint32_t index) n
     return PendingStep::done;
 }
 
+bool InstancePool::send_pause(std::uint32_t index) noexcept {
+    Instance& instance = instances_[index];
+    if (instance.paused == instance.sent_paused) {
+        return true;
+    }
+    if (!commands_->push(Command{
+            .type = CommandType::set_voice_paused,
+            .voice = index,
+            .start_number = 0,
+            .leave_number = 0,
+            .start = VoiceStart(),
+            .fade_frames = 0,
+            .graph = nullptr,
+            .bus = 0,
+            .paused = instance.paused,
+        })) {
+        return false;
+    }
+    instance.sent_paused = instance.paused;
+    return true;
+}
+
 InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
     if (!is_live(instance)) {
@@ -675,19 +772,29 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
             return started;
         }
     }
+    if (instance.loop_end_requested) {
+        Command command;
+        const VoicePlan& plan = instance.start.voice;
+        const auto fade_frames = [&plan](double rate) noexcept {
+            return static_cast<std::uint32_t>(std::llround(plan.loop_exit_fade_seconds * rate));
+        };
+        command.type = CommandType::end_loop;
+        command.voice = index;
+        command.exits_now = plan.loop_exit == LoopExit::now;
+        command.cross_frames = fade_frames(instance.sound_rate);
+        command.fade_frames = fade_frames(sample_rate_);
+        if (!commands_->push(command)) {
+            return PendingStep::queue_full;
+        }
+        instance.loop_end_requested = false;
+    }
     if (instance.stop_requested) {
-        if (!commands_->push(stop_command(index, instance.fade_frames))) {
+        if (!commands_->push(
+                stop_command(index, instance.fade_frames, instance.keeps_shorter_fade))) {
             return PendingStep::queue_full;
         }
         instance.stop_requested = false;
-        // The fade starts in the mixer now, from the volume of the mixer at
-        // this time, so the game thread counts it from here too.
-        instance.stop_fade = StopFade{
-            .sent = true,
-            .time = time_,
-            .volume = mixer_fade_volume(instance),
-            .seconds = instance.fade_frames / sample_rate_,
-        };
+        note_stop_fade(instance);
     }
     PendingStep step = PendingStep::done;
     if (instance.chosen && instance.voice != VoiceState::real) {
@@ -697,6 +804,11 @@ InstancePool::PendingStep InstancePool::send_commands(std::uint32_t index) noexc
         // While it waits for reader memory, its position still moves on.
         const PendingStep sent = send_voice_values(index);
         step = sent == PendingStep::done ? step : sent;
+    }
+    // A resume comes last: the voice is real again before it moves on, and a
+    // stop still finds a paused voice, which it ends at once.
+    if (step != PendingStep::queue_full && !send_pause(index)) {
+        step = PendingStep::queue_full;
     }
     return step;
 }
@@ -781,14 +893,16 @@ float InstancePool::loudness(const Instance& instance) const noexcept {
 
 bool InstancePool::is_paused(const Instance& instance) const noexcept {
     const std::uint32_t bus = instance.start.voice.bus;
-    return bus < paused_buses_.size() && paused_buses_[bus];
+    return instance.paused || (bus < paused_buses_.size() && paused_buses_[bus]);
 }
 
-void InstancePool::find_playing_buses(std::span<bool> playing) const noexcept {
+void InstancePool::find_playing_buses(std::span<bool> playing,
+                                      std::span<const float> bus_gains) const noexcept {
     std::ranges::fill(playing, false);
     for (const Instance& instance : instances_) {
         if (instance.phase == InstancePhase::playing && instance.start_sent &&
-            instance.voice == VoiceState::real && !is_paused(instance)) {
+            instance.voice == VoiceState::real && !is_paused(instance) &&
+            bus_gains[instance.start.voice.bus] >= quietest_gain) {
             playing[instance.start.voice.bus] = true;
         }
     }
@@ -828,7 +942,24 @@ void InstancePool::request_stop(std::uint32_t index, std::uint32_t fade_frames) 
     instance.phase = InstancePhase::stopping;
     instance.stop_requested = true;
     instance.fade_frames = fade_frames;
+    instance.keeps_shorter_fade = false;
     add_pending(index);
+}
+
+void InstancePool::note_stop_fade(Instance& instance) const noexcept {
+    const StopFade& stop = instance.stop_fade;
+    const double seconds = instance.fade_frames / sample_rate_;
+    if (instance.keeps_shorter_fade && stop.sent && stop.time + stop.seconds <= time_ + seconds) {
+        return;
+    }
+    // The fade starts in the mixer now, so the game thread counts it from here
+    // too.
+    instance.stop_fade = StopFade{
+        .sent = true,
+        .time = time_,
+        .volume = mixer_fade_volume(instance),
+        .seconds = seconds,
+    };
 }
 
 void InstancePool::add_pending(std::uint32_t index) noexcept {

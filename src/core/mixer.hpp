@@ -1,11 +1,13 @@
 #pragma once
 
 #include "codec/wav.hpp"
+#include "codec/wav_markers.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/debug_data.hpp"
 #include "core/effects.hpp"
 #include "core/markers.hpp"
+#include "core/mono_mix.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
 
@@ -33,7 +35,7 @@ enum class Presence : std::uint8_t {
 // The state of one voice. Only the audio thread reads or writes it.
 struct Voice {
     // The decoded samples of the voice, or null for a voice that decodes
-    // while it plays: `source` then gives its frames.
+    // while it plays or that left its loop: `source` then gives its frames.
     const codec::DecodedSound* sound = nullptr;
     // The play position in frames of the sound, as a 32.32 fixed-point
     // number, and the step for each output frame.
@@ -48,6 +50,9 @@ struct Voice {
     // The volume of a change between real and virtual and of a move, in
     // frames of the ramp of the mixer: all of them for the full volume.
     std::uint32_t presence_level = 0;
+    // The volume of the voice for its own pause, in frames of the ramp of the
+    // mixer: all of them when it plays, 0 when it makes no sound.
+    std::uint32_t pause_level = 0;
     // The number of the last make_virtual command.
     std::uint32_t leave_number = 0;
     // The volume of the fades, from 0 to 1, and a straight ramp of it: the
@@ -59,10 +64,17 @@ struct Voice {
     std::uint32_t ramp_left = 0;
     // The voice stops at the end of its ramp.
     bool stopping = false;
-    // The voice started while its bus was paused: it waits at its first
-    // frame for the resume, also while the bus ramps out.
+    // The voice started while its bus was paused, or it was paused before its
+    // first frame: it waits there for the resume, also while the bus ramps
+    // out.
     bool waits = false;
+    // The game paused this voice itself, apart from its bus.
+    bool paused = false;
     bool loop = false;
+    // The voice leaves its loop when it plays its next frame, as the last
+    // end_loop command told.
+    bool leaves_loop = false;
+    bool exits_now = false;
     bool active = false;
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
@@ -79,11 +91,31 @@ struct Voice {
     // The marker points of the sound, the index of the next one and its
     // frame (no_marker when there is none).
     std::span<const MarkerPoint> markers;
+    // The same with the points of the ending, which a loop does not reach.
+    std::span<const MarkerPoint> all_markers;
     std::uint32_t next_marker = 0;
     std::uint64_t next_marker_frame = no_marker;
-    // The frames of one pass of the sound: the end, where a loop goes back.
-    // unknown_length for a Vorbis stream.
+    // The index of the first marker point of a later pass of a loop.
+    std::uint32_t loop_marker = 0;
+    // The voice starts inside a region, whose start it must still give.
+    bool enters_regions = false;
+    // The jump of the loop goes into or out of a region.
+    bool jumps_regions = false;
+    // The frame after the last one of a pass: the end of the sound, or where a
+    // loop goes back to loop_start. unknown_length for a Vorbis stream that
+    // plays the whole file.
     std::uint64_t sound_frames = 0;
+    std::uint64_t loop_start = 0;
+    // The frames of the whole sound, or unknown_length.
+    std::uint64_t frame_count = 0;
+    // The sound has frames after the end of its loop.
+    bool has_ending = false;
+    // The lengths of an exit with exits_now: the crossfade in frames of the
+    // sound, and the fade out of a sound with no ending.
+    std::uint32_t cross_frames = 0;
+    std::uint32_t exit_fade_frames = 0;
+    // The frame where the voice started.
+    std::uint64_t first_frame = 0;
     // The passes of a loop that ended since the markers were last sent.
     std::uint32_t marker_passes = 0;
     // A pass of the loop ended before this one.
@@ -148,10 +180,10 @@ struct VoiceSlot {
     // with no command, so that the pitch of many virtual voices can change
     // at each update without filling the queue.
     std::atomic<std::uint64_t> virtual_step{0};
-    // The play position of the voice for the debug tools, as Voice::position:
-    // 0 from the play of its instance (the game thread sets it), then the
-    // position after each block while the play positions are on.
-    std::atomic<std::uint64_t> debug_position{0};
+    // The play position of the voice, as Voice::position: the start position
+    // from the start command of its instance (the game thread sets it), then
+    // the position after each block.
+    std::atomic<std::uint64_t> play_position{0};
 };
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
@@ -162,14 +194,15 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps and of the voice value
-    // ramps, 1 or more. `markers` is null when the voices give no marker
+    // ramps, 1 or more, and `mono_ramp_frames` the one of the change to the
+    // mono output, 1 or more. `markers` is null when the voices give no marker
     // notifications.
     Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
-          std::uint32_t channel_count, std::uint32_t sample_rate,
-          std::uint32_t ramp_frames) noexcept
+          std::uint32_t channel_count, std::uint32_t sample_rate, std::uint32_t ramp_frames,
+          std::uint32_t mono_ramp_frames) noexcept
         : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
           sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
-          timer_(sample_rate, debug_window_frames(sample_rate)),
+          mono_(mono_ramp_frames), timer_(sample_rate, debug_window_frames(sample_rate)),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -217,12 +250,26 @@ class Mixer {
     void fade_output(float* block, std::uint32_t frame_count) noexcept;
     // The commands of one voice.
     void start(VoiceSlot& slot, const Command& command) noexcept;
-    void stop(VoiceSlot& slot, std::uint32_t fade_frames) noexcept;
+    void stop(VoiceSlot& slot, const Command& command) noexcept;
     void set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept;
     void make_real(VoiceSlot& slot, const VoiceStart& values) noexcept;
     // Gives a voice that makes no sound now the values of its move, so that
     // it fades in with them.
     void finish_move(VoiceSlot& slot) const noexcept;
+    void set_paused(Voice& voice, bool paused) const noexcept;
+    // Sets the frames that `voice` plays in this block in `target`, and the
+    // volume of its own pause for them, and moves the ramp of that pause on.
+    void step_pause(Voice& voice, VoiceTarget& target) const noexcept;
+    // True when `voice` made no sound at the end of the last block for a pause
+    // of its own or of its bus.
+    [[nodiscard]] bool is_stopped(const Voice& voice) const noexcept {
+        return voice.waits || voice.pause_level == 0 || graph_->is_stopped(voice.bus);
+    }
+    // Lets a voice leave its loop, before it plays its next frame. It ends a
+    // virtual voice that has no ending to go to.
+    void leave_loop(VoiceSlot& slot) noexcept;
+    // Starts a fade out of `frames` frames, 1 or more, which ends the voice.
+    static void fade_out(Voice& voice, std::uint32_t frames) noexcept;
     // Plays the block of an active voice, or moves a virtual one on.
     void play(VoiceSlot& slot) noexcept;
     // Moves a virtual voice `frames` frames on, as if it played them.
@@ -230,6 +277,24 @@ class Mixer {
     // Makes a voice that faded out virtual. One that fades out for a stop
     // too ends.
     void leave(VoiceSlot& slot) noexcept;
+    // Sets the marker points that `voice` gives from its start on, from the
+    // points of its sound.
+    static void start_markers(Voice& voice, bool loop_is_cut) noexcept;
+    // Sends one marker to the marker queue.
+    void send_marker(const Voice& voice, const codec::WavMarker* marker, bool end) noexcept;
+    // Sends the start or the end of each region for which `reached(start,
+    // end)` is true.
+    template <class Reached>
+    void send_regions(const Voice& voice, bool end, const Reached& reached) noexcept;
+    // Sends the ends of the regions that the jump of the loop leaves, then the
+    // starts of the ones that it goes into.
+    void send_jump(const Voice& voice) noexcept;
+    // Moves the markers of a voice that goes from its frame to its ending at
+    // `ending`: the ones between the two do not fire. The regions that it
+    // leaves end, and the ones that it goes into start.
+    void skip_markers(Voice& voice, std::uint64_t ending) noexcept;
+    // Makes the marker point with the index `index` the next one.
+    static void set_next_marker(Voice& voice, std::size_t index) noexcept;
     // Sends each marker point of `voice` up to `frame` to the marker queue.
     void reach_markers(Voice& voice, std::uint64_t frame) noexcept;
     // Sends the marker points that `voice` reached: the rest of each pass
@@ -276,20 +341,21 @@ class Mixer {
                                   const SourcePart& part) noexcept;
     // The play position of `voice` in its pass, in frames with a fraction
     // of position_fraction_bits.
-    [[nodiscard]] static std::uint64_t debug_position(const Voice& voice) noexcept;
-    // Moves the position of a voice of decoded samples back to the start of
-    // the sound, by whole passes, when a loop reached the end.
-    static void wrap_position(Voice& voice) noexcept;
+    [[nodiscard]] static std::uint64_t play_position(const Voice& voice) noexcept;
+    // Moves the position of a voice of decoded samples back to the loop start,
+    // by whole passes, when a loop reached its end. Gives true when it moved.
+    static bool wrap_position(Voice& voice) noexcept;
     // Moves the play position in the sound `frames` frames on, over the end
     // of each pass of a loop.
     static void move_frame(Voice& voice, std::uint64_t frames) noexcept;
-    // Whether the presence of `voice` or the pause volume of `target` ramps in
+    // Whether the presence of `voice` or a pause volume of `target` ramps in
     // the block.
     [[nodiscard]] bool fades(const Voice& voice, const VoiceTarget& target) const noexcept {
-        return target.pause_step != 0.0F || voice.presence == Presence::fading || voice.moves ||
+        return target.pause_step != 0.0F || target.voice_pause_step != 0.0F ||
+               voice.presence == Presence::fading || voice.moves ||
                voice.presence_level < ramp_frames_;
     }
-    // The presence of `voice` times the pause volume of `target` at `frame` of
+    // The presence of `voice` times the pause volumes of `target` at `frame` of
     // a block in which one of them ramps. It moves the presence on.
     float ramp_fades(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
     // The gain of `voice` at `frame` of a block in which it ramps, with the
@@ -320,13 +386,13 @@ class Mixer {
     std::uint32_t output_level_;
     // The frames that the output stays silent before it fades in.
     std::uint32_t silent_frames_ = 0;
+    // Here and not in a graph, so that a new mix does not change it.
+    MonoMix mono_;
     // The work buffer of a voice with a filter: one block of 2 channels.
     std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
     RenderTimer timer_;
-    // The debug tools want the play positions of the voices.
-    bool publishes_positions_ = false;
     // The meter of the bus levels, or null when they are off.
     BusMeter* meter_ = nullptr;
     std::atomic<std::uint64_t> underruns_{0};

@@ -156,6 +156,10 @@ stops the first one.
 | `fade_in` | Seconds, 0 or more. | 0 |
 | `fade_out` | Seconds, 0 or more. | 0 |
 | `loop` | `true` or `false`. | `false` |
+| `loop_start` | The first frame of the loop: a whole number, 0 or more. | With no loop key, the loop of the sound file. Else its first frame. |
+| `loop_end` | The frame after the last one of the loop: a whole number, 1 or more. | With no loop key, the loop of the sound file. Else its end. |
+| `loop_exit` | `pass_end` or `now`: how the sound leaves its loop. | `pass_end` |
+| `loop_exit_fade` | Seconds of the crossfade of `now`, from 0 to 1. | 0.01 |
 | `priority` | A whole number from 0 to 255. | 128 |
 | `max_instances` | A whole number, 0 for no limit. | 0 |
 | `at_limit` | `skip`, `stop_oldest` or `stop_quietest`. | `skip` |
@@ -195,8 +199,94 @@ play. `fade_out` is the time to silence when the game stops the instance
 with `RKAU_FADE_EVENT` (`rkau_instance_stop`), and when the instance limit
 stops it. Fades are a straight line in volume.
 
-With `loop = true`, the picked variant plays again with no gap, until a
-stop. A loop does not pick a new variant.
+With `loop = true`, the picked variant plays again with no gap, until the
+game stops it or [ends its loop](#loop_exit-and-loop_exit_fade). A loop does
+not pick a new variant.
+
+### `loop_start` and `loop_end`
+
+Music often has an intro that plays once, and then a part that repeats. The
+loop points tell which part: the first pass plays from the start of the sound
+to `loop_end`, and each next pass plays from `loop_start` to `loop_end`. The
+part after `loop_end` is the ending: it plays once, after the game
+[ends the loop](#loop_exit-and-loop_exit_fade). The keys do nothing with no
+`loop = true`, and a warning tells so.
+
+Both keys are in frames of the sound file (samples of one channel), as audio
+tools show them: at 48,000 Hz, 0.5 seconds are 24000 frames. With only one of
+the keys, the loop goes to the start or to the end of the sound.
+
+The sound file can have the loop points itself. The event then needs only
+`loop = true`:
+
+- a WAV file: the first forward loop of its "smpl" chunk,
+- an Ogg Vorbis file: its comments `LOOPSTART` with `LOOPLENGTH` or `LOOPEND`,
+  in frames.
+
+The keys of the event win over the loop points of the file. They apply to all
+variants of the event, so variants with different loops must have them in their
+files.
+
+The jump is exact to the frame, and the library makes no crossfade: a loop has
+no click when the sound at `loop_end` goes on as the sound at `loop_start`
+does. A loop start that is not in the sound gives a warning, and the whole
+sound loops. A loop end after the sound gives a warning, and the loop ends at
+the end of the sound. The shortest loop is 0.25 seconds with the load mode
+`stream`, and 0.01 seconds with `compressed` for a file that decodes while it
+plays (not a PCM WAV file); for a shorter one, use `decoded`
+([adr/0024-start-position-and-loop-points.md](adr/0024-start-position-and-loop-points.md)).
+
+### `loop_exit` and `loop_exit_fade`
+
+A game ends the loop of a sound with `rkau_instance_end_loop`. The sound then
+plays its ending once: the part of the file after `loop_end`. So one file can
+have the start, the loop and the end of a sound: the last bars of a piece of
+music, or an engine that stops. `loop_exit` tells how the sound leaves its
+loop:
+
+- `pass_end`: the pass that plays goes on to `loop_end`, and the ending
+  follows with no gap. It fits music.
+- `now`: the sound crosses over from its place to the start of the ending at
+  once. It fits an engine, or a sound that follows a button. `loop_exit_fade`
+  is the time of this crossfade. The default of 0.01 seconds is enough for no
+  click, and a longer one hides a large change of the sound.
+
+```toml
+[events.battle_music]
+sounds = ["music/battle.ogg"]
+load = "stream"
+loop = true
+loop_start = 384000
+loop_end = 3456000
+
+[events.engine]
+sounds = ["sounds/engine.wav"]
+loop = true
+loop_start = 24000
+loop_end = 96000
+loop_exit = "now"
+loop_exit_fade = 0.05
+```
+
+In a crossfade, the sound of the loop and the one of the ending add up in
+straight lines. It uses the frames of the sound, so a pitch change makes it
+shorter or longer, and it is never longer than the ending.
+
+A sound with nothing after its loop has no ending. With `pass_end`, it ends
+after the pass that plays. With `now`, it fades out in the time of
+`loop_exit_fade`.
+
+The two keys do nothing with no `loop = true`, and `loop_exit_fade` needs
+`loop_exit = "now"`: a warning tells so.
+
+A stream keeps the first part of its ending in memory, so that the ending
+comes at the exact frame. All plays of the sound share it. Each looped stream
+sound takes the memory of one more ring for it: `stream_blocks_ahead` + 1
+blocks of `stream_block_size` bytes (`rkau_context_desc`). With `now`, it also
+takes 8 bytes for each frame of `loop_exit_fade` at 48 kHz: 4 KB for the
+default, and 375 KB for one second. An event with a `loop_start` and no
+`loop_end` takes none
+([adr/0025-loop-ending.md](adr/0025-loop-ending.md)).
 
 ### `priority`, `max_instances` and `at_limit`
 
@@ -333,7 +423,9 @@ frames per second:
 - A WAV file with 16-bit or 24-bit PCM, 32-bit float, or 4-bit IMA ADPCM
   samples.
 - An Ogg Vorbis file. Its comment header must fit in one Ogg page (about
-  64 KB, so no large cover image).
+  64 KB, so no large cover image). A build without the Ogg Vorbis decoder
+  (the CMake option `RAKIT_AUDIO_VORBIS=OFF`) cannot decode it: its load
+  gives the same warning as a file of no known format.
 - A file of a decoder plug-in ([plug-ins](plugins.md)).
 
 The library changes the sample rate of each sound to the rate of the

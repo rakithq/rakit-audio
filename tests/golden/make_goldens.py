@@ -329,6 +329,59 @@ write_float_wav("reload_event_volume", 2,
 
 
 # ---------------------------------------------------------------------------
+# Playback control (docs/adr/0022). The sound is a 1 kHz sine of 0.5.
+
+
+# The player volume of its bus goes to 0.25 after 3000 frames and back to 1
+# after 6000 frames, each time in a straight ramp over 20 ms (960 frames).
+def player_gain(frame):
+    down = min(max((frame - 2999) / 960.0, 0.0), 1.0)
+    up = min(max((frame - 5999) / 960.0, 0.0), 1.0)
+    return 1.0 - 0.75 * down + 0.75 * up
+
+
+write_float_wav("control_player_volume", 2,
+                [(sine(0.5, 1000.0, i) * player_gain(i),) * 2 for i in range(9600)])
+
+
+# A stop of its bus after 3000 frames with a fade of 0.05 seconds (2400
+# frames), as a stop of the instance: the volume is 0 at the last frame.
+def stop_gain(frame):
+    return min(max((5399 - frame) / 2400.0, 0.0), 1.0)
+
+
+write_float_wav("control_bus_stop", 2,
+                [(sine(0.5, 1000.0, i) * stop_gain(i),) * 2 for i in range(6000)])
+
+
+# A pause of the instance after 3000 frames and a resume after 5000 frames,
+# each with a straight ramp of 5 ms (240 frames). The sound plays on from the
+# frame after the last one that it played: each frame has a volume above 0.
+RAMP = 240
+paused_tone = [sine(0.5, 1000.0, i) for i in range(3000)]
+paused_tone += [sine(0.5, 1000.0, 3000 + k) * (RAMP - k) / RAMP for k in range(RAMP)]
+paused_tone += [0.0] * (2000 - RAMP)
+paused_tone += [
+    sine(0.5, 1000.0, 3000 + RAMP + k) * min((k + 1) / RAMP, 1.0) for k in range(3000)
+]
+write_float_wav("control_instance_pause", 2, [(value, value) for value in paused_tone])
+
+
+# ---------------------------------------------------------------------------
+# The mono output (docs/adr/0023). A 1 kHz sine of 0.5 on the left only. The
+# output goes to mono after 3000 frames and back after 6000 frames, each time
+# in a straight line over 20 ms (960 frames). Mono is half of left plus right.
+def mono_part(frame):
+    on = min(max((frame - 2999) / 960.0, 0.0), 1.0)
+    off = min(max((frame - 5999) / 960.0, 0.0), 1.0)
+    return on - off
+
+
+write_float_wav("mono_on_off", 2,
+                [(sine(0.5, 1000.0, i) * (1.0 - 0.5 * mono_part(i)),
+                  sine(0.5, 1000.0, i) * 0.5 * mono_part(i)) for i in range(9600)])
+
+# ---------------------------------------------------------------------------
 # The limiter of the master bus (docs/adr/0010). It delays the output by its
 # look-ahead L = 1.5 ms (72 frames at 48 kHz). For each frame, the gain that
 # the frame needs is ceiling / peak (1 when the peak is not above the
@@ -447,3 +500,64 @@ if "--picks" in sys.argv:
     for seed, mode in ((12345, "random"), (12345, "random_no_repeat"), (0, "random"),
                        (7, "random")):
         print(seed, mode, pick_order(seed, mode, 4, 12))
+
+
+# ---------------------------------------------------------------------------
+# Loop points (docs/adr/0024). Music with an intro, in stereo with 16 bits: the
+# intro has 9000 frames, the loop has 24000 frames, and 3000 frames after the
+# loop never play. The "smpl" chunk of the file has the loop. Each part has its
+# own tone, and the loop has whole periods, so that its end fits its start.
+
+LOOP_START = 9000
+LOOP_END = 33000
+
+
+def intro_loop_frame(i):
+    frequency = 300.0 if i < LOOP_START else 440.0 if i < LOOP_END else 700.0
+    phase = i if i < LOOP_START else i - LOOP_START
+    return (sine(0.5, frequency, phase), sine(0.25, 2.0 * frequency, phase))
+
+
+music = [intro_loop_frame(i) for i in range(36000)]
+write_pcm_wav("input_intro_loop_stereo", 2, 16, music)
+loop_path = FOLDER / "input_intro_loop_stereo.wav"
+# 7 numbers before the loop count, and one forward loop with its last frame.
+smpl = struct.pack("<9I", 0, 0, 0, 60, 0, 0, 0, 1, 0)
+smpl += struct.pack("<6I", 0, 0, LOOP_START, LOOP_END - 1, 0, 0)
+wav = loop_path.read_bytes() + b"smpl" + struct.pack("<I", len(smpl)) + smpl
+loop_path.write_bytes(b"RIFF" + struct.pack("<I", len(wav) - 8) + wav[8:])
+# The intro, the loop, and the start of the second pass.
+write_float_wav("event_intro_loop", 2,
+                [tuple(quantize(value, 16) for value in
+                       music[i if i < LOOP_END else i - LOOP_END + LOOP_START])
+                 for i in range(36000)])
+
+
+# The end of a loop (docs/adr/0025). The same music, whose loop the game ends
+# after 40000 frames, in the second pass. "pass_end" plays the last 3000 frames
+# of the file after that pass. "now" crosses over to them at once in 480 frames.
+# Each golden starts 2400 frames before the change and ends with silence.
+WINDOW = 2400
+ENDED = 40000
+FADE = 480
+
+
+def loop_ending(samples, start, end, ended, fade):
+    """The two goldens for the frames `samples` of a file, as frame lists."""
+    silence = [(0.0, 0.0)] * WINDOW
+    last_pass = samples[end - WINDOW:end + 2 * WINDOW] + silence
+    place = start + (ended - end) % (end - start)
+    ending = samples[end:] + silence
+    at_once = samples[place - WINDOW:place]
+    for i in range(2 * WINDOW):
+        share = min((i + 1) / (fade + 1), 1.0)
+        loop = samples[place + i] if share < 1.0 else (0.0, 0.0)
+        at_once.append(tuple(a * (1.0 - share) + b * share
+                             for a, b in zip(loop, ending[i])))
+    return last_pass[:3 * WINDOW], at_once
+
+
+played = [tuple(quantize(value, 16) for value in frame) for frame in music]
+last_pass, at_once = loop_ending(played, LOOP_START, LOOP_END, ENDED, FADE)
+write_float_wav("event_loop_ending", 2, last_pass)
+write_float_wav("event_loop_ending_now", 2, at_once)

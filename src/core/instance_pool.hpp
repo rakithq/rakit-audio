@@ -4,6 +4,7 @@
 #include "core/decibels.hpp"
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
+#include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mixer.hpp"
 #include "core/panner.hpp"
@@ -50,7 +51,9 @@ struct VoicePlan {
     double low_pass_hz = 0.0;
     double high_pass_hz = 0.0;
     std::uint32_t fade_in_frames = 0;
-    bool loop = false;
+    PlayRange range;
+    LoopExit loop_exit = LoopExit::pass_end;
+    double loop_exit_fade_seconds = 0.0;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
     // The voice of a 3D event, and the values of its place.
@@ -145,6 +148,10 @@ struct Instance {
     // A stop command waits for the next update, with this fade.
     bool stop_requested = false;
     std::uint32_t fade_frames = 0;
+    // The stop that waits does not make a fade out longer that runs already.
+    bool keeps_shorter_fade = false;
+    // The end of the loop waits for the next update.
+    bool loop_end_requested = false;
     bool in_pending = false;
     std::uint32_t next_pending = 0;
     VoiceState voice = VoiceState::is_virtual;
@@ -153,6 +160,10 @@ struct Instance {
     // The instance limit stopped the instance for a new one: the new one
     // comes first in the voice choice.
     bool replaced = false;
+    // The game paused the instance itself, apart from its bus, and the pause
+    // that the mixer knows.
+    bool paused = false;
+    bool sent_paused = false;
     // The number of the last command that made its voice virtual.
     std::uint32_t leave_number = 0;
     // The number of the start command of the voice.
@@ -330,10 +341,28 @@ class InstancePool {
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle, std::uint32_t fade_frames,
                                                   bool event_fade) noexcept;
+    // Ends the loop of an instance at the next update. Gives the errors of
+    // stop().
+    [[nodiscard]] std::expected<void, Error> end_loop(std::uint64_t handle) noexcept;
+    // Pauses or resumes an instance at the next update. Gives the errors of
+    // stop().
+    [[nodiscard]] std::expected<void, Error> set_paused(std::uint64_t handle, bool paused) noexcept;
+    // Stops the instances on the buses that are true in `buses`, by bus index,
+    // as stop() does. An instance that fades out already keeps its fade when
+    // that one ends first.
+    void stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
+                    bool event_fade) noexcept;
 
     // The state of the instance of `handle`. Gives Error::invalid_argument
     // for a handle that was never given.
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
+
+    // The play position of the live instance of `handle`, in seconds of its
+    // sound. Before its start, it is the start position of the play. Gives the
+    // errors of stop().
+    [[nodiscard]] std::expected<double, Error> play_position(std::uint64_t handle) noexcept;
+    // The same for the instance with the index `index`.
+    [[nodiscard]] double play_position_at(std::uint32_t index) const noexcept;
 
     // Moves the game time to `time` seconds. Ends the instances whose voices
     // finished, then, when `send` is true, chooses the instances with a real
@@ -346,8 +375,11 @@ class InstancePool {
 
     // Sets `playing` for each bus index: true when the real voice of an
     // instance plays on the bus. Instances that wait for their start, fade
-    // out after a stop, are virtual or are paused do not count.
-    void find_playing_buses(std::span<bool> playing) const noexcept;
+    // out after a stop, are virtual or are paused do not count, and neither
+    // does a stream on a bus with a volume of 0 in `bus_gains` (as in
+    // update()): it keeps its voice there.
+    void find_playing_buses(std::span<bool> playing,
+                            std::span<const float> bus_gains) const noexcept;
 
     // Calls `notify(handle, event)` for each instance that ended since the
     // last call, and frees its slot first. `notify` can play and stop.
@@ -389,9 +421,9 @@ class InstancePool {
         std::size_t all = 0;
     };
     [[nodiscard]] RankCounts rank_instances(std::span<const float> bus_gains) noexcept;
-    // Makes the voices virtual that lost the choice, and takes back the reader
-    // memory that they kept in a pause. Gives false when the
-    // command queue is full.
+    // Sends the new pauses of the instances, makes the voices virtual that lost
+    // the choice, and takes back the reader memory that they kept in a pause.
+    // Gives false when the command queue is full.
     [[nodiscard]] bool send_losers() noexcept;
     // The step and the values that the voice of a started instance plays.
     [[nodiscard]] std::uint64_t step_of(const Instance& instance) const noexcept;
@@ -399,7 +431,7 @@ class InstancePool {
     // The volume of an instance as the game thread knows it: its gain and
     // its fade at the game time.
     [[nodiscard]] float loudness(const Instance& instance) const noexcept;
-    // True when the game paused the bus of the instance or a parent of it.
+    // True when the game paused the instance, its bus or a parent of the bus.
     [[nodiscard]] bool is_paused(const Instance& instance) const noexcept;
     // The fade volume of an instance that the game thread expects: the one
     // of the mixer, or 0 for a stop with no fade that waits for the next
@@ -424,6 +456,9 @@ class InstancePool {
     // Sends the start of a pending instance, or ends one that never started
     // or whose sound cannot play.
     [[nodiscard]] PendingStep send_start(std::uint32_t index) noexcept;
+    // Sends the pause of an instance when the mixer has another one. Gives
+    // false when the command queue is full.
+    [[nodiscard]] bool send_pause(std::uint32_t index) noexcept;
     // Sends the command that gives a virtual instance a real voice.
     [[nodiscard]] PendingStep send_make_real(std::uint32_t index) noexcept;
     // Takes reader memory for an instance that needs it and has none: free
@@ -455,6 +490,9 @@ class InstancePool {
     void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
+    // Notes the fade out of the stop command that went now, from the volume of
+    // the mixer at this time.
+    void note_stop_fade(Instance& instance) const noexcept;
     void add_pending(std::uint32_t index) noexcept;
     // Ends an instance whose voice the mixer does not play (any more). Its
     // notification waits.

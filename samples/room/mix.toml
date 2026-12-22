@@ -8,6 +8,7 @@
 #   |   +-- steps
 #   |   +-- world
 #   +-- dialog
+#   +-- ui        not under game: the controls sound in the pause too
 #   +-- hall      echoes only; game and dialog send to it
 
 [bus.master.limiter]
@@ -36,6 +37,11 @@ high_pass_hz = 90.0
 
 [bus.dialog.sends]
 hall = -9.0
+
+# The sounds of the controls. They do not go to the hall, and nothing ducks
+# or pauses them.
+[bus.ui]
+volume_db = -15.0
 
 # The hall is silent until the "hall" snapshot turns it up.
 [bus.hall]

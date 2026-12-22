@@ -120,5 +120,7 @@ int main(void) {
         fprintf(stderr, "%d blocks are not released\n", live_blocks);
         return 1;
     }
+    /* The C linkage of the build options function. */
+    (void)rkau_get_build_options();
     return 0;
 }

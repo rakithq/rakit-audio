@@ -37,11 +37,12 @@ class Random {
 
 std::vector<std::string> seed_files() {
     std::vector<std::string> files;
-    constexpr std::array<std::string_view, 7> names = {
+    constexpr std::array<std::string_view, 9> names = {
         "input_vorbis_tone_mono.ogg",    "input_vorbis_chord_stereo.ogg",
         "input_vorbis_loop_stereo.ogg",  "input_vorbis_three_channels.ogg",
         "input_tone_16bit_mono.wav",     "input_stereo_24bit.wav",
-        "input_tone_24k_float_mono.wav",
+        "input_tone_24k_float_mono.wav", "input_vorbis_intro_loop.ogg",
+        "input_intro_loop_stereo.wav",
     };
     for (const std::string_view name : names) {
         std::string bytes = rakit::test::golden_bytes(name);
@@ -103,7 +104,7 @@ std::string mutate(std::string file, Random& random) {
 
 TEST_CASE("fuzz: the decoders take each fixture") {
     const std::vector<std::string> files = seed_files();
-    REQUIRE(files.size() == 7);
+    REQUIRE(files.size() == 9);
     for (const std::string& file : files) {
         CHECK(rakit::test::check_sound_bytes(file));
     }

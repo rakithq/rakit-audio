@@ -4,6 +4,7 @@
 
 #include "core/bus_value.hpp"
 #include "core/effects.hpp"
+#include "core/mono_mix.hpp"
 #include "core/reverb.hpp"
 
 #include <algorithm>
@@ -27,6 +28,10 @@ void RampedGain::take_over(const RampedGain& old, std::uint32_t frames) noexcept
     }
 }
 
+float RampedGain::gain_after(std::uint32_t frames) const noexcept {
+    return left_ <= frames ? target_ : target_ - (step_ * static_cast<float>(left_ - frames));
+}
+
 void RampedGain::step() noexcept {
     --left_;
     // From the target, so that the rounding errors of a long ramp do not add
@@ -48,6 +53,21 @@ void RampedGain::add(const float* frames, float* sum, std::uint32_t frame_count,
     const float gain = gain_;
     for (; sample < samples; ++sample) {
         sum[sample] += frames[sample] * gain;
+    }
+}
+
+void RampedGain::add(const float* frames, float* sum, std::uint32_t frame_count,
+                     std::uint32_t channel_count, float start, float end) noexcept {
+    const float change = (end - start) / static_cast<float>(frame_count);
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
+        if (left_ > 0) {
+            step();
+        }
+        const float gain = gain_ * (start + (change * static_cast<float>(frame + 1)));
+        const std::size_t first = std::size_t{frame} * channel_count;
+        for (std::uint32_t channel = 0; channel < channel_count; ++channel) {
+            sum[first + channel] += frames[first + channel] * gain;
+        }
     }
 }
 
@@ -103,6 +123,9 @@ void BusGraph::set_value(std::uint32_t bus, BusValue kind, double value,
     case BusValue::volume:
         state.volume.move_to(static_cast<float>(value), ramp_frames);
         break;
+    case BusValue::player_volume:
+        state.player_volume.move_to(static_cast<float>(value), ramp_frames);
+        break;
     case BusValue::low_pass:
         state.low_pass.set_cutoff(value, ramp_frames);
         break;
@@ -147,6 +170,7 @@ void BusGraph::take_master_state(const BusGraph& old) noexcept {
     master.block_paused = old_master.block_paused;
     master.pause_level = old_master.pause_level;
     master.volume.take_over(old_master.volume, ramp_frames_);
+    master.player_volume.take_over(old_master.player_volume, ramp_frames_);
 }
 
 void BusGraph::take_state(const BusGraph& old) noexcept {
@@ -169,6 +193,7 @@ void BusGraph::take_bus_state(const BusGraph& old, BusState& bus) const noexcept
     bus.low_pass.take_over(old_bus.low_pass, ramp_frames_);
     bus.volume.take_over(old_bus.volume, ramp_frames_);
     bus.ducking.take_over(old_bus.ducking, ramp_frames_);
+    bus.player_volume.take_over(old_bus.player_volume, ramp_frames_);
     take_send_levels(old_bus.sends, bus.sends);
     if (bus.reverb != nullptr && bus.reverb == old_bus.reverb) {
         bus.reverb->set_levels(bus.reverb_decay_seconds, bus.reverb_damping, ramp_frames_);
@@ -262,13 +287,15 @@ void BusGraph::process(BusState& bus, float* buffer, std::uint32_t frame_count) 
     }
     bus.volume.apply(buffer, frame_count, channel_count_);
     bus.ducking.apply(buffer, frame_count, channel_count_);
+    bus.player_volume.apply(buffer, frame_count, channel_count_);
 }
 
 bool BusGraph::is_idle(const BusState& bus) noexcept {
     // A bus with a value that moves works on, so that the move goes on.
     const bool moves = bus.high_pass.is_moving() || bus.low_pass.is_moving() ||
                        (bus.reverb != nullptr && bus.reverb->is_moving()) ||
-                       bus.volume.is_moving() || bus.ducking.is_moving();
+                       bus.volume.is_moving() || bus.ducking.is_moving() ||
+                       bus.player_volume.is_moving();
     // The state of an effect plug-in is not known: it can have a tail.
     return !moves && bus.effects.empty() && bus.high_pass.is_silent() && bus.low_pass.is_silent() &&
            (bus.reverb == nullptr || bus.reverb->is_silent());
@@ -283,7 +310,30 @@ void BusGraph::add(const float* buffer, std::uint32_t target) noexcept {
     }
 }
 
-void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter) noexcept {
+void BusGraph::add_to_sends(BusState& bus, const float* buffer,
+                            std::uint32_t frame_count) noexcept {
+    for (BusSend& send : bus.sends) {
+        // The parents come later in the block, so their ramps are still at its
+        // start.
+        float start = 1.0F;
+        float end = 1.0F;
+        for (std::uint32_t parent = bus.parent; parent != send.joins;
+             parent = buses_[parent].parent) {
+            start *= buses_[parent].player_volume.gain_after(0);
+            end *= buses_[parent].player_volume.gain_after(frame_count);
+        }
+        prepare(send.target);
+        float* sum = buffer_of(send.target);
+        if (start == 1.0F && end == 1.0F) {
+            send.level.add(buffer, sum, frame_count, channel_count_);
+        } else {
+            send.level.add(buffer, sum, frame_count, channel_count_, start, end);
+        }
+    }
+}
+
+void BusGraph::end_block(float* out, std::uint32_t frame_count, MonoMix& mono,
+                         BusMeter* meter) noexcept {
     out_ = out;
     // The children and the buses that send have higher indexes than the bus
     // that they go to, so each bus has its whole sum when its turn comes.
@@ -300,12 +350,10 @@ void BusGraph::end_block(float* out, std::uint32_t frame_count, BusMeter* meter)
             meter->measure(bus_index, buffer, frame_count);
         }
         add(buffer, bus.parent);
-        for (BusSend& send : bus.sends) {
-            prepare(send.target);
-            send.level.add(buffer, buffer_of(send.target), frame_count, channel_count_);
-        }
+        add_to_sends(bus, buffer, frame_count);
     }
     process(buses_[0], out, frame_count);
+    mono.process(out, frame_count, channel_count_);
     if (limiter_ != nullptr) {
         limiter_->process(out, frame_count);
     }

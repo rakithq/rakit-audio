@@ -8,16 +8,18 @@ Download and unpack the packs into one folder first:
     PACKS/sci-fi-sounds/Audio/...      kenney_sci-fi-sounds.zip
     PACKS/voiceover-pack/Male/...      kenney_voiceover-pack.zip
     PACKS/voiceover-pack/Female/...
+    PACKS/interface-sounds/Audio/...   kenney_interfaceSounds.zip
     PACKS/synthwavehouse_0.ogg         the music loop
 
 then run it from any folder (it needs ffmpeg with libvorbis):
 
     python3 samples/room/make_sounds.py PACKS
 
-The music and the footsteps are copies of the files of the packs. The drone
-is a Kenney engine sound, cut so that it loops with no click. The dialog
-line joins six Kenney voice lines into one IMA ADPCM WAV file, with a region
-marker for each line: the name of the region is the subtitle.
+The music, the footsteps and the sounds of the controls are copies of the
+files of the packs. The drone is a Kenney engine sound, cut so that it loops
+with no click. The dialog line joins six Kenney voice lines into one IMA
+ADPCM WAV file, with a region marker for each line: the name of the region is
+the subtitle.
 """
 
 import array
@@ -34,6 +36,15 @@ FOLDER = pathlib.Path(__file__).resolve().parent / "sounds"
 STEPS = {
     "stone": ["StoneL1", "StoneR1", "StoneL2", "StoneR2", "StoneL3", "StoneR3"],
     "grass": ["SandL1", "SandR1", "SandL2", "SandR2", "SandL3", "SandR3"],
+}
+
+# The sounds of the controls: the pack file of each one.
+CONTROLS = {
+    "ui_hover": "tick_002",
+    "ui_move": "select_001",
+    "ui_press": "click_002",
+    "ui_tick": "tick_004",
+    "ui_toggle": "toggle_001",
 }
 
 # The drone, and the time in seconds over which its end fades into its start.
@@ -152,6 +163,9 @@ def main():
         for number, name in enumerate(names, start=1):
             shutil.copyfile(packs / "Fantozzi-footsteps" / "ogg" / f"Fantozzi-{name}.ogg",
                             FOLDER / f"{surface}_{number}.ogg")
+    for control, name in CONTROLS.items():
+        shutil.copyfile(packs / "interface-sounds" / "Audio" / f"{name}.ogg",
+                        FOLDER / f"{control}.ogg")
     make_drone(packs)
     make_dialog(packs)
 

@@ -12,6 +12,7 @@
 #include "rakit_audio_desktop.h"
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -110,6 +111,22 @@ static rkau_result stream_read(void* user_data, void* stream, uint64_t offset, v
 static void stream_close(void* user_data, void* stream) {
     (void)user_data;
     fclose(stream);
+}
+/* doc-part-end */
+
+/* doc-part: volume */
+/* Sets the volume of a bus from a slider of the settings screen, which goes
+ * from 0 to 1. The square of the position makes the steps of the slider sound
+ * more even: the middle is 12 dB quieter. */
+static void set_player_volume(rkau_context* context, rkau_bus_id bus, float slider) {
+    check(rkau_bus_set_volume(context, bus, slider * slider), "rkau_bus_set_volume");
+}
+/* doc-part-end */
+
+/* doc-part: mono */
+/* Turns the mono output on or off, from a switch of the settings screen. */
+static void set_mono_output(rkau_context* context, bool mono) {
+    check(rkau_context_set_mono(context, mono ? 1 : 0), "rkau_context_set_mono");
 }
 /* doc-part-end */
 
@@ -275,7 +292,8 @@ int main(int argc, char** argv) {
     check(rkau_listener_set(context, &listener), "rkau_listener_set");
 
     /* Music and a line of dialog, which ducks the music. */
-    check(rkau_event_play(context, music, NULL), "music");
+    rkau_instance music_sound = 0;
+    check(rkau_event_play(context, music, &music_sound), "music");
     check(rkau_event_play(context, line, NULL), "line");
 
     /* An alarm 10 m in front of the listener, which points at it. */
@@ -332,6 +350,11 @@ int main(int argc, char** argv) {
         } else if (frame == 90) {
             check(rkau_snapshot_set_active(context, pause, 0), "pause off");
             check(rkau_bus_set_paused(context, game, 0), "resume game");
+        } else if (frame == 110) {
+            /* Only the alarm waits. */
+            check(rkau_instance_set_paused(context, alarm_sound, 1), "pause alarm");
+        } else if (frame == 140) {
+            check(rkau_instance_set_paused(context, alarm_sound, 0), "resume alarm");
         } else if (frame == 165) {
             check(rkau_instance_stop(context, car, RKAU_FADE_EVENT), "stop car");
             check(rkau_instance_stop(context, alarm_sound, 0.1f), "stop alarm");
@@ -354,7 +377,31 @@ int main(int argc, char** argv) {
     printf("%d instances ended\n", ended);
     /* doc-part-end */
 
+    /* doc-part: position */
+    /* A fight stops the music, which goes on from the same place after it. */
+    double music_position = 0.0;
+    check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
+    check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+    /* After the fight: */
+    check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
+    /* doc-part-end */
+
+    /* doc-part: end-loop */
+    /* The level is done: the music plays its last bars, and ends. */
+    check(rkau_instance_end_loop(context, music_sound), "end loop");
+    /* doc-part-end */
+
     print_debug(context, master);
+
+    /* The settings of the player: a little quieter, and mono. */
+    set_player_volume(context, master, 0.9f);
+    set_mono_output(context, true);
+
+    /* doc-part: level-end */
+    /* The level ends: all sounds of the game world fade out in 0.5 s. */
+    check(rkau_bus_stop_all(context, game, 0.5f), "stop game");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* doc-part-end */
 
     /* doc-part: destroy */
     check(rkau_context_destroy(context), "rkau_context_destroy");

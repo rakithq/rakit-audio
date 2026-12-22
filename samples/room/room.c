@@ -25,7 +25,14 @@
 static const double pi = 3.14159265358979323846;
 
 static const char* const meter_bus_names[ROOM_METERS] = {"master", "music",  "game", "steps",
-                                                         "world",  "dialog", "hall"};
+                                                         "world",  "dialog", "hall", "ui"};
+
+/* The buses of the Volume panel and the names of their values in room.html. */
+static const struct {
+    const char* bus;
+    const char* value;
+} volume_names[ROOM_VOLUMES] = {
+    {"music", "music_volume"}, {"game", "game_volume"}, {"ui", "ui_volume"}};
 
 static void write_log(room_state* room, const char* text) {
     if (room->log != NULL) {
@@ -53,6 +60,11 @@ static void copy_text(char* out, size_t capacity, const char* text, size_t lengt
     out[length] = '\0';
 }
 
+/* Tells if `text` of `length` bytes is `expected`. */
+static bool is_text(const char* text, size_t length, const char* expected) {
+    return strlen(expected) == length && memcmp(text, expected, length) == 0;
+}
+
 static double clamp(double value, double low, double high) {
     return value < low ? low : (value > high ? high : value);
 }
@@ -68,16 +80,14 @@ static room_problem* find_problem(room_state* room, const char* source, size_t s
         room_problem* slot = &room->problems[index];
         if (!slot->used) {
             free_row = free_row == NULL ? slot : free_row;
-        } else if (strlen(slot->source) == source_length &&
-                   memcmp(slot->source, source, source_length) == 0) {
+        } else if (is_text(source, source_length, slot->source)) {
             return slot;
         }
     }
     return free_row;
 }
 
-/* Puts the first problem in the panel, with the number of the other files
- * that have one. */
+/* Puts the first problem in the panel, with the number of the others. */
 static void show_problems(room_state* room) {
     const room_problem* first = NULL;
     int others = 0;
@@ -98,7 +108,7 @@ static void show_problems(room_state* room) {
     } else {
         /* The text of the first problem gives room to the count. */
         snprintf(room->problem, sizeof(room->problem), "%.280s (and %d more %s)", first->text,
-                 others, others == 1 ? "file" : "files");
+                 others, others == 1 ? "problem" : "problems");
     }
 }
 
@@ -119,6 +129,10 @@ static void keep_problem(room_state* room, const char* source, size_t source_len
 
 /* The problem of the music: the stream stopped before the music ended. */
 static const char music_source[] = "music";
+/* The start of the source of a UI sound problem: room.css names an event that
+ * events.toml does not have. The name of the sound follows it, so each name
+ * has its own row. */
+static const char ui_sound_source[] = "UI sound ";
 
 /* ---- Start ---- */
 
@@ -203,6 +217,12 @@ int room_start(room_state* room, rkau_context* audio) {
         copy_text(room->meters[index].name, sizeof(room->meters[index].name),
                   meter_bus_names[index], strlen(meter_bus_names[index]));
     }
+    for (index = 0; ok && index < ROOM_VOLUMES; ++index) {
+        /* The start volume of a bus is the one of the mix. */
+        ok = find_bus(room, volume_names[index].bus, &room->volumes[index].bus);
+        room->volumes[index].position = 100.0;
+        room->volumes[index].applied = 100.0;
+    }
     return ok;
 }
 
@@ -278,6 +298,9 @@ void room_do(room_state* room, room_action action) {
     case ROOM_TOGGLE_HALL:
         room->hall = !room->hall;
         break;
+    case ROOM_TOGGLE_MONO:
+        room->mono = !room->mono;
+        break;
     case ROOM_PLAY_LINE: {
         /* One line at a time (max_instances = 1 in events.toml): a play while
          * it plays does not start. */
@@ -296,9 +319,26 @@ void room_do(room_state* room, room_action action) {
 
 /* ---- Frame logic ---- */
 
-/* Plays or stops the music, pauses the game and turns the snapshots on or
- * off when a control changed. */
+/* Gives a bus the player volume of its range when the range moved. */
+static void apply_volume(room_state* room, room_volume* volume) {
+    const double position = clamp(volume->position / 100.0, 0.0, 1.0);
+    if (volume->position == volume->applied) {
+        return;
+    }
+    volume->applied = volume->position;
+    /* The square makes the steps of the range sound more even: the middle is
+     * 12 dB quieter. */
+    check(room, rkau_bus_set_volume(room->audio, volume->bus, (float)(position * position)),
+          "set a player volume");
+}
+
+/* Plays or stops the music, sets the volumes, pauses the game and turns the
+ * snapshots and the mono output on or off when a control changed. */
 static void apply_controls(room_state* room) {
+    size_t index;
+    for (index = 0; index < ROOM_VOLUMES; ++index) {
+        apply_volume(room, &room->volumes[index]);
+    }
     if (room->music_on != room->music_applied) {
         room->music_applied = room->music_on;
         if (room->music_on) {
@@ -307,13 +347,21 @@ static void apply_controls(room_state* room) {
                 slot->used = false;
                 show_problems(room);
             }
-            check(room, rkau_event_play(room->audio, room->music_event, &room->music),
+            check(room,
+                  rkau_event_play_at(room->audio, room->music_event, room->music_position,
+                                     &room->music),
                   "play music");
         } else {
+            /* The next start goes on from here. An instance that ended has no
+             * position, so read it before the stop. */
+            rkau_result result =
+                rkau_instance_get_play_position(room->audio, room->music, &room->music_position);
+            if (result != RKAU_ERROR_STALE_HANDLE) {
+                check(room, result, "read the music position");
+            }
             /* The fade_out of the event. A stale handle (the music ended) is
              * no fault. */
-            const rkau_result result =
-                rkau_instance_stop(room->audio, room->music, RKAU_FADE_EVENT);
+            result = rkau_instance_stop(room->audio, room->music, RKAU_FADE_EVENT);
             if (result != RKAU_ERROR_STALE_HANDLE) {
                 check(room, result, "stop music");
             }
@@ -336,6 +384,11 @@ static void apply_controls(room_state* room) {
               rkau_snapshot_set_active(room->audio, room->hall_snapshot, room->hall ? 1u : 0u),
               "hall snapshot");
         write_log(room, room->hall ? "hall: on" : "hall: off");
+    }
+    if (room->mono != room->mono_applied) {
+        room->mono_applied = room->mono;
+        check(room, rkau_context_set_mono(room->audio, room->mono ? 1u : 0u), "mono output");
+        write_log(room, room->mono ? "mono: on" : "mono: off");
     }
 }
 
@@ -612,6 +665,44 @@ void room_update(room_state* room, float delta_time) {
     }
 }
 
+/* ---- The sounds of the UI ---- */
+
+/* Rakit UI only gives the name of a sound. The room finds the event of that
+ * name at each sound, so a saved events.toml can add or remove events. An
+ * input gives a few sounds at most, so the search costs nothing that a player
+ * can notice. */
+void room_play_ui_sound(void* user_data, const rkui_sound* sound) {
+    room_state* room = user_data;
+    rkau_event_id event = 0;
+    char text[160];
+    char source[80];
+    size_t used;
+    /* A name of more than 60 bytes is cut in the panel and the log, but not
+     * inside a UTF-8 character: the bytes 10xxxxxx continue one. */
+    int shown = sound->name_length < 60 ? (int)sound->name_length : 60;
+    while (shown > 0 && (size_t)shown < sound->name_length &&
+           ((unsigned char)sound->name[shown] & 0xC0u) == 0x80u) {
+        --shown;
+    }
+    if (rkau_event_find(room->audio, sound->name, sound->name_length, &event) != RKAU_OK) {
+        snprintf(text, sizeof(text),
+                 "Warning: room.css names the sound \"%.*s\", but events.toml has no event with "
+                 "that name.",
+                 shown, sound->name);
+        snprintf(source, sizeof(source), "%s%.*s", ui_sound_source, shown, sound->name);
+        keep_problem(room, source, strlen(source), text);
+        ++room->file_problems;
+        write_log(room, text);
+        return;
+    }
+    check(room, rkau_event_play(room->audio, event, NULL), "play a UI sound");
+    used = strlen(room->ui_sounds);
+    snprintf(room->ui_sounds + used, sizeof(room->ui_sounds) - used, "%s%.*s", used == 0 ? "" : " ",
+             shown, sound->name);
+    snprintf(text, sizeof(text), "ui sound: %.*s", shown, sound->name);
+    write_log(room, text);
+}
+
 /* ---- Notifications and files ---- */
 
 void room_notify(void* user_data, const rkau_notification* notification) {
@@ -693,6 +784,9 @@ void room_show_problem(room_state* room, const char* source, size_t source_lengt
 
 void room_show_reload(room_state* room, const char* source, size_t source_length, int loaded) {
     char quoted[100];
+    /* Only these files can fix the name of a UI sound. */
+    const bool has_ui_sounds = is_text(source, source_length, "events.toml") ||
+                               is_text(source, source_length, ROOM_UI_FILES);
     size_t index;
     snprintf(room->reload_status, sizeof(room->reload_status), "%s %.*s",
              loaded ? "Loaded again:" : "Kept the old data of", (int)source_length, source);
@@ -702,9 +796,16 @@ void room_show_reload(room_state* room, const char* source, size_t source_length
     snprintf(quoted, sizeof(quoted), "'%.*s'", (int)source_length, source);
     for (index = 0; index < ROOM_PROBLEM_FILES; ++index) {
         room_problem* slot = &room->problems[index];
-        const bool same = strlen(slot->source) == source_length &&
-                          memcmp(slot->source, source, source_length) == 0;
-        if (loaded && slot->used && !slot->fresh && (same || strstr(slot->text, quoted) != NULL)) {
+        const bool same = is_text(source, source_length, slot->source);
+        /* A load does not report the problem of a UI sound, so that problem is
+         * always from before the load. It shows again at the next sound when
+         * the load did not fix it. */
+        const bool of_ui_sound =
+            strncmp(slot->source, ui_sound_source, sizeof(ui_sound_source) - 1) == 0;
+        const bool fixed = of_ui_sound
+                               ? has_ui_sounds
+                               : !slot->fresh && (same || strstr(slot->text, quoted) != NULL);
+        if (loaded && slot->used && fixed) {
             slot->used = false;
         }
         slot->fresh = false;
@@ -800,11 +901,16 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
     ok = ok && bind_value(ui, model, "walking", RKUI_BINDING_BOOLEAN, &room->walking, writable);
     ok = ok && bind_value(ui, model, "moving", RKUI_BINDING_BOOLEAN, &room->moving, writable);
     ok = ok && bind_value(ui, model, "hall", RKUI_BINDING_BOOLEAN, &room->hall, writable);
+    ok = ok && bind_value(ui, model, "mono", RKUI_BINDING_BOOLEAN, &room->mono, writable);
     ok = ok && bind_value(ui, model, "surface", RKUI_BINDING_STRING, room->surface, 0);
     ok =
         ok && bind_value(ui, model, "walk_speed", RKUI_BINDING_DOUBLE, &room->walk_speed, writable);
     ok = ok && bind_value(ui, model, "fly_speed", RKUI_BINDING_DOUBLE, &room->fly_speed, writable);
     ok = ok && bind_value(ui, model, "path_size", RKUI_BINDING_DOUBLE, &room->path_size, writable);
+    for (index = 0; index < ROOM_VOLUMES; ++index) {
+        ok = ok && bind_value(ui, model, volume_names[index].value, RKUI_BINDING_DOUBLE,
+                              &room->volumes[index].position, writable);
+    }
     /* What the room shows. */
     ok = ok && bind_value(ui, model, "subtitle", RKUI_BINDING_STRING, room->subtitle, 0);
     ok = ok && bind_value(ui, model, "reload_status", RKUI_BINDING_STRING, room->reload_status, 0);

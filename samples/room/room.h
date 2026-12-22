@@ -26,15 +26,22 @@ extern "C" {
 #define ROOM_VOICE_ROWS 10
 /* The regions of sounds/dialog.wav: one subtitle each. */
 #define ROOM_DIALOG_REGIONS 6
-/* The files that can have a problem in the hot reload panel at one time. */
+/* The files and UI sounds that can have a problem in the hot reload panel at
+ * one time. */
 #define ROOM_PROBLEM_FILES 8
+/* The name of the UI files in the hot reload panel: they load again
+ * together. */
+#define ROOM_UI_FILES "room.html or room.css"
 /* The buses that the debug panel shows with a level meter. */
-#define ROOM_METERS 7
+#define ROOM_METERS 8
 
 /* The size of the top view in the 3D panel, in CSS px, and the distance
  * from its middle to its edge, in meters. room.css has the same size. */
 #define ROOM_VIEW_PX 168.0
 #define ROOM_VIEW_METERS 48.0
+
+/* The buses with a range in the Volume panel. */
+#define ROOM_VOLUMES 3
 
 /* What a control or a key does. */
 typedef enum room_action {
@@ -51,6 +58,7 @@ typedef enum room_action {
     ROOM_PATH_SMALLER,
     ROOM_PATH_LARGER,
     ROOM_TOGGLE_HALL,
+    ROOM_TOGGLE_MONO,
     ROOM_PLAY_LINE
 } room_action;
 
@@ -84,6 +92,14 @@ typedef struct room_meter {
     char text[16];
 } room_meter;
 
+/* The player volume of a bus: the position of its range in percent, and the
+ * position that the sound has now. */
+typedef struct room_volume {
+    rkau_bus_id bus;
+    double position;
+    double applied;
+} room_volume;
+
 typedef struct room_state {
     /* The controls. The UI writes them (checkboxes and ranges), and the
      * actions change them. room_update applies them to the sound. */
@@ -92,12 +108,15 @@ typedef struct room_state {
     bool walking;
     bool moving;
     bool hall;
+    bool mono;
     char surface[8];
     /* 0 is a walk, 1 a run. */
     double walk_speed;
     /* The 3D source: its speed in m/s and the size of its path in meters. */
     double fly_speed;
     double path_size;
+    /* The ranges of the Volume panel: music, game and ui. */
+    room_volume volumes[ROOM_VOLUMES];
 
     /* The values that the UI shows. */
     char subtitle[160];
@@ -121,6 +140,9 @@ typedef struct room_state {
     int file_problems;
     /* The subtitles that showed since the start. */
     int subtitles_shown;
+    /* The names of the UI sounds that played, with a space between two, until
+     * the buffer is full. The tour of --auto clears it before each input. */
+    char ui_sounds[64];
     room_problem problems[ROOM_PROBLEM_FILES];
     /* Writes a line to the log of the program; NULL for no log. */
     void (*log)(void* user_data, const char* text);
@@ -142,6 +164,8 @@ typedef struct room_state {
     rkau_snapshot_id pause_snapshot;
     rkau_snapshot_id hall_snapshot;
     rkau_instance music;
+    /* Where the music stopped, in seconds: it goes on from there. */
+    double music_position;
     rkau_instance drone;
     rkau_instance line;
     /* The control values that the sound has now. */
@@ -149,6 +173,7 @@ typedef struct room_state {
     bool paused_applied;
     bool moving_applied;
     bool hall_applied;
+    bool mono_applied;
     /* The time to the next step, the angle of the source on its path, and
      * the time to the next read of the debug data, in seconds. */
     double step_wait;
@@ -179,6 +204,12 @@ void room_update(room_state* room, float delta_time);
 /* The notification callback of the audio context (rkau_context_desc): the
  * user data is the room. */
 void room_notify(void* user_data, const rkau_notification* notification);
+
+/* The sound callback of the UI context (rkui_context_desc.sounds): plays the
+ * event of events.toml whose name is the name of the sound in room.css. The
+ * user data is the room. A name with no event shows a problem in the hot
+ * reload panel, until events.toml or the UI files load again. */
+void room_play_ui_sound(void* user_data, const rkui_sound* sound);
 
 /* Shows a warning or an error of a file in the hot reload panel. `source`
  * names the file, or the group of files, that loads again to fix it: the
