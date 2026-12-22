@@ -416,11 +416,14 @@ context. They always keep their voices, and `rkau_music_play` gives
 `RKAU_ERROR_POOL_FULL` when the pools do not have room for all layers: the
 music that plays goes on, and a section that waited does not start. When music
 that fades out takes the room, the call gives `RKAU_OK`, and the section waits
-for it. During a change, the old and the new section both use the pools: two
-sections with 8 stream layers each need all 16 streams of the default
-settings. A piece that needs more streams than the context has gives a warning
-when its event file loads. The music gives no notifications. A pause of its bus and `rkau_bus_stop_all` work for it
-as for all sounds.
+for it. A sound that starts in that time can take the room first, and then the
+section waits for that sound too. During a change, the old and the new section
+both use the pools: two sections with 8 stream layers each need all 16 streams
+of the default settings. A piece that needs more streams than the context has
+gives a warning when its event file loads.
+
+The music gives no notifications. A pause of its bus and `rkau_bus_stop_all`
+work for it as for all sounds.
 
 ## Notifications
 

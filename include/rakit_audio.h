@@ -1766,7 +1766,8 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  * RKAU_ERROR_POOL_FULL (the pools do not have room for all layers of the
  * section: the music that plays goes on, and a section that waited does not
  * start). When only music that fades out or that the call cancels takes the
- * room, the call gives RKAU_OK, and the section waits for it.
+ * room, the call gives RKAU_OK, and the section waits for it. Another sound
+ * that starts before can take the room first.
  */
 RKAU_API rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
                                      rkau_music_section_id section);
