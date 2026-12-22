@@ -3,6 +3,7 @@
 #include "core/bus_value.hpp"
 #include "core/debug_data.hpp"
 #include "core/markers.hpp"
+#include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/spsc_queue.hpp"
 #include "core/voice_source.hpp"
@@ -93,8 +94,13 @@ enum class CommandType : std::uint8_t {
     set_debug,
     // Turn the mono output on or off.
     set_mono,
-    // Let the voices that wait for `group` play, all from the same frame.
+    // Let the voices of the group of `section` start, all on the same frame:
+    // the one that its change_at tells, in place of the group that waited for
+    // its start.
     start_group,
+    // End the voices of `group` when they still wait for their start. When they
+    // play, the command does nothing.
+    cancel_group,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -107,8 +113,10 @@ struct Command {
     // Make virtual: the number of this change.
     std::uint32_t leave_number = 0;
     VoiceStart start;
-    // Start: the group that the voice waits for, or 0. Start group: the group.
+    // Start: the group that the voice waits for, or 0. Cancel group: the group.
     std::uint32_t group = 0;
+    // Start group: the section of music that the voices play.
+    SectionStart section{};
     // Stop and end loop: the frames of the fade out. Set bus ducking and set
     // bus value: the frames of the ramp.
     std::uint32_t fade_frames = 0;

@@ -6,6 +6,7 @@
 #include "core/instance_pool.hpp"
 #include "core/loop_points.hpp"
 #include "core/music_store.hpp"
+#include "core/music_timeline.hpp"
 #include "core/name_index.hpp"
 #include "core/parameters.hpp"
 #include "core/source_pool.hpp"
@@ -28,72 +29,131 @@ std::expected<void, Error> MusicPlayer::play(const MusicStore& store, std::uint3
     if (!section) {
         return std::unexpected(section.error());
     }
-    take_started();
-    // A stop can end a play before the next update sees it.
-    const auto plays = [&](const Play& play) noexcept {
-        return play.is(piece_id, (*section)->id) && instances_->plays_music(play.group);
-    };
-    if (plays(next_)) {
+    const Place place{.piece = piece_id, .section = (*section)->id};
+    if (plays(next_, place)) {
         return {};
     }
     // The last call wins, also when the pools have no room for its section.
-    if (next_.group != 0) {
-        instances_->stop_music(std::exchange(next_, Play()).group, 0);
-    }
-    if (plays(current_)) {
+    cancel_next();
+    wanted_ = place;
+    if (plays(current_, place)) {
         return {};
     }
-    // 0 is the group of an instance with no music.
-    const std::uint32_t group = last_group_ + 1 == 0 ? 1 : last_group_ + 1;
-    const Play play{.group = group, .piece = piece_id, .section = (*section)->id};
-    if (const std::expected<void, Error> started = start_layers(store, **piece, **section, play);
-        !started) {
-        return started;
+    const std::expected<void, Error> opened = open(store);
+    if (opened || (opened.error() == Error::pool_full &&
+                   instances_->has_room_for_music(needs_of(store.layers(**section)), true))) {
+        return {};
     }
-    last_group_ = group;
-    next_ = play;
-    instances_->open_music(group);
-    return {};
+    wanted_ = Place();
+    return opened;
+}
+
+void MusicPlayer::cancel_next() noexcept {
+    if (next_.group != 0) {
+        cancelled_group_ = std::exchange(next_, Play()).group;
+        instances_->cancel_music(cancelled_group_);
+    }
 }
 
 void MusicPlayer::stop(std::uint32_t fade_frames) noexcept {
+    cancel_next();
+    wanted_ = Place();
     instances_->stop_music(0, fade_frames);
 }
 
-void MusicPlayer::take_started() noexcept {
-    if (next_.group == 0 || instances_->opens_music(next_.group)) {
+void MusicPlayer::stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept {
+    if (wanted_ != Place() && buses[store.found_piece(wanted_.piece).bus]) {
+        wanted_ = Place();
+    }
+}
+
+void MusicPlayer::update(const MusicStore& store, const MusicState& state) noexcept {
+    instances_->take_music_state(state);
+    if (state.started != current_.group) {
+        const MusicPlace* const place = instances_->place_of_music(state.started);
+        current_ = Play{
+            .group = state.started,
+            .place = place == nullptr ? Place()
+                                      : Place{.piece = place->piece, .section = place->section},
+        };
+        if (next_.group == state.started) {
+            next_ = Play();
+            wanted_ = Place();
+        }
+    }
+    if (next_.group != 0) {
+        if (!instances_->plays_music(next_.group)) {
+            // No file of it can play, or its bus stopped.
+            next_ = Play();
+            wanted_ = Place();
+        }
         return;
     }
-    // A play whose files the host could not read never started.
-    if (instances_->plays_music(next_.group)) {
-        current_ = next_;
+    if (wanted_ == Place()) {
+        return;
     }
-    next_ = Play();
+    if (plays(current_, wanted_)) {
+        // Until the mixer took the other section back, that one can start.
+        if (instances_->place_of_music(cancelled_group_) == nullptr) {
+            wanted_ = Place();
+        }
+        return;
+    }
+    if (const std::expected<void, Error> opened = open(store);
+        !opened && opened.error() != Error::pool_full) {
+        // A reload took the section away.
+        wanted_ = Place();
+    }
+}
+
+InstancePool::MusicNeeds MusicPlayer::needs_of(std::span<const MusicLayer> layers) noexcept {
+    InstancePool::MusicNeeds needs;
+    for (const MusicLayer& layer : layers) {
+        // An empty file plays nothing, and must not tell the sample rate of the
+        // section.
+        if (!is_empty(*layer.sound)) {
+            const SourceKind kind = layer.sound->data.kind;
+            ++needs.layers;
+            needs.streams += kind == SourceKind::stream ? 1U : 0U;
+            needs.decoders += needs_decoder(kind) ? 1U : 0U;
+        }
+    }
+    return needs;
+}
+
+std::expected<void, Error> MusicPlayer::open(const MusicStore& store) noexcept {
+    const Piece& piece = store.found_piece(wanted_.piece);
+    const std::expected<const MusicSection*, Error> section = store.section(piece, wanted_.section);
+    if (!section) {
+        return std::unexpected(section.error());
+    }
+    // All layers or none: a section with a part of its layers is not the
+    // section that the composer made.
+    if (!instances_->has_room_for_music(needs_of(store.layers(**section)), false)) {
+        return std::unexpected(Error::pool_full);
+    }
+    // 0 is the group of an instance with no music.
+    last_group_ += last_group_ + 1 == 0 ? 2 : 1;
+    next_ = Play{.group = last_group_, .place = wanted_};
+    if (const std::expected<void, Error> started = start_layers(store, piece, **section, next_);
+        !started) {
+        return started;
+    }
+    instances_->open_music(SectionStart{
+        .group = next_.group,
+        .bars = (*section)->bars,
+        .beats_per_bar = (*section)->beats_per_bar,
+        .bpm = (*section)->bpm,
+        .change_at = (*section)->change_at,
+        .fade_out_frames = frames_of_seconds((*section)->fade_out_seconds, sample_rate_),
+    });
+    return {};
 }
 
 std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, const Piece& piece,
                                                      const MusicSection& section,
                                                      const Play& play) noexcept {
-    // All layers or none: a section with a part of its layers is not the
-    // section that the composer made. An empty file plays nothing, and must
-    // not tell the sample rate of the section.
-    const std::span<const MusicLayer> layers = store.layers(section);
-    std::uint32_t streams = 0;
-    std::uint32_t decoders = 0;
-    std::uint32_t count = 0;
-    for (const MusicLayer& layer : layers) {
-        if (is_empty(*layer.sound)) {
-            continue;
-        }
-        ++count;
-        const SourceKind kind = layer.sound->data.kind;
-        streams += kind == SourceKind::stream ? 1U : 0U;
-        decoders += needs_decoder(kind) ? 1U : 0U;
-    }
-    if (streams > sources_->free_streams() || !instances_->has_room_for_music(count, decoders)) {
-        return std::unexpected(Error::pool_full);
-    }
-    for (const MusicLayer& layer : layers) {
+    for (const MusicLayer& layer : store.layers(section)) {
         if (is_empty(*layer.sound)) {
             continue;
         }
@@ -108,6 +168,7 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                     .sound = &layer.sound->data,
                     .markers = {},
                     .volume_db = piece.volume_db + layer.volume_db,
+                    .fade_in_frames = frames_of_seconds(section.fade_in_seconds, sample_rate_),
                     .range =
                         PlayRange{
                             .start_seconds = 0.0,
@@ -118,12 +179,13 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                     .bus = piece.bus,
                     .place = SpatialValues(),
                 },
-            .fade_out_frames = fade_out_frames_,
+            .fade_out_frames = frames_of_seconds(section.fade_out_seconds, sample_rate_),
             .curve = CurveValues(),
             .music =
                 MusicPlace{
                     .group = play.group,
-                    .piece = play.piece,
+                    .piece = play.place.piece,
+                    .section = play.place.section,
                     .bus_name_hash = hash_name(piece.bus_name.view()),
                 },
         };

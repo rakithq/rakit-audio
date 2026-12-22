@@ -7,6 +7,7 @@
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mixer.hpp"
+#include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/source_pool.hpp"
@@ -95,8 +96,9 @@ struct MusicPlace {
     // The number of the play of the section, or 0 for an instance of an event.
     // The layers with one number start on the same frame.
     std::uint32_t group = 0;
-    // The id of the piece.
+    // The ids of the piece and of the section.
     std::uint32_t piece = 0;
+    std::uint32_t section = 0;
     // The hash (hash_name()) of the bus name of the piece at the start: the
     // piece can get another bus name while it plays.
     std::uint64_t bus_name_hash = 0;
@@ -272,22 +274,33 @@ class InstancePool {
     [[nodiscard]] std::expected<PlayPlan, Error> plan(const PlayRules& rules,
                                                       bool needs_stream) const noexcept;
 
-    // Whether the pools have room for `layers` more instances of the music,
-    // of which `decoders` need reader memory. Each one always has a real
-    // voice.
-    [[nodiscard]] bool has_room_for_music(std::uint32_t layers,
-                                          std::uint32_t decoders) const noexcept;
-    // Starts the instances of the music group `group`, which play() made, in
-    // one frame, when all of them are ready. The other music then fades out.
-    // The caller stops the group before it that did not start.
-    void open_music(std::uint32_t group) noexcept { opening_group_ = group; }
+    // What the layers of a section need: their instances, which always have a
+    // real voice, and how many of them need reader memory and a stream.
+    struct MusicNeeds {
+        std::uint32_t layers = 0;
+        std::uint32_t decoders = 0;
+        std::uint32_t streams = 0;
+    };
+    // Whether the pools have room for `needs`: now, or with `after_fades` when
+    // the music that already stops has ended.
+    [[nodiscard]] bool has_room_for_music(const MusicNeeds& needs, bool after_fades) const noexcept;
+    // Lets the instances of the music group of `section`, which play() made,
+    // start in one frame, when all of them are ready. The mixer finds that
+    // frame, and stops the music before it. The step and the sample rate of
+    // `section` come from its files. Only one group can wait for its start.
+    void open_music(const SectionStart& section) noexcept { opening_ = section; }
+    // Takes the music group `group` back when it did not start. When the mixer
+    // starts it at this time, it plays: a later take_music_state() tells it.
+    void cancel_music(std::uint32_t group) noexcept;
+    // Takes the state of the music from the mixer: the instances of a section
+    // that the music left, or that came to its end, count as stopping.
+    void take_music_state(const MusicState& state) noexcept;
+    // The place in the music of the instances of the music group `group`, or
+    // null when none is live.
+    [[nodiscard]] const MusicPlace* place_of_music(std::uint32_t group) const noexcept;
     // True while an instance of the music group `group` plays or waits for its
     // start, and does not fade out after a stop.
     [[nodiscard]] bool plays_music(std::uint32_t group) const noexcept;
-    // True while the music group `group` waits for its start.
-    [[nodiscard]] bool opens_music(std::uint32_t group) const noexcept {
-        return group != 0 && opening_group_ == group;
-    }
     // Stops the music group `group`, or all music for 0, with a fade of
     // `fade_frames`. A layer that fades out already keeps its fade when that
     // one ends first.
@@ -530,18 +543,22 @@ class InstancePool {
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
     // The same, but a fade out that ends first goes on.
     void stop_sooner(std::uint32_t index, std::uint32_t fade_frames) noexcept;
-    // Sends the start of the music group that waits for it, when the voices of
-    // all of its instances are in the mixer.
+    // Sends the start of the music group that opens, when the voices of all of
+    // its instances are in the mixer.
     void send_music_start() noexcept;
     // Sends the changes of the instances in the pending list, up to a full
     // command queue.
     void send_pending() noexcept;
-    // True while a voice of the music group that waits for its start is not in
-    // the mixer yet, or must still go.
+    // True while a voice of the music group that opens is not in the mixer yet,
+    // or must still go.
     [[nodiscard]] bool waits_for_layers() const noexcept;
-    // True for a layer of the music whose voice waits for its group.
-    [[nodiscard]] bool is_held(const Instance& instance) const noexcept {
-        return opens_music(instance.start.music.group);
+    // True for a layer of the music group that opens.
+    [[nodiscard]] bool is_opening(const Instance& instance) const noexcept {
+        return opening_.group != 0 && instance.start.music.group == opening_.group;
+    }
+    // True for a layer of the music group that waits in the mixer for its start.
+    [[nodiscard]] bool is_waiting(const Instance& instance) const noexcept {
+        return waiting_group_ != 0 && instance.start.music.group == waiting_group_;
     }
     // Notes the fade out of the stop command that went now, from the volume of
     // the mixer at this time.
@@ -560,8 +577,13 @@ class InstancePool {
     // layers of the music. And the ones of them that need reader memory.
     std::uint32_t fixed_count_ = 0;
     std::uint32_t fixed_decoder_count_ = 0;
-    // The music group that waits for its start, or 0.
-    std::uint32_t opening_group_ = 0;
+    // The music group whose files open, or group 0. Then the one that waits in
+    // the mixer for its frame, one that the mixer must take back, and the last
+    // one that started.
+    SectionStart opening_;
+    std::uint32_t waiting_group_ = 0;
+    std::uint32_t cancelled_group_ = 0;
+    std::uint32_t started_group_ = 0;
     // The instances that are not free.
     std::uint32_t live_count_ = 0;
     // The paused instances that keep reader memory, since the last choice.

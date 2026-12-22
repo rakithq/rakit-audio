@@ -21,7 +21,6 @@
 #include "core/mixer.hpp"
 #include "core/mono_mix.hpp"
 #include "core/music_player.hpp"
-#include "core/music_settings.hpp"
 #include "core/music_store.hpp"
 #include "core/name_index.hpp"
 #include "core/panner.hpp"
@@ -376,7 +375,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       instances_(pools.instances, pools.voices, pools.ranks,
                  VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
                  commands_, sources_, mix_.paused_buses(), settings.sample_rate),
-      music_(instances_, sources_, seconds_to_frames(default_section_fade_seconds)),
+      music_(instances_, sources_, settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -904,6 +903,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
     const std::span<const float> bus_gains = mix_.find_bus_gains();
+    music_.update(events_.music(), mixer_.music_state());
     instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
@@ -1055,6 +1055,7 @@ std::expected<void, Error> Context::stop_bus(std::uint32_t bus, float fade_secon
     std::array<bool, data::max_buses> buses{};
     return mix_.find_buses_below(bus, buses).transform([&] noexcept {
         instances_.stop_buses(buses, stop->fade_frames, stop->event_fade);
+        music_.stop_buses(events_.music(), buses);
     });
 }
 
@@ -1076,10 +1077,7 @@ Context::find_stop_fade(float fade_seconds) const noexcept {
 }
 
 std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
-    // Frames rounded to the nearest one, at most the largest count.
-    constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
-    const double frames = std::round(seconds * settings_.sample_rate);
-    return static_cast<std::uint32_t>(std::min(frames, max_frames));
+    return frames_of_seconds(seconds, settings_.sample_rate);
 }
 
 std::expected<void, Error> Context::enable_debug(DebugSettings settings) noexcept {

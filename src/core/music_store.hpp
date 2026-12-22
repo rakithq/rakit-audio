@@ -35,6 +35,10 @@ struct MusicSection {
     std::uint32_t bars = 0;
     std::uint32_t beats_per_bar = default_beats_per_bar;
     double bpm = 0.0;
+    // How the music goes to the section and leaves it.
+    ChangeAt change_at = ChangeAt::bar;
+    double fade_in_seconds = 0.0;
+    double fade_out_seconds = default_section_fade_seconds;
     // The layers: `layer_count` items of the layer list of the store from
     // `first_layer`. 0 when no sound file of the section loaded.
     std::uint32_t first_layer = 0;

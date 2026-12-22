@@ -38,6 +38,16 @@ struct NextChange {
     bool at_end = false;
 };
 
+// What the game thread knows of the music on the audio thread.
+struct MusicState {
+    // The group that started last, and whether it plays now: not after its end
+    // or a stop.
+    std::uint32_t started = 0;
+    bool plays = false;
+    // It followed another group at the end of that one.
+    bool followed_end = false;
+};
+
 struct SectionChange {
     // The group that the music leaves, or 0 when no music played.
     std::uint32_t old_group = 0;
