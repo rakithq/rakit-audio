@@ -387,25 +387,35 @@ out:
     /* The fight has its own music, which starts with its section "calm". */
     check(rkau_music_play(context, fight, 0), "fight music");
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
-    /* The first enemy attacks: */
+    /* The first enemy attacks. The music changes at the next bar line: */
     check(rkau_music_play(context, fight, battle), "battle music");
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
     /* The fight is over: */
     check(rkau_music_stop(context, 2.0f), "stop fight music");
 ```
 
-A context plays one section at a time. It repeats after its number of bars.
-All its layers start on the same frame, when the files of all of them are
-ready. The music before it plays on until then, and fades out over 0.4
-seconds from there. A call for the section that plays does nothing.
+A context plays one section at a time, which repeats after its number of bars.
+The first section starts as soon as its files are ready. Each other one starts
+on the exact frame that its key
+[`change_at`](event-files.md#changes-between-sections) tells, for example the
+next bar line, and the old section fades out under it. All layers of a section
+start on the same frame. The game thread does not need to be in time: the
+mixer finds the bar line itself. When the files are not ready at the bar line,
+the old section plays on up to the next one.
+
+The last call wins, so the game can call `rkau_music_play` in each frame with
+the section that it wants now. A call for the section that plays takes back a
+change that did not come yet, and does nothing else.
 
 The layers use instances, voices, streams and decoders of the pools of the
 context. They always keep their voices, and `rkau_music_play` gives
 `RKAU_ERROR_POOL_FULL` when the pools do not have room for all layers: the
-music that plays goes on, and a section that waited does not start. During a
-change, the old and the new section both use the pools: two sections with 8
-stream layers each need all 16 streams of the default settings. The music
-gives no notifications. A pause of its bus and `rkau_bus_stop_all` work for it
+music that plays goes on, and a section that waited does not start. When music
+that fades out takes the room, the call gives `RKAU_OK`, and the section waits
+for it. During a change, the old and the new section both use the pools: two
+sections with 8 stream layers each need all 16 streams of the default
+settings. A piece that needs more streams than the context has gives a warning
+when its event file loads. The music gives no notifications. A pause of its bus and `rkau_bus_stop_all` work for it
 as for all sounds.
 
 ## Notifications

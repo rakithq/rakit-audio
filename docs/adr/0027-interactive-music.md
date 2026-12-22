@@ -99,9 +99,13 @@ are part of the event files, and composers cut their files by these rules.
 18. The game thread opens the streams of the new section at the call. The
     audio thread finds the bar line itself, and cuts its block there. When the
     files are not ready, the old section plays on, and the change comes at the
-    next bar or beat. There is never a gap.
+    next bar, beat or end. There is never a gap. Music on a paused bus does
+    not get to a bar line, so a section on a bus that is not paused starts at
+    once then: a pause menu can have its own music.
 19. The new section starts at its first bar, at full volume. The old one fades
-    out under it. At the end of a section, the old one plays its ending.
+    out under it. At the end of a section, the old one plays its ending. The
+    section `next` opens as soon as the section before it starts, and a call
+    of the game goes before it.
 20. `rkau_music_stop` fades the music out at once. So does
     `rkau_bus_stop_all` for the bus of the music.
 
@@ -141,7 +145,10 @@ are part of the event files, and composers cut their files by these rules.
 ## Consequences
 
 - A change needs streams for two sections at one time. With 4 layers in each,
-  it takes 8 of the 16 default streams.
+  it takes 8 of the 16 default streams. The load of a piece that needs more
+  than the context has gives a warning.
+- The library keeps the start of the ending of each stream layer in memory: 0.43
+  seconds with the default stream blocks, 160 KB in stereo.
 - The layers of the music use voices of `max_voices`, also when they are
   silent.
 - A section whose length is not a whole number of frames is up to one frame

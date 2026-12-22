@@ -500,10 +500,17 @@ the last bar plays under the new section, for example a last echo.
 
 When the files of the new section are not ready at that time, the old section
 plays on, and the change comes at the next bar, beat or end. There is never a
-gap. A section of another piece follows by the same rules.
+gap. A section of another piece follows by the same rules. With no music, or
+with music that fades out after `rkau_music_stop`, the section starts at once.
 
-A section with `next` plays once, and the section `next` follows with no gap.
-So an intro is a section of its own:
+During a change, the streams of both sections are open. An event file whose
+piece needs more streams than the context has (`rkau_context_desc.max_streams`)
+gives a warning.
+
+A section with `next` plays once, and the section `next` follows with no gap,
+also when the `change_at` of that one is not `end`. When its files are not
+ready, the section plays again. A section that the game asks for goes before
+`next`. So an intro is a section of its own:
 
 <!-- example: tests/docs/data/events.toml#town -->
 ```toml
@@ -532,8 +539,10 @@ ends.
 - The first frame of each file is the first beat of the section.
 - A file can be longer than the bars of its section, for example with a last
   echo. The repeats do not play the part after the bars: it plays when the
-  music leaves the section at its end. When the file is shorter, the rest of
-  the section is silent, with a warning.
+  music leaves the section at its end. For a stream, the library keeps the
+  start of that part in memory, as for
+  [a loop](c-api.md#streams). When the file is shorter, the rest of the
+  section is silent, with a warning.
 - All files of a section must have the same sample rate. The section plays
   without a file that has another one than the first file, with a warning.
 - The loop points and the markers of a file have no effect in a section.

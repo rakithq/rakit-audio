@@ -959,13 +959,20 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  *   which must be there), `layers` (a list of 1 to 8 tables, each with
  *   `sound`, the path of its sound file, and `volume_db` from -96 to 24, the
  *   default is 0), and `bpm` and `beats_per_bar`, whose defaults are the
- *   values of the piece. A section takes 0.25 seconds or more.
+ *   values of the piece. A section takes 0.25 seconds or more. These keys
+ *   tell how the music goes to a section and leaves it: `change_at` (when it
+ *   can start: "bar", the default, or "beat", at the next one of the section
+ *   that plays, "end", at the end of that section, or "now"), `fade_in`
+ *   (seconds, the default is 0), `fade_out` (seconds, when the music leaves
+ *   the section before its end, the default is 0.4), `loop` (with false the
+ *   section plays once and the music ends, the default is true) and `next`
+ *   (the name of the section of the piece that follows after one pass).
  *
  * A section repeats after `bars` * `beats_per_bar` * 60 / `bpm` seconds,
  * rounded down to a whole frame of its sound files. The part of a file after
- * it does not play, and a file that is shorter is silent up to the end of the
- * section, with a warning. All layers of a section must have one sample rate:
- * the section plays without a layer that has another one than the first, with
+ * it plays only when the music leaves the section at its end, and a file that
+ * is shorter is silent up to the end of the section, with a warning. All layers of a section must
+ * have one sample rate: the section plays without a layer that has another one than the first, with
  * a warning. The loop points and the markers of the files have no effect.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
@@ -1721,20 +1728,26 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
                                              rkau_music_section_id* out_section);
 
 /**
- * @brief Plays a section of a piece of music from its first bar. The section
- * repeats after its last bar, until the game plays another one or stops the
- * music.
+ * @brief Plays a section of a piece of music from its first bar, or changes
+ * the music to it. The section repeats after its last bar, until the game
+ * plays another one or stops the music. With the key `next` or `loop = false`
+ * it plays once.
  *
- * All layers of the section start on the same frame, when the files of all of
- * them are ready: in a later rkau_context_update for the load mode `stream`,
- * else in the next one. A context plays one section at a time. The music
- * that plays goes on until the new section starts, and then fades out over
- * 0.4 seconds.
+ * A context plays one section at a time. With no music, the section starts as
+ * soon as the files of all its layers are ready. Else it starts on the exact
+ * frame that its key `change_at` tells: at the next bar or beat of the section
+ * that plays, at the end of that section, or at once. The old section plays
+ * on until then, and fades out under the new one over its `fade_out`, or plays
+ * the part of its files after its last bar when the change is at its end. When
+ * the files are not ready in time, the change comes at the next bar, beat or
+ * end. All layers of the section start on the same frame. A section of another
+ * piece follows by the same rules. While the bus of the old section is paused,
+ * a section on a bus that is not paused starts at once.
  *
- * A call for the section that plays does nothing, so a game can call this in
- * each frame. When it calls it for another section before the last one
- * started, only the section of the last call starts. When no file of the
- * section can play, the music that plays goes on.
+ * The last call wins, so a game can call this in each frame: a call for the
+ * section that plays does nothing, but it cancels a change that did not come
+ * yet. The section keeps its `next`. When no file of the section can play, the
+ * music that plays goes on.
  *
  * The layers use instances, voices, streams and decoders of the pools of the
  * context, for as long as they play. They give no notification.
@@ -1747,9 +1760,9 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  * library never gave, and from a stream callback), RKAU_ERROR_NOT_FOUND (a
  * reload removed the piece, or the piece does not have the section) or
  * RKAU_ERROR_POOL_FULL (the pools do not have room for all layers of the
- * section: the music that plays goes on, and a section that waited for its
- * files does not start). The section before the new one and a section that
- * waited use the pools until they ended, so a later call can have room.
+ * section: the music that plays goes on, and a section that waited does not
+ * start). When only music that fades out or that the call cancels takes the
+ * room, the call gives RKAU_OK, and the section waits for it.
  */
 RKAU_API rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
                                      rkau_music_section_id section);

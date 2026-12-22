@@ -85,7 +85,7 @@ Music with one tempo and one or more sections, in a table `[music.NAME]` of an e
 _Avoid_: Song, track, score, playlist
 
 **Section**:
-A part of a piece of music with a length in bars, for example "calm" or "battle". It repeats until the game asks for another one, or plays once.
+A part of a piece of music with a length in bars, for example "calm" or "battle". It repeats until the game asks for another one, or plays once and goes on to its next section.
 _Avoid_: Segment, music state, part
 
 **Layer**:

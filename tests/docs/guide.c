@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
     /* The fight has its own music, which starts with its section "calm". */
     check(rkau_music_play(context, fight, 0), "fight music");
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
-    /* The first enemy attacks: */
+    /* The first enemy attacks. The music changes at the next bar line: */
     check(rkau_music_play(context, fight, battle), "battle music");
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
     /* The fight is over: */
