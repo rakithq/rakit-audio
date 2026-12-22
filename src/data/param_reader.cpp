@@ -20,6 +20,18 @@
 namespace rakit::audio::data {
 namespace {
 
+// What a message calls the owner of parameters, and of their curves.
+struct OwnerNames {
+    std::string_view owner;
+    std::string_view curves_owner;
+};
+
+OwnerNames names_of(ParamOwner owner) noexcept {
+    return owner == ParamOwner::event
+               ? OwnerNames{.owner = "an event", .curves_owner = "an event"}
+               : OwnerNames{.owner = "a piece of music", .curves_owner = "a layer"};
+}
+
 // Reads the `range` of a number parameter: a list of two finite numbers,
 // the first less than the second.
 void read_param_range(const TomlValue& range, ParamDefinition& param, Reporter& reporter) noexcept {
@@ -126,8 +138,9 @@ void read_param_default(const TomlValue& value, ParamDefinition& param,
 }
 
 // Reads one [events.EVENT.params.NAME] table into `param`.
-std::expected<void, Error> read_param(const TomlValue& table, ParamDefinition& param,
-                                      Array<ValueDefinition>& values, Reporter& reporter) noexcept {
+std::expected<void, Error> read_param(const TomlValue& table, ParamOwner owner,
+                                      ParamDefinition& param, Array<ValueDefinition>& values,
+                                      Reporter& reporter) noexcept {
     if (table.type != TomlType::table) {
         reporter.error(table.position, MessageBuilder()
                                            .append("the parameter '")
@@ -154,6 +167,12 @@ std::expected<void, Error> read_param(const TomlValue& table, ParamDefinition& p
                                                .append("the parameter '")
                                                .append(table.key)
                                                .append("' needs 'range' or 'values'"));
+        return {};
+    }
+    if (list != nullptr && owner == ParamOwner::music) {
+        reporter.error(list->key_position,
+                       MessageBuilder().append("a parameter of a piece of music needs 'range': it "
+                                               "cannot have 'values'"));
         return {};
     }
     if (range != nullptr) {
@@ -243,7 +262,7 @@ std::expected<void, Error> read_points(const TomlValue& list, const ParamDefinit
 }
 
 // Reads one curve table of an `owner` with the parameters `params`.
-std::expected<void, Error> read_curve(const TomlValue& table, std::string_view owner,
+std::expected<void, Error> read_curve(const TomlValue& table, ParamOwner owner,
                                       std::span<const ParamDefinition> params,
                                       ParamDefinitions& lists, Reporter& reporter) noexcept {
     const TomlValue* param_key = table.find("param");
@@ -267,7 +286,7 @@ std::expected<void, Error> read_curve(const TomlValue& table, std::string_view o
         reporter.error(param_key->position,
                        MessageBuilder()
                            .append("'param' must be the name of a parameter of the ")
-                           .append(owner));
+                           .append(owner == ParamOwner::event ? "event" : "piece of music"));
         return {};
     }
     const ParamDefinition* param = &params[curve.param];
@@ -294,9 +313,17 @@ std::expected<void, Error> read_curve(const TomlValue& table, std::string_view o
         NamedValue<CurveTarget>{.name = "low_pass_hz", .value = CurveTarget::low_pass_hz},
         NamedValue<CurveTarget>{.name = "high_pass_hz", .value = CurveTarget::high_pass_hz},
     };
-    if (!read_name(*target_key, names,
-                   "'volume_db', 'pitch_semitones', 'low_pass_hz' or 'high_pass_hz'", curve.target,
-                   reporter)) {
+    if (owner == ParamOwner::music) {
+        if (target_key->type != TomlType::string || target_key->string != "volume_db") {
+            reporter.error(target_key->position,
+                           MessageBuilder().append(
+                               "'target' must be 'volume_db': a layer has no other target"));
+            return {};
+        }
+        curve.target = CurveTarget::volume_db;
+    } else if (!read_name(*target_key, names,
+                          "'volume_db', 'pitch_semitones', 'low_pass_hz' or 'high_pass_hz'",
+                          curve.target, reporter)) {
         return {};
     }
     switch (curve.target) {
@@ -350,7 +377,7 @@ std::uint32_t find_param(const TomlValue& key, std::span<const ParamDefinition> 
     return max_event_params;
 }
 
-std::expected<void, Error> read_params(const TomlValue& table, std::string_view owner,
+std::expected<void, Error> read_params(const TomlValue& table, ParamOwner owner,
                                        std::uint32_t& first, std::uint32_t& count,
                                        ParamDefinitions& lists, Reporter& reporter) noexcept {
     if (table.type != TomlType::table) {
@@ -360,13 +387,14 @@ std::expected<void, Error> read_params(const TomlValue& table, std::string_view 
     first = static_cast<std::uint32_t>(lists.params.size());
     for (const TomlValue* item = table.first_child; item != nullptr; item = item->next) {
         if (count == max_event_params) {
-            reporter.error(item->key_position, MessageBuilder().append("an ").append(owner).append(
-                                                   " can have at most 8 parameters"));
+            reporter.error(item->key_position, MessageBuilder()
+                                                   .append(names_of(owner).owner)
+                                                   .append(" can have at most 8 parameters"));
             return {};
         }
         ParamDefinition param{.name = item->key, .position = item->key_position};
         if (const std::expected<void, Error> read =
-                read_param(*item, param, lists.values, reporter);
+                read_param(*item, owner, param, lists.values, reporter);
             !read) {
             return read;
         }
@@ -378,7 +406,7 @@ std::expected<void, Error> read_params(const TomlValue& table, std::string_view 
     return {};
 }
 
-std::expected<void, Error> read_curves(const TomlValue& list, std::string_view owner,
+std::expected<void, Error> read_curves(const TomlValue& list, ParamOwner owner,
                                        std::span<const ParamDefinition> params,
                                        std::uint32_t& first, std::uint32_t& count,
                                        ParamDefinitions& lists, Reporter& reporter) noexcept {
@@ -394,8 +422,9 @@ std::expected<void, Error> read_curves(const TomlValue& list, std::string_view o
             continue;
         }
         if (count == max_event_curves) {
-            reporter.error(item->position, MessageBuilder().append("an ").append(owner).append(
-                                               " can have at most 16 curves"));
+            reporter.error(item->position, MessageBuilder()
+                                               .append(names_of(owner).curves_owner)
+                                               .append(" can have at most 16 curves"));
             return {};
         }
         const std::size_t curves_before = lists.curves.size();

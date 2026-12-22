@@ -57,8 +57,8 @@ struct CurveDefinition {
     SourcePosition position{};
 };
 
-// The parameters and the curves of all events of a file, and the lists that
-// they share.
+// The parameters and the curves of all events of a file, or of all its pieces of
+// music, and the lists that they share.
 struct ParamDefinitions {
     ParamDefinitions(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
         : params(allocator, tag), values(allocator, tag), curves(allocator, tag),
@@ -71,17 +71,25 @@ struct ParamDefinitions {
     Array<CurvePoint> points;
 };
 
-// Reads the table `params` of an `owner` ("event"), at most max_event_params
-// parameters, into the list of `lists`: `count` items from `first`.
-[[nodiscard]] std::expected<void, Error> read_params(const TomlValue& table, std::string_view owner,
+// What has the parameters: a sound event, or a piece of music. A piece has only
+// number parameters, and the curves are the ones of a layer, which change its
+// volume.
+enum class ParamOwner : std::uint8_t {
+    event,
+    music,
+};
+
+// Reads the table `params` of an `owner`, at most max_event_params parameters,
+// into the list of `lists`: `count` items from `first`.
+[[nodiscard]] std::expected<void, Error> read_params(const TomlValue& table, ParamOwner owner,
                                                      std::uint32_t& first, std::uint32_t& count,
                                                      ParamDefinitions& lists,
                                                      Reporter& reporter) noexcept;
 
-// Reads the key `curves` of an `owner`, a list of tables, into the list of
-// `lists`: `count` items from `first`. `params` are the parameters that the
-// curves can name.
-[[nodiscard]] std::expected<void, Error> read_curves(const TomlValue& list, std::string_view owner,
+// Reads the key `curves` of an event, or of a layer of a piece of music, a list
+// of tables, into the list of `lists`: `count` items from `first`. `params` are the parameters that
+// the curves can name.
+[[nodiscard]] std::expected<void, Error> read_curves(const TomlValue& list, ParamOwner owner,
                                                      std::span<const ParamDefinition> params,
                                                      std::uint32_t& first, std::uint32_t& count,
                                                      ParamDefinitions& lists,

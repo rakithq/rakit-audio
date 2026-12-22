@@ -5,8 +5,10 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/music_settings.hpp"
+#include "core/parameters.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
+#include "data/param_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
@@ -21,15 +23,19 @@
 #include <string_view>
 
 using rakit::audio::ChangeAt;
+using rakit::audio::CurvePoint;
+using rakit::audio::CurveTarget;
 using rakit::audio::Diagnostic;
 using rakit::audio::DiagnosticSink;
 using rakit::audio::Error;
 using rakit::audio::HostAllocator;
 using rakit::audio::Severity;
+using rakit::audio::data::CurveDefinition;
 using rakit::audio::data::EventFileDefinition;
 using rakit::audio::data::LayerDefinition;
 using rakit::audio::data::LoadMode;
 using rakit::audio::data::MusicDefinitions;
+using rakit::audio::data::ParamDefinition;
 using rakit::audio::data::PieceDefinition;
 using rakit::audio::data::read_event_file;
 using rakit::audio::data::SectionDefinition;
@@ -95,16 +101,40 @@ std::string change_text(const SectionDefinition& section) {
     return section.next.empty() ? text : text + " next=" + std::string(section.next);
 }
 
-// The pieces of `music`, one line for each piece, section and layer:
+// The curves of `layer`, a layer of `piece`: " PARAM X,Y X,Y" for each one.
+std::string curves_text(const MusicDefinitions& music, const PieceDefinition& piece,
+                        const LayerDefinition& layer) {
+    std::string text;
+    for (std::uint32_t index = 0; index < layer.curve_count; ++index) {
+        const CurveDefinition& curve = music.curves[layer.first_curve + index];
+        CHECK(curve.target == CurveTarget::volume_db);
+        text += " ";
+        text += music.params[piece.first_param + curve.param].name;
+        for (std::uint32_t point = 0; point < curve.point_count; ++point) {
+            const CurvePoint& value = music.points[curve.first_point + point];
+            text += " " + number_text(value.x) + "," + number_text(value.y);
+        }
+    }
+    return text;
+}
+
+// The pieces of `music`, one line for each piece, parameter, section and layer:
 //   NAME@LINE:COLUMN MODE VOLUME bus=BUS@LINE:COLUMN
+//    param NAME@LINE:COLUMN MIN..MAX default=VALUE smoothing=SECONDS
 //    NAME@LINE:COLUMN BARSxBEATS BPM and the text of change_text()
-//     PATH@LINE:COLUMN VOLUME
+//     PATH@LINE:COLUMN VOLUME and the text of curves_text()
 std::string music_text(const MusicDefinitions& music) {
     std::string text;
     for (const PieceDefinition& piece : music.pieces.span()) {
         text += place(piece.name, piece.position) + " " + mode_text(piece.load) + " " +
                 number_text(piece.volume_db) + " bus=" + place(piece.bus, piece.bus_position) +
                 "\n";
+        for (std::uint32_t index = 0; index < piece.param_count; ++index) {
+            const ParamDefinition& param = music.params[piece.first_param + index];
+            text += " param " + place(param.name, param.position) + " " + number_text(param.min) +
+                    ".." + number_text(param.max) + " default=" + number_text(param.default_value) +
+                    " smoothing=" + number_text(param.smoothing_seconds) + "\n";
+        }
         for (std::uint32_t index = 0; index < piece.section_count; ++index) {
             const SectionDefinition& section = music.sections[piece.first_section + index];
             text += " " + place(section.name, section.position) + " " +
@@ -113,7 +143,7 @@ std::string music_text(const MusicDefinitions& music) {
             for (std::uint32_t layer = 0; layer < section.layer_count; ++layer) {
                 const LayerDefinition& found = music.layers[section.first_layer + layer];
                 text += "  " + place(found.sound.path, found.sound.position) + " " +
-                        number_text(found.volume_db) + "\n";
+                        number_text(found.volume_db) + curves_text(music, piece, found) + "\n";
             }
         }
     }
@@ -342,6 +372,88 @@ TEST_CASE("music reader gives an error for a bad change to a section") {
                "[music.b]\nbpm = 60\n"
                "sections.t = { bars = 1, layers = [{ sound = 'a' }], next = 's' }\n") ==
           "error 6:61 the piece of music has no section 's'\n");
+}
+
+TEST_CASE("music reader gives the parameters of a piece and the curves of its layers") {
+    // The curves name parameters that come later in the file.
+    CHECK(read("[music.a.sections.s]\n"
+               "bars = 1\n"
+               "[[music.a.sections.s.layers]]\n"
+               "sound = 'calm'\n"
+               "[[music.a.sections.s.layers]]\n"
+               "sound = 'drums'\n"
+               "volume_db = -3\n"
+               "[[music.a.sections.s.layers.curves]]\n"
+               "param = 'danger'\n"
+               "target = 'volume_db'\n"
+               "points = [[0, -96], [0.5, 0]]\n"
+               "[[music.a.sections.s.layers.curves]]\n"
+               "param = 'speed'\n"
+               "target = 'volume_db'\n"
+               "points = [[10, 24]]\n"
+               "[music.a]\n"
+               "bpm = 60\n"
+               "[music.a.params.speed]\n"
+               "range = [5, 10]\n"
+               "[music.a.params.danger]\n"
+               "range = [0, 1]\n"
+               "default = 0.25\n"
+               "smoothing = 2\n"
+               "[music.b]\n"
+               "bpm = 60\n"
+               "params.danger = { range = [0, 4] }\n"
+               "[music.b.sections.s]\n"
+               "bars = 1\n"
+               "layers = [{ sound = 'b', curves = [{ param = 'danger', target = 'volume_db', "
+               "points = [[4, 1]] }] }]\n") == "a@1:8 stream 0 bus=@0:0\n"
+                                               " param speed@18:17 5..10 default=5 smoothing=0\n"
+                                               " param danger@20:17 0..1 default=0.25 smoothing=2\n"
+                                               " s@1:19 1x4 60\n"
+                                               "  calm@4:9 0\n"
+                                               "  drums@6:9 -3 danger 0,-96 0.5,0 speed 10,24\n"
+                                               "b@24:8 stream 0 bus=@0:0\n"
+                                               " param danger@26:8 0..4 default=0 smoothing=0\n"
+                                               " s@27:19 1x4 60\n"
+                                               "  b@29:21 0 danger 4,1\n");
+}
+
+TEST_CASE("music reader gives an error for a bad parameter or a bad curve") {
+    const std::string sections(good_sections);
+    CHECK(read_piece("bpm = 60\nparams = 1" + sections) == "error 3:10 'params' must be a table\n");
+    CHECK(read_piece("bpm = 60\nparams.p = { range = [1, 0] }" + sections) ==
+          "error 3:22 the first value of 'range' must be less than the second\n");
+    CHECK(read_piece("bpm = 60\nparams.p = { values = ['a', 'b'] }" + sections) ==
+          "error 3:14 a parameter of a piece of music needs 'range': it cannot have 'values'\n");
+    std::string params = "bpm = 60\n";
+    for (int param = 0; param < 8; ++param) {
+        params += "params.p" + std::to_string(param) + " = { range = [0, 1] }\n";
+    }
+    CHECK(read_piece(params + sections).starts_with("a@1:8"));
+    CHECK(read_piece(params + "params.more = { range = [0, 1] }" + sections) ==
+          "error 11:8 a piece of music can have at most 8 parameters\n");
+
+    // The curves of a layer, on line 5.
+    const auto curves = [](std::string_view text) {
+        return read("[music.a]\nbpm = 60\nparams.p = { range = [0, 1] }\n[music.a.sections.s]\n"
+                    "layers = [{ sound = 'a', curves = " +
+                    std::string(text) + " }]\nbars = 1\n");
+    };
+    CHECK(curves("1") == "error 5:35 'curves' must be a list of tables\n");
+    CHECK(curves("[{ param = 'q', target = 'volume_db', points = [[0, 0]] }]") ==
+          "error 5:46 'param' must be the name of a parameter of the piece of music\n");
+    CHECK(curves("[{ param = 'p', target = 'low_pass_hz', points = [[0, 100]] }]") ==
+          "error 5:60 'target' must be 'volume_db': a layer has no other target\n");
+    CHECK(curves("[{ param = 'p', target = 'volume_db', points = [[0, 25]] }]") ==
+          "error 5:83 each y of 'points' must be from -96 to 24\n");
+    CHECK(curves("[{ param = 'p', target = 'volume_db', points = [[2, 0]] }]") ==
+          "error 5:83 each x of 'points' must be in the range of 'p'\n");
+    std::string many = "[";
+    for (int curve = 0; curve < 16; ++curve) {
+        many += "{ param = 'p', target = 'volume_db', points = [[0, 0]] },\n";
+    }
+    CHECK(curves(many + "]").starts_with("a@1:8"));
+    CHECK(curves(many + "{ param = 'p', target = 'volume_db', points = [[0, 0]] }]") ==
+          "error 21:1 a layer can have at most 16 curves\n");
 }
 
 TEST_CASE("music reader takes at most 8 layers and 32 sections") {

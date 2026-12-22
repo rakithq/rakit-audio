@@ -4,6 +4,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/music_settings.hpp"
+#include "data/param_reader.hpp"
 #include "data/reader_support.hpp"
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
@@ -43,7 +44,10 @@ bool read_tempo(const TomlValue& key, double& bpm, std::uint32_t& beats_per_bar,
     return true;
 }
 
-void read_layer(const TomlValue& table, LayerDefinition& layer, Reporter& reporter) noexcept {
+// Reads one table of `layers` into `layer`, a layer of `piece`.
+std::expected<void, Error> read_layer(const TomlValue& table, const PieceDefinition& piece,
+                                      LayerDefinition& layer, MusicDefinitions& out,
+                                      Reporter& reporter) noexcept {
     bool has_sound = false;
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "sound") {
@@ -56,6 +60,14 @@ void read_layer(const TomlValue& table, LayerDefinition& layer, Reporter& report
             }
         } else if (key->key == "volume_db") {
             read_number(*key, min_volume_db, max_volume_db, "-96 to 24", layer.volume_db, reporter);
+        } else if (key->key == "curves") {
+            if (const std::expected<void, Error> read =
+                    read_curves(*key, ParamOwner::music,
+                                out.params.span().subspan(piece.first_param, piece.param_count),
+                                layer.first_curve, layer.curve_count, out, reporter);
+                !read) {
+                return read;
+            }
         } else {
             reporter.unknown_key(*key);
         }
@@ -63,10 +75,12 @@ void read_layer(const TomlValue& table, LayerDefinition& layer, Reporter& report
     if (!has_sound) {
         reporter.error(table.position, MessageBuilder().append("a layer needs 'sound'"));
     }
+    return {};
 }
 
-std::expected<void, Error> read_layers(const TomlValue& list, SectionDefinition& section,
-                                       MusicDefinitions& out, Reporter& reporter) noexcept {
+std::expected<void, Error> read_layers(const TomlValue& list, const PieceDefinition& piece,
+                                       SectionDefinition& section, MusicDefinitions& out,
+                                       Reporter& reporter) noexcept {
     if (list.type != TomlType::array || list.first_child == nullptr) {
         reporter.error(list.position,
                        MessageBuilder().append("'layers' must be a list of one or more tables"));
@@ -84,7 +98,10 @@ std::expected<void, Error> read_layers(const TomlValue& list, SectionDefinition&
             return {};
         }
         LayerDefinition layer;
-        read_layer(*item, layer, reporter);
+        if (const std::expected<void, Error> read = read_layer(*item, piece, layer, out, reporter);
+            !read) {
+            return read;
+        }
         if (const std::expected<void, Error> added = out.layers.push_back(layer); !added) {
             return added;
         }
@@ -152,10 +169,11 @@ void check_next(std::span<const SectionDefinition> sections, Reporter& reporter)
     }
 }
 
-// Reads one [music.PIECE.sections.NAME] table into `section`, which has the
-// tempo of the piece: 0 beats per minute when the piece gives none.
-std::expected<void, Error> read_section(const TomlValue& table, SectionDefinition& section,
-                                        MusicDefinitions& out, Reporter& reporter) noexcept {
+// Reads one [music.PIECE.sections.NAME] table of `piece` into `section`, which
+// has the tempo of the piece: 0 beats per minute when the piece gives none.
+std::expected<void, Error> read_section(const TomlValue& table, const PieceDefinition& piece,
+                                        SectionDefinition& section, MusicDefinitions& out,
+                                        Reporter& reporter) noexcept {
     section.name = table.key;
     section.position = table.key_position;
     if (table.key.empty()) {
@@ -166,7 +184,8 @@ std::expected<void, Error> read_section(const TomlValue& table, SectionDefinitio
         if (key->key == "bars") {
             read_whole_number(*key, 1, max_section_bars, "1 to 1024", section.bars, reporter);
         } else if (key->key == "layers") {
-            if (const std::expected<void, Error> read = read_layers(*key, section, out, reporter);
+            if (const std::expected<void, Error> read =
+                    read_layers(*key, piece, section, out, reporter);
                 !read) {
                 return read;
             }
@@ -215,7 +234,8 @@ std::expected<void, Error> read_sections(const TomlValue& table, PieceDefinition
             .bpm = piece.bpm,
             .next = {},
         };
-        if (const std::expected<void, Error> read = read_section(*item, section, out, reporter);
+        if (const std::expected<void, Error> read =
+                read_section(*item, piece, section, out, reporter);
             !read) {
             return read;
         }
@@ -239,9 +259,12 @@ std::expected<void, Error> read_piece(const TomlValue& table, PieceDefinition& p
                        MessageBuilder().append("the name of a piece of music cannot be empty"));
     }
     const TomlValue* sections = nullptr;
+    const TomlValue* params = nullptr;
     for (const TomlValue* key = table.first_child; key != nullptr; key = key->next) {
         if (key->key == "sections") {
             sections = key;
+        } else if (key->key == "params") {
+            params = key;
         } else if (key->key == "bus") {
             read_bus(*key, "music", piece.bus, piece.bus_position, reporter);
         } else if (key->key == "load") {
@@ -255,12 +278,19 @@ std::expected<void, Error> read_piece(const TomlValue& table, PieceDefinition& p
     if (table.find("bpm") == nullptr) {
         table_error(table, table.key_position, what, "needs 'bpm'", reporter);
     }
+    if (params != nullptr) {
+        if (const std::expected<void, Error> read = read_params(
+                *params, ParamOwner::music, piece.first_param, piece.param_count, out, reporter);
+            !read) {
+            return read;
+        }
+    }
     if (sections == nullptr) {
         table_error(table, table.key_position, what, "needs 'sections'", reporter);
         return {};
     }
-    // The sections use the tempo of the piece, which can come later in the
-    // table.
+    // The sections use the tempo of the piece and its parameters, which can
+    // come later in the table.
     return read_sections(*sections, piece, out, reporter);
 }
 

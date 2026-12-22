@@ -459,9 +459,10 @@ std::expected<void, Error> read_param_tables(const TomlValue* curves, const Toml
                                              EventDefinition& event, EventFileDefinition& file,
                                              Reporter& reporter) noexcept {
     if (curves != nullptr) {
-        if (const std::expected<void, Error> read = read_curves(
-                *curves, "event", file.params.span().subspan(event.first_param, event.param_count),
-                event.first_curve, event.curve_count, file, reporter);
+        if (const std::expected<void, Error> read =
+                read_curves(*curves, ParamOwner::event,
+                            file.params.span().subspan(event.first_param, event.param_count),
+                            event.first_curve, event.curve_count, file, reporter);
             !read) {
             return read;
         }
@@ -553,7 +554,7 @@ std::expected<void, Error> read_event(const TomlValue& table, EventDefinition& e
             sound_sets = key;
         } else if (key->key == "params") {
             if (const std::expected<void, Error> read = read_params(
-                    *key, "event", event.first_param, event.param_count, file, reporter);
+                    *key, ParamOwner::event, event.first_param, event.param_count, file, reporter);
                 !read) {
                 return read;
             }
