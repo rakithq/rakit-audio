@@ -48,3 +48,20 @@ extern "C" rkau_result rkau_music_find_section(rkau_context* context, rkau_music
     *out_section = *section;
     return RKAU_OK;
 }
+
+extern "C" rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
+                                       rkau_music_section_id section) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> played = from_handle(context)->play_music(music, section);
+    return played ? RKAU_OK : to_result(played.error());
+}
+
+extern "C" rkau_result rkau_music_stop(rkau_context* context, float fade_seconds) {
+    if (context == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> stopped = from_handle(context)->stop_music(fade_seconds);
+    return stopped ? RKAU_OK : to_result(stopped.error());
+}

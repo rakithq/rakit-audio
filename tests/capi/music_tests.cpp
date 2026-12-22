@@ -1,5 +1,6 @@
 // Tests of the pieces of music of event files through the C API.
 #include "mix_context.hpp"
+#include "music_support.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
@@ -13,40 +14,17 @@
 using rakit::test::change_file;
 using rakit::test::constant_wav;
 using rakit::test::file_changed;
+using rakit::test::find_music;
+using rakit::test::find_section;
 using rakit::test::make_wav;
 using rakit::test::MixContext;
+using rakit::test::one_layer;
+using rakit::test::piece;
+using rakit::test::section;
 using rakit::test::WavEncoding;
 using rakit::test::WavSpec;
 
 namespace {
-
-rkau_music_id find_music(const MixContext& context, std::string_view name) {
-    rkau_music_id music = 99;
-    const rkau_result result = rkau_music_find(context.get(), name.data(), name.size(), &music);
-    CHECK((result == RKAU_OK) == (music != 0));
-    return music;
-}
-
-rkau_music_section_id find_section(const MixContext& context, rkau_music_id music,
-                                   std::string_view name) {
-    rkau_music_section_id section = 99;
-    const rkau_result result =
-        rkau_music_find_section(context.get(), music, name.data(), name.size(), &section);
-    CHECK((result == RKAU_OK) == (section != 0));
-    return section;
-}
-
-// One section of half a second at 48000 frames per second: 24000 frames.
-std::string section(std::string_view piece, std::string_view name, std::string_view layers) {
-    return "[music." + std::string(piece) + ".sections." + std::string(name) +
-           "]\nbars = 1\nlayers = [" + std::string(layers) + "]\n";
-}
-
-std::string piece(std::string_view name, std::string_view keys = "load = 'decoded'\n") {
-    return "[music." + std::string(name) + "]\nbpm = 120\nbeats_per_bar = 1\n" + std::string(keys);
-}
-
-constexpr std::string_view one_layer = "{ sound = 'tone.wav' }";
 
 // The piece "fight" with the sections "calm" and "battle".
 std::string fight() {
@@ -61,25 +39,25 @@ TEST_CASE("the game finds a piece of music and its sections by their names") {
     REQUIRE(context.load_events(fight() + piece("town") + section("town", "battle", one_layer) +
                                 "[events.town]\nsounds = ['tone.wav']\n") == RKAU_OK);
     CHECK(context.host.diagnostics.text().empty());
-    const rkau_music_id fight = find_music(context, "fight");
-    const rkau_music_id town = find_music(context, "town");
+    const rkau_music_id fight = find_music(context.get(), "fight");
+    const rkau_music_id town = find_music(context.get(), "town");
     REQUIRE(fight != 0);
     REQUIRE(town != 0);
     CHECK(fight != town);
-    const rkau_music_section_id calm = find_section(context, fight, "calm");
-    const rkau_music_section_id battle = find_section(context, fight, "battle");
+    const rkau_music_section_id calm = find_section(context.get(), fight, "calm");
+    const rkau_music_section_id battle = find_section(context.get(), fight, "battle");
     CHECK(calm != 0);
     CHECK(battle != 0);
     CHECK(calm != battle);
     // One name has one id in all pieces.
-    CHECK(find_section(context, town, "battle") == battle);
+    CHECK(find_section(context.get(), town, "battle") == battle);
 }
 
 TEST_CASE("a music name that is not there gives NOT_FOUND, and a bad argument INVALID_ARGUMENT") {
     MixContext context;
     REQUIRE(context.load_events(fight() + piece("town") + section("town", "day", one_layer)) ==
             RKAU_OK);
-    const rkau_music_id fight = find_music(context, "fight");
+    const rkau_music_id fight = find_music(context.get(), "fight");
     rkau_music_id music = 99;
     CHECK(rkau_music_find(context.get(), "sea", 3, &music) == RKAU_ERROR_NOT_FOUND);
     CHECK(music == 0);
@@ -116,21 +94,21 @@ TEST_CASE("the ids of the music stay when its event file changes") {
     REQUIRE(context.load_events(fight()) == RKAU_OK);
     REQUIRE(context.load_events(piece("town") + section("town", "calm", one_layer), "town.toml") ==
             RKAU_OK);
-    const rkau_music_id fight_id = find_music(context, "fight");
-    const rkau_music_id town = find_music(context, "town");
-    const rkau_music_section_id calm = find_section(context, fight_id, "calm");
-    const rkau_music_section_id battle = find_section(context, fight_id, "battle");
+    const rkau_music_id fight_id = find_music(context.get(), "fight");
+    const rkau_music_id town = find_music(context.get(), "town");
+    const rkau_music_section_id calm = find_section(context.get(), fight_id, "calm");
+    const rkau_music_section_id battle = find_section(context.get(), fight_id, "battle");
     // The sections come in another order, with a new one, after a new piece.
     REQUIRE(change_file(context, "events.toml",
                         piece("sea") + section("sea", "win", one_layer) + piece("fight") +
                             section("fight", "win", one_layer) +
                             section("fight", "battle", one_layer)) == RKAU_OK);
-    CHECK(find_music(context, "fight") == fight_id);
-    CHECK(find_music(context, "town") == town);
-    CHECK(find_section(context, town, "calm") == calm);
-    CHECK(find_section(context, fight_id, "battle") == battle);
-    CHECK(find_section(context, fight_id, "calm") == 0);
-    CHECK(find_section(context, fight_id, "win") != 0);
+    CHECK(find_music(context.get(), "fight") == fight_id);
+    CHECK(find_music(context.get(), "town") == town);
+    CHECK(find_section(context.get(), town, "calm") == calm);
+    CHECK(find_section(context.get(), fight_id, "battle") == battle);
+    CHECK(find_section(context.get(), fight_id, "calm") == 0);
+    CHECK(find_section(context.get(), fight_id, "win") != 0);
 }
 
 TEST_CASE("the ids of a piece of music that is gone work again when it is back") {
@@ -138,16 +116,16 @@ TEST_CASE("the ids of a piece of music that is gone work again when it is back")
     REQUIRE(context.load_events(fight()) == RKAU_OK);
     REQUIRE(context.load_events(piece("town") + section("town", "calm", one_layer), "town.toml") ==
             RKAU_OK);
-    const rkau_music_id fight_id = find_music(context, "fight");
-    const rkau_music_id town = find_music(context, "town");
-    const rkau_music_section_id calm = find_section(context, fight_id, "calm");
+    const rkau_music_id fight_id = find_music(context.get(), "fight");
+    const rkau_music_id town = find_music(context.get(), "town");
+    const rkau_music_section_id calm = find_section(context.get(), fight_id, "calm");
     REQUIRE(change_file(context, "events.toml", "") == RKAU_OK);
-    CHECK(find_music(context, "fight") == 0);
-    CHECK(find_section(context, fight_id, "calm") == 0);
-    CHECK(find_section(context, town, "calm") == calm);
+    CHECK(find_music(context.get(), "fight") == 0);
+    CHECK(find_section(context.get(), fight_id, "calm") == 0);
+    CHECK(find_section(context.get(), town, "calm") == calm);
     REQUIRE(change_file(context, "events.toml", fight()) == RKAU_OK);
-    CHECK(find_music(context, "fight") == fight_id);
-    CHECK(find_section(context, fight_id, "calm") == calm);
+    CHECK(find_music(context.get(), "fight") == fight_id);
+    CHECK(find_section(context.get(), fight_id, "calm") == calm);
 }
 
 TEST_CASE("a piece of music can be in only one event file") {
@@ -157,23 +135,23 @@ TEST_CASE("a piece of music can be in only one event file") {
                               "more.toml") == RKAU_ERROR_INVALID_FILE);
     CHECK(context.host.diagnostics.text() ==
           "error more.toml:8:8 the piece of music 'fight' is in another event file\n");
-    CHECK(find_music(context, "town") == 0);
+    CHECK(find_music(context.get(), "town") == 0);
     // A piece that its file lost can come from another file.
-    const rkau_music_id fight_id = find_music(context, "fight");
+    const rkau_music_id fight_id = find_music(context.get(), "fight");
     REQUIRE(change_file(context, "events.toml", "") == RKAU_OK);
     REQUIRE(context.load_events(fight(), "third.toml") == RKAU_OK);
-    CHECK(find_music(context, "fight") == fight_id);
+    CHECK(find_music(context.get(), "fight") == fight_id);
 }
 
 TEST_CASE("a changed event file with an error keeps the old music") {
     MixContext context;
     REQUIRE(context.load_events(fight()) == RKAU_OK);
-    const rkau_music_id fight_id = find_music(context, "fight");
+    const rkau_music_id fight_id = find_music(context.get(), "fight");
     CHECK(change_file(context, "events.toml",
                       piece("fight") + section("fight", "win", one_layer) + "bpm = 1\n") ==
           RKAU_ERROR_INVALID_FILE);
-    CHECK(find_section(context, fight_id, "calm") != 0);
-    CHECK(find_section(context, fight_id, "win") == 0);
+    CHECK(find_section(context.get(), fight_id, "calm") != 0);
+    CHECK(find_section(context.get(), fight_id, "win") == 0);
 }
 
 TEST_CASE("a layer with no sound file gives a warning, and the piece loads") {
@@ -184,7 +162,7 @@ TEST_CASE("a layer with no sound file gives a warning, and the piece loads") {
             RKAU_OK);
     CHECK(context.host.diagnostics.text() ==
           "warning events.toml:7:45 the host cannot give the sound file 'gone.wav'\n");
-    CHECK(find_section(context, find_music(context, "fight"), "calm") != 0);
+    CHECK(find_section(context.get(), find_music(context.get(), "fight"), "calm") != 0);
     // The sound file comes later: its event file loads again, with no warning.
     context.host.files.add("gone.wav", constant_wav(0.5, 24000));
     CHECK(file_changed(context, "gone.wav") == RKAU_OK);
@@ -253,15 +231,15 @@ TEST_CASE("a load of music out of memory at each allocation changes nothing and 
         context.host.allocator.fail_after(allowed);
         result = rkau_event_file_load(context.get(), "more.toml", 9);
         context.host.allocator.fail_after(1000000);
-        const rkau_music_id fight_id = find_music(context, "fight");
-        CHECK(find_section(context, fight_id, "calm") != 0);
-        CHECK(find_section(context, fight_id, "night") == 0);
-        CHECK((find_music(context, "town") != 0) == (result == RKAU_OK));
+        const rkau_music_id fight_id = find_music(context.get(), "fight");
+        CHECK(find_section(context.get(), fight_id, "calm") != 0);
+        CHECK(find_section(context.get(), fight_id, "night") == 0);
+        CHECK((find_music(context.get(), "town") != 0) == (result == RKAU_OK));
         CHECK((result == RKAU_OK || result == RKAU_ERROR_OUT_OF_MEMORY));
         // A later load works.
         CHECK(rkau_event_file_load(context.get(), "more.toml", 9) ==
               (result == RKAU_OK ? RKAU_ERROR_INVALID_ARGUMENT : RKAU_OK));
-        CHECK(find_section(context, find_music(context, "town"), "night") != 0);
+        CHECK(find_section(context.get(), find_music(context.get(), "town"), "night") != 0);
     }
     CHECK(allowed > 10);
 }

@@ -123,7 +123,7 @@ void Mixer::fade_output(float* block, std::uint32_t frame_count) noexcept {
 void Mixer::play(VoiceSlot& slot) noexcept {
     Voice& voice = slot.voice;
     const bool paused = voice.paused || graph_->is_paused(voice.bus);
-    if (voice.waits && !paused) {
+    if (voice.waits && !paused && !voice.held) {
         voice.waits = false;
     }
     // A voice that waits plays no frame.
@@ -358,6 +358,10 @@ void Mixer::apply(const Command& command) noexcept {
         graph_->set_value(command.bus, command.value_kind, command.value, command.fade_frames);
         return;
     }
+    if (command.type == CommandType::start_group) {
+        start_group(command.group);
+        return;
+    }
     VoiceSlot& slot = voices_[command.voice];
     if (command.type == CommandType::start) {
         start(slot, command);
@@ -387,6 +391,12 @@ void Mixer::apply(const Command& command) noexcept {
     }
 }
 
+void Mixer::start_group(std::uint32_t group) noexcept {
+    for (VoiceSlot& slot : voices_) {
+        slot.voice.held = slot.voice.held && slot.voice.group != group;
+    }
+}
+
 void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
     const VoiceStart& start = command.start;
     const SourceStart& source = start.source;
@@ -394,7 +404,8 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
     const std::uint32_t fade_in_frames = source.first_frame > 0
                                              ? std::max(start.fade_in_frames, ramp_frames_)
                                              : start.fade_in_frames;
-    const bool decoded = source.kind == SourceKind::decoded;
+    // Only the source knows the silence after the end of a short sound.
+    const bool decoded = source.kind == SourceKind::decoded && !source.pads;
     Voice& voice = slot.voice;
     voice = Voice{
         .sound = decoded ? source.decoded : nullptr,
@@ -413,7 +424,9 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .ramp_frames = fade_in_frames,
         .ramp_left = fade_in_frames,
         .stopping = false,
-        .waits = start.paused || graph_->is_paused(start.bus),
+        .waits = start.paused || command.group != 0 || graph_->is_paused(start.bus),
+        .held = command.group != 0,
+        .group = command.group,
         .paused = start.paused,
         .loop = source.loop,
         .leaves_loop = false,
@@ -993,6 +1006,7 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
         (std::uint64_t{SourceBuffer::max_advance} << position_fraction_bits) |
         position_fraction_mask;
     std::uint32_t done = 0;
+    std::uint32_t moves = 0;
     // A part that moves the source on can have no frame of the block.
     while (done < target.frames || voice.behind > 0) {
         // The positions count from the frame that the source is at. A part
@@ -1002,6 +1016,10 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
             (std::uint64_t{voice.behind} << position_fraction_bits) | voice.position;
         SourcePart part{.first = done, .end = target.frames, .position = start};
         if (start > max_position) {
+            if (moved_enough(voice, moves++)) {
+                skip_frames(slot, target.frames - done);
+                return;
+            }
             part.end = done;
         } else if (voice.step > 0) {
             part.end = static_cast<std::uint32_t>(std::min<std::uint64_t>(
@@ -1048,17 +1066,37 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
         voice.behind = end_frame - advance;
         voice.position = end & position_fraction_mask;
         if (late) {
-            underrun(slot, target.frames - done);
+            underrun(voice);
+            skip_frames(slot, target.frames - done);
             return;
         }
     }
 }
 
-void Mixer::underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
-    Voice& voice = slot.voice;
+bool Mixer::moved_enough(const Voice& voice, std::uint32_t reads) noexcept {
+    constexpr std::uint32_t max_reads = 2;
+    return voice.group != 0 && reads >= max_reads;
+}
+
+void Mixer::underrun(Voice& voice) noexcept {
     if (!voice.late) {
         voice.late = true;
         underruns_.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void Mixer::skip_frames(VoiceSlot& slot, std::uint32_t silent_frames) noexcept {
+    Voice& voice = slot.voice;
+    if (voice.group != 0) {
+        const std::uint64_t position = voice.position + (voice.step * silent_frames);
+        const auto frames = static_cast<std::uint32_t>(position >> position_fraction_bits);
+        move_frame(voice, frames);
+        voice.position = position & position_fraction_mask;
+        voice.behind += frames;
+        if (voice.loop) {
+            // All passes have the same frames.
+            voice.behind = static_cast<std::uint32_t>(voice.behind % voice.sound_frames);
+        }
     }
     // The fades and the gain ramp go on in the silence, so that a stop ends
     // the voice in its time also while the stream waits.

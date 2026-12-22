@@ -486,7 +486,7 @@ sound files.
   shorter, the rest of the section is silent, with a warning.
 - All files of a section must have the same sample rate. The section plays
   without a file that has another one than the first file, with a warning.
-- The loop points of a file have no effect in a section.
+- The loop points and the markers of a file have no effect in a section.
 
 ## Sound files
 

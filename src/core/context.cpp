@@ -20,6 +20,8 @@
 #include "core/mix_loops.hpp"
 #include "core/mixer.hpp"
 #include "core/mono_mix.hpp"
+#include "core/music_player.hpp"
+#include "core/music_settings.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
@@ -372,6 +374,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       instances_(pools.instances, pools.voices, pools.ranks,
                  VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
                  commands_, sources_, mix_.paused_buses(), settings.sample_rate),
+      music_(instances_, sources_, seconds_to_frames(default_section_fade_seconds)),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -494,10 +497,15 @@ std::expected<void, Error> Context::reload_mix() noexcept {
     }
     find_buses(EventStore::no_file);
     instances_.change_instances([this](Instance& instance) noexcept {
-        const Event& event = events_.found_event(instance.start.rules.event);
         VoicePlan& plan = instance.start.voice;
-        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
         instance.sent_bus = Instance::unknown_bus;
+        if (!has_event(instance)) {
+            // The music that plays stays on its bus.
+            plan.bus = mix_.moved_bus(plan.bus);
+            return;
+        }
+        const Event& event = events_.found_event(instance.start.rules.event);
+        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
     });
     // After the change of the instances, so that a diagnostic callback that
     // reads the voice list sees the buses of the new mix.
@@ -518,6 +526,9 @@ std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexce
 void Context::use_events(std::uint32_t file) noexcept {
     find_buses(file);
     instances_.change_instances([&](Instance& instance) noexcept {
+        if (!has_event(instance)) {
+            return;
+        }
         const Event& event = events_.found_event(instance.start.rules.event);
         if (event.file == file && !event.removed) {
             take_values(instance, event);
@@ -648,6 +659,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
         .voice = VoicePlan(),
         .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
         .curve = CurveValues(),
+        .music = MusicPlace(),
     };
     // Each play copies the start values of the parameters of its event.
     InstanceParams params;
@@ -900,7 +912,8 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     notify_markers();
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
-        if (callback.notify == nullptr) {
+        // The game does not know the layers of the music.
+        if (callback.notify == nullptr || event == 0) {
             return;
         }
         const rkau_notification notification{
@@ -986,6 +999,25 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     return find_stop_fade(fade_seconds).and_then([&](StopRequest stop) noexcept {
         return instances_.stop(instance, stop.fade_frames, stop.event_fade);
     });
+}
+
+std::expected<void, Error> Context::play_music(std::uint32_t music,
+                                               std::uint32_t section) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<void, Error> played = music_.play(events_.music(), music, section);
+    use_pool(Pool::instances, instances_.live_count());
+    return played;
+}
+
+std::expected<void, Error> Context::stop_music(float fade_seconds) noexcept {
+    const std::expected<StopRequest, Error> stop = find_stop_fade(fade_seconds);
+    if (!stop || stop->event_fade) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    music_.stop(stop->fade_frames);
+    return {};
 }
 
 std::expected<void, Error> Context::end_instance_loop(std::uint64_t instance) noexcept {
@@ -1079,7 +1111,9 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
         .handle = values.handle,
         .state = values.state,
         .event = event,
-        .event_name = events_.found_event(event).name.view(),
+        .event_name = has_event(instance)
+                          ? events_.found_event(event).name.view()
+                          : events_.music().found_piece(instance.start.music.piece).name.view(),
         .bus = known_bus ? mix_.bus_id(bus) : 0,
         .bus_name = known_bus ? mix_.bus_name(bus) : std::string_view(),
         .priority = instance.start.rules.priority,

@@ -123,6 +123,10 @@ class MusicStore {
     // The piece with `piece_id`, also when it is removed, or
     // Error::invalid_argument for an id that find() never gave.
     [[nodiscard]] std::expected<const Piece*, Error> piece(std::uint32_t piece_id) const noexcept;
+    // The piece with `piece_id`, an id that find() gave.
+    [[nodiscard]] const Piece& found_piece(std::uint32_t piece_id) const noexcept {
+        return pieces_[piece_id - 1];
+    }
     // The section of `piece` with `section_id`, or its start section for 0.
     // Gives Error::not_found when the piece does not have it, and
     // Error::invalid_argument for an id that find_section() never gave.

@@ -93,6 +93,8 @@ enum class CommandType : std::uint8_t {
     set_debug,
     // Turn the mono output on or off.
     set_mono,
+    // Let the voices that wait for `group` play, all from the same frame.
+    start_group,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -105,6 +107,8 @@ struct Command {
     // Make virtual: the number of this change.
     std::uint32_t leave_number = 0;
     VoiceStart start;
+    // Start: the group that the voice waits for, or 0. Start group: the group.
+    std::uint32_t group = 0;
     // Stop and end loop: the frames of the fade out. Set bus ducking and set
     // bus value: the frames of the ramp.
     std::uint32_t fade_frames = 0;

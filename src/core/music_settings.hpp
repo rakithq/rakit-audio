@@ -19,6 +19,8 @@ constexpr std::uint32_t max_beats_per_bar = 16;
 constexpr std::uint32_t max_section_bars = 1024;
 // A stream needs this time for a pass.
 constexpr double min_section_seconds = min_stream_loop_seconds;
+// The fade out of a section that another one follows.
+constexpr double default_section_fade_seconds = 0.4;
 
 // The end of the warning "<the sound> has " for a layer that cannot stay with
 // the others.

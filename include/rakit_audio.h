@@ -946,6 +946,27 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  *   straight line in dB. The distance and cone volume counts for
  *   `stop_quietest` and for the choice of the voices.
  *
+ * Each piece of music is a table [music.NAME], for rkau_music_play. Its keys:
+ *
+ * - `bpm`: the beats per minute, from 20 to 400. It must be there.
+ * - `beats_per_bar`: a whole number from 1 to 16, the default is 4.
+ * - `volume_db`: from -96 to 24, the default is 0.
+ * - `load`: as for an event, but the default is "stream".
+ * - `bus`: as for an event.
+ * - `sections`: 1 to 32 tables [music.NAME.sections.SECTION]. The first one
+ *   is the start section. Its keys: `bars` (a whole number from 1 to 1024,
+ *   which must be there), `layers` (a list of 1 to 8 tables, each with
+ *   `sound`, the path of its sound file, and `volume_db` from -96 to 24, the
+ *   default is 0), and `bpm` and `beats_per_bar`, whose defaults are the
+ *   values of the piece. A section takes 0.25 seconds or more.
+ *
+ * A section repeats after `bars` * `beats_per_bar` * 60 / `bpm` seconds,
+ * rounded down to a whole frame of its sound files. The part of a file after
+ * it does not play, and a file that is shorter is silent up to the end of the
+ * section, with a warning. All layers of a section must have one sample rate:
+ * the section plays without a layer that has another one than the first, with
+ * a warning. The loop points and the markers of the files have no effect.
+ *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
  * 1000 to 384000 frames per second. The comment header of a Vorbis file
@@ -1698,6 +1719,52 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
                                              const char* name, size_t name_length,
                                              rkau_music_section_id* out_section);
 
+/**
+ * @brief Plays a section of a piece of music from its first bar. The section
+ * repeats after its last bar, until the game plays another one or stops the
+ * music.
+ *
+ * All layers of the section start on the same frame, when the files of all of
+ * them are ready: in a later rkau_context_update for the load mode `stream`,
+ * else in the next one. A context plays one section at a time. The music
+ * that plays goes on until the new section starts, and then fades out over
+ * 0.4 seconds.
+ *
+ * A call for the section that plays does nothing, so a game can call this in
+ * each frame. When it calls it for another section before the last one
+ * started, only the section of the last call starts.
+ *
+ * The layers use instances, voices, streams and decoders of the pools of the
+ * context, for as long as they play. They give no notification.
+ *
+ * @param context The context.
+ * @param music An id from rkau_music_find.
+ * @param section An id from rkau_music_find_section, or 0 for the start
+ * section of the piece.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that the
+ * library never gave, and from a stream callback), RKAU_ERROR_NOT_FOUND (a
+ * reload removed the piece, or the piece does not have the section) or
+ * RKAU_ERROR_POOL_FULL (the pools do not have room for all layers of the
+ * section: the music that plays goes on).
+ */
+RKAU_API rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
+                                     rkau_music_section_id section);
+
+/**
+ * @brief Fades the music out, from the next rkau_context_update on. After it,
+ * rkau_music_play starts the music again.
+ *
+ * Music that fades out already never gets a longer fade. Music on a paused bus
+ * ends at once with no fade. rkau_bus_stop_all stops the music on its buses
+ * too.
+ *
+ * @param context The context.
+ * @param fade_seconds The time of the fade, 0 or more. 0 stops at once.
+ * @return RKAU_OK (also when no music plays), or RKAU_ERROR_INVALID_ARGUMENT
+ * (also for RKAU_FADE_EVENT, and from a stream callback).
+ */
+RKAU_API rkau_result rkau_music_stop(rkau_context* context, float fade_seconds);
+
 /* ------------------------------------------------------------------------
  * Hot reload
  * ------------------------------------------------------------------------ */
@@ -1719,6 +1786,9 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  * other keys apply from the next play: `sounds`, `sound_sets`, `pick`,
  * `load`, `loop`, `loop_start`, `loop_end`, `loop_exit`, `loop_exit_fade`,
  * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
+ *
+ * The pieces of music of an event file change at the next start of a section:
+ * the music that plays goes on with the old values.
  *
  * The mix file (rkau_mix_load): all of it can change, and it applies to all
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active
@@ -1743,6 +1813,8 @@ RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_i
  *
  * - An event that is gone plays no new sound: an instance of it ends at the
  *   next update. Its instances that play go on.
+ * - A piece of music or a section that is gone gives RKAU_ERROR_NOT_FOUND at
+ *   a play. The music that plays goes on.
  * - The sounds of a bus that is gone play on the master bus, with a warning.
  *   A pause of the bus counts again when it is back.
  * - A snapshot that is gone has no effect. It is on again when it is back and

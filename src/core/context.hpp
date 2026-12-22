@@ -12,6 +12,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mixer.hpp"
+#include "core/music_player.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
@@ -160,6 +161,8 @@ class Context {
     struct DebugVoice {
         std::uint64_t handle = 0;
         InstanceState state = InstanceState::ended;
+        // The event and its name. For a layer of the music, 0 and the name of
+        // the piece.
         std::uint32_t event = 0;
         std::string_view event_name;
         // The bus id, and its name.
@@ -218,6 +221,11 @@ class Context {
     find_music_section(std::uint32_t music, std::string_view name) const noexcept {
         return events_.music().find_section(music, name);
     }
+    // Game thread: plays a section of a piece of music, and stops the music
+    // (rkau_music_play, rkau_music_stop).
+    [[nodiscard]] std::expected<void, Error> play_music(std::uint32_t music,
+                                                        std::uint32_t section) noexcept;
+    [[nodiscard]] std::expected<void, Error> stop_music(float fade_seconds) noexcept;
     // Game thread: plays an event from `start_seconds` of its sound
     // (rkau_event_play_at).
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event,
@@ -378,6 +386,10 @@ class Context {
     // Loads the mix file again, and moves the events and the instances to
     // their buses in it.
     [[nodiscard]] std::expected<void, Error> reload_mix() noexcept;
+    // True for an instance of an event, and false for a layer of the music.
+    [[nodiscard]] static bool has_event(const Instance& instance) noexcept {
+        return instance.start.rules.event != 0;
+    }
     // Gives `instance` the new values of `event`, its event.
     void take_values(Instance& instance, const Event& event) noexcept;
     // Sets the bus of each event and each piece of music of the event file with
@@ -409,6 +421,7 @@ class Context {
     StreamCalls streams_;
     SourcePool sources_;
     InstancePool instances_;
+    MusicPlayer music_;
     EventStore events_;
     Random random_;
     // The path of the file that the diagnostics are about, during a load.

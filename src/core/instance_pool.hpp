@@ -90,7 +90,17 @@ struct SpatialSource {
                               const SourcePlace& place) noexcept = nullptr;
 };
 
-// All that a new instance needs.
+// The place of an instance in the music: a layer of a section.
+struct MusicPlace {
+    // The number of the play of the section, or 0 for an instance of an event.
+    // The layers with one number start on the same frame.
+    std::uint32_t group = 0;
+    // The id of the piece.
+    std::uint32_t piece = 0;
+};
+
+// All that a new instance needs. An instance of the music has the event 0,
+// which is never the id of an event.
 struct InstanceStart {
     PlayRules rules;
     VoicePlan voice;
@@ -99,6 +109,7 @@ struct InstanceStart {
     std::uint32_t fade_out_frames = 0;
     // The curve values of the start parameter values, which `voice` uses.
     CurveValues curve;
+    MusicPlace music;
 };
 
 // The fade out of the last stop command of an instance, as the game thread
@@ -258,6 +269,27 @@ class InstancePool {
     [[nodiscard]] std::expected<PlayPlan, Error> plan(const PlayRules& rules,
                                                       bool needs_stream) const noexcept;
 
+    // Whether the pools have room for `layers` more instances of the music,
+    // of which `decoders` need reader memory. Each one always has a real
+    // voice.
+    [[nodiscard]] bool has_room_for_music(std::uint32_t layers,
+                                          std::uint32_t decoders) const noexcept;
+    // Starts the instances of the music group `group`, which play() made, in
+    // one frame, when all of them are ready. The other music then fades out.
+    // It stops the group before it that did not start.
+    void open_music(std::uint32_t group) noexcept;
+    // True while an instance of the music group `group` plays or waits for its
+    // start, and does not fade out after a stop.
+    [[nodiscard]] bool plays_music(std::uint32_t group) const noexcept;
+    // True while the music group `group` waits for its start.
+    [[nodiscard]] bool opens_music(std::uint32_t group) const noexcept {
+        return group != 0 && opening_group_ == group;
+    }
+    // Stops the music group `group`, or all music for 0, with a fade of
+    // `fade_frames`. A layer that fades out already keeps its fade when that
+    // one ends first.
+    void stop_music(std::uint32_t group, std::uint32_t fade_frames) noexcept;
+
     // Starts a new instance at the next update, after the stop of `plan`,
     // with the stream slot of `source`, and gives its handle.
     // The sound of `start` can be null: the instance then ends at the next
@@ -266,8 +298,8 @@ class InstancePool {
                        const InstanceParams& params, const SourceTicket& source) noexcept;
 
     // The event of the instance of `handle`. Gives Error::invalid_argument
-    // for a handle that was never given, and Error::stale_handle for an
-    // instance that ended.
+    // for a handle that was never given and for a layer of the music, and
+    // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<std::uint32_t, Error> event_of(std::uint64_t handle) noexcept;
 
     // Sets the parameter with the index `param` of the live instance of
@@ -337,8 +369,7 @@ class InstancePool {
 
     // Stops an instance at the next update, with a fade of `fade_frames`
     // frames, or with the fade out of its event when `event_fade` is true.
-    // Gives Error::invalid_argument for a handle that was never given, and
-    // Error::stale_handle for an instance that ended.
+    // Gives the errors of event_of().
     [[nodiscard]] std::expected<void, Error> stop(std::uint64_t handle, std::uint32_t fade_frames,
                                                   bool event_fade) noexcept;
     // Ends the loop of an instance at the next update. Gives the errors of
@@ -358,8 +389,9 @@ class InstancePool {
     [[nodiscard]] std::expected<InstanceState, Error> state(std::uint64_t handle) const noexcept;
 
     // The play position of the live instance of `handle`, in seconds of its
-    // sound. Before its start, it is the start position of the play. Gives the
-    // errors of stop().
+    // sound. Before its start, it is the start position of the play. Gives
+    // Error::invalid_argument for a handle that was never given, and
+    // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<double, Error> play_position(std::uint64_t handle) noexcept;
     // The same for the instance with the index `index`.
     [[nodiscard]] double play_position_at(std::uint32_t index) const noexcept;
@@ -399,6 +431,9 @@ class InstancePool {
     // The instance of `handle`: Error::invalid_argument for a handle that
     // was never given, Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<Instance*, Error> find(std::uint64_t handle) noexcept;
+    // The same for an instance that the game can change: only the music
+    // functions change the layers of the music, which must stay together.
+    [[nodiscard]] std::expected<Instance*, Error> find_changeable(std::uint64_t handle) noexcept;
     // The slot of `handle`, or Error::invalid_argument for a handle that was
     // never given: generation 0, an index outside the pool, or a generation
     // of the slot that no play gave yet.
@@ -490,6 +525,18 @@ class InstancePool {
     void send_values(std::uint32_t index) noexcept;
     // Marks an instance to stop with `fade_frames` at the next update.
     void request_stop(std::uint32_t index, std::uint32_t fade_frames) noexcept;
+    // The same, but a fade out that ends first goes on.
+    void stop_sooner(std::uint32_t index, std::uint32_t fade_frames) noexcept;
+    // Sends the start of the music group that waits for it, when the voices of
+    // all of its instances are in the mixer.
+    void send_music_start() noexcept;
+    // True while a voice of the music group that waits for its start is not in
+    // the mixer yet, or must still go.
+    [[nodiscard]] bool waits_for_layers() const noexcept;
+    // True for a layer of the music whose voice waits for its group.
+    [[nodiscard]] bool is_held(const Instance& instance) const noexcept {
+        return opens_music(instance.start.music.group);
+    }
     // Notes the fade out of the stop command that went now, from the volume of
     // the mixer at this time.
     void note_stop_fade(Instance& instance) const noexcept;
@@ -503,8 +550,12 @@ class InstancePool {
     std::span<VoiceSlot> voices_;
     std::span<VoiceRank> ranks_;
     VoiceLimits limits_;
-    // The live instances with a stream: each one has a real voice.
-    std::uint32_t stream_count_ = 0;
+    // The live instances that always have a real voice: the streams and the
+    // layers of the music. And the ones of them that need reader memory.
+    std::uint32_t fixed_count_ = 0;
+    std::uint32_t fixed_decoder_count_ = 0;
+    // The music group that waits for its start, or 0.
+    std::uint32_t opening_group_ = 0;
     // The instances that are not free.
     std::uint32_t live_count_ = 0;
     // The paused instances that keep reader memory, since the last choice.

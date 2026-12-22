@@ -109,6 +109,8 @@ struct SourceStart {
     std::uint64_t frame_count = 0;
     // False also for a play of a loop that starts in the ending of its sound.
     bool loop = false;
+    // The sound can end before the loop end: silence follows it up to there.
+    bool pads = false;
 };
 
 // The sample rate of the frames of a source.
@@ -273,6 +275,8 @@ class VoiceSource {
     // Reads up to `count` frames that follow each other into `left` and
     // `right`, and gives their count in `count`.
     [[nodiscard]] Read read_run(float* left, float* right, std::uint32_t& count) noexcept;
+    // read_run() for a loop whose sound can end before the loop end.
+    [[nodiscard]] Read read_padded(float* left, float* right, std::uint32_t& count) noexcept;
     // Reads the next `count` frames of the crossfade, or its last ones, into
     // `buffer` from the index `first` on. Gives their count in `count`.
     [[nodiscard]] Read read_crossfade(SourceBuffer& buffer, std::uint32_t first,
@@ -344,6 +348,9 @@ class VoiceSource {
     // At the end of a pass: goes to the next pass when the source loops.
     // Gives Read::end when it does not, and Read::frame when it does.
     [[nodiscard]] Read next_pass() noexcept;
+    // The same at the end of the bytes of a pass. A pass with silence at its
+    // end gives Read::end: read_run() goes on.
+    [[nodiscard]] Read end_bytes() noexcept { return pads_ ? Read::end : next_pass(); }
     // Makes the decoder of a stream ready for the frame `frame`, which comes
     // after `skip` frames of the bytes at the cursor. `state` is the state of
     // a Vorbis decoder there, empty for the start of the audio.
@@ -363,6 +370,12 @@ class VoiceSource {
     std::uint64_t loop_start_ = 0;
     std::uint64_t loop_end_ = 0;
     std::uint32_t channel_count_ = 0;
+    // The sound can end before the loop end, and it did in this pass: the
+    // source gives silence up to the loop end.
+    bool pads_ = false;
+    bool in_silence_ = false;
+    // For pads_: the frames of the sound, or 0 when they are not known.
+    std::uint64_t frame_count_ = 0;
 
     // The frame before the play position, the one at it and the two after
     // it. The source read `ahead_` frames from the one at the play position

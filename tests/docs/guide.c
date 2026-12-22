@@ -257,6 +257,10 @@ int main(int argc, char** argv) {
     FIND(rkau_event_find, context, "alarm", &alarm);
     FIND(rkau_event_find, context, "music", &music);
     FIND(rkau_event_find, context, "line", &line);
+    rkau_music_id fight = 0;
+    rkau_music_section_id battle = 0;
+    FIND(rkau_music_find, context, "fight", &fight);
+    check(rkau_music_find_section(context, fight, "battle", 6, &battle), "battle");
     rkau_param_id surface = 0;
     rkau_param_id speed = 0;
     rkau_param_id rpm = 0;
@@ -382,6 +386,20 @@ int main(int argc, char** argv) {
     double music_position = 0.0;
     check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
     check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+    /* doc-part-end */
+
+    /* doc-part: music */
+    /* The fight has its own music, which starts with its section "calm". */
+    check(rkau_music_play(context, fight, 0), "fight music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The first enemy attacks: */
+    check(rkau_music_play(context, fight, battle), "battle music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight is over: */
+    check(rkau_music_stop(context, 2.0f), "stop fight music");
+    /* doc-part-end */
+
+    /* doc-part: position-back */
     /* After the fight: */
     check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
     /* doc-part-end */

@@ -33,7 +33,7 @@ most important ones for a game:
   it. A field that stays zero gets its default.
 - All strings have a length and no terminating zero. They are UTF-8.
 - Ids (`rkau_event_id`, `rkau_param_id`, `rkau_bus_id`,
-  `rkau_snapshot_id`) and handles (`rkau_instance`) are never 0. Find each
+  `rkau_snapshot_id`, `rkau_music_id`, `rkau_music_section_id`) and handles (`rkau_instance`) are never 0. Find each
   id once, not in each frame.
 - A context has two thread roles: the game thread calls the functions, and
   the audio thread calls only `rkau_context_render`. See [threads](threads.md).
@@ -237,6 +237,10 @@ the mix first. Then find each name once:
     FIND(rkau_event_find, context, "alarm", &alarm);
     FIND(rkau_event_find, context, "music", &music);
     FIND(rkau_event_find, context, "line", &line);
+    rkau_music_id fight = 0;
+    rkau_music_section_id battle = 0;
+    FIND(rkau_music_find, context, "fight", &fight);
+    check(rkau_music_find_section(context, fight, "battle", 6, &battle), "battle");
     rkau_param_id surface = 0;
     rkau_param_id speed = 0;
     rkau_param_id rpm = 0;
@@ -338,6 +342,10 @@ the load of a saved game:
     double music_position = 0.0;
     check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
     check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+```
+
+<!-- example: tests/docs/guide.c#position-back -->
+```c
     /* After the fight: */
     check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
 ```
@@ -365,6 +373,37 @@ whether the loop ends at the end of its pass or at once
 The sound still plays until its ending is over: a stop fades it out, and it
 counts for the `max_instances` of its event. A paused sound leaves its loop
 after the resume. The call does nothing for a sound with no loop.
+
+## Music
+
+A [piece of music](event-files.md#music) has sections, for example "calm" and
+"battle", and each section has layers that play together
+([adr/0027-interactive-music.md](adr/0027-interactive-music.md)).
+`rkau_music_play` plays one section, and `rkau_music_stop` fades the music
+out:
+
+<!-- example: tests/docs/guide.c#music -->
+```c
+    /* The fight has its own music, which starts with its section "calm". */
+    check(rkau_music_play(context, fight, 0), "fight music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The first enemy attacks: */
+    check(rkau_music_play(context, fight, battle), "battle music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight is over: */
+    check(rkau_music_stop(context, 2.0f), "stop fight music");
+```
+
+A context plays one section at a time. It repeats after its number of bars.
+All its layers start on the same frame, when the files of all of them are
+ready. The music before it plays on until then, and fades out over 0.4
+seconds from there. A call for the section that plays does nothing.
+
+The layers use instances, voices, streams and decoders of the pools of the
+context. They always keep their voices, and `rkau_music_play` gives
+`RKAU_ERROR_POOL_FULL` when the pools do not have room for all layers. The
+music gives no notifications. A pause of its bus and `rkau_bus_stop_all` work
+for it as for all sounds.
 
 ## Notifications
 
@@ -673,8 +712,8 @@ get functions read the last complete window:
 
 - `rkau_debug_get_render_times`: the time of the render calls, and the load
   (1 means that the render takes all of the real time).
-- `rkau_debug_get_voices`: one row for each live instance, with its event,
-  bus, state, loudness and play position.
+- `rkau_debug_get_voices`: one row for each live instance and each layer of
+  the music, with its event or piece of music, bus, state, loudness and play position.
 - `rkau_debug_get_bus_levels`: the peak and RMS level of each channel of a
   bus, and its player volume.
 - `rkau_debug_get_memory`: the memory of the context with one memory tag.

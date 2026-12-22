@@ -1,0 +1,156 @@
+// The helpers of the tests of the music through the C API: the text of pieces
+// of music, and a context that plays them.
+#pragma once
+
+#include "rakit_audio.h"
+#include "rakit_test.hpp"
+#include "test_host.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rakit::test {
+
+// One section of half a second at 48000 frames per second: 24000 frames.
+inline std::string section(std::string_view piece, std::string_view name, std::string_view layers) {
+    return "[music." + std::string(piece) + ".sections." + std::string(name) +
+           "]\nbars = 1\nlayers = [" + std::string(layers) + "]\n";
+}
+constexpr std::size_t section_length = 24000;
+
+inline std::string piece(std::string_view name, std::string_view keys = "load = 'decoded'\n") {
+    return "[music." + std::string(name) + "]\nbpm = 120\nbeats_per_bar = 1\n" + std::string(keys);
+}
+
+constexpr std::string_view one_layer = "{ sound = 'tone.wav' }";
+
+// The key for the load mode `mode` of a piece.
+inline std::string load_key(std::string_view mode) {
+    return "load = '" + std::string(mode) + "'\n";
+}
+
+inline rkau_music_id find_music(rkau_context* context, std::string_view name) {
+    rkau_music_id music = 99;
+    const rkau_result result = rkau_music_find(context, name.data(), name.size(), &music);
+    CHECK((result == RKAU_OK) == (music != 0));
+    return music;
+}
+
+inline rkau_music_section_id find_section(rkau_context* context, rkau_music_id music,
+                                          std::string_view name) {
+    rkau_music_section_id section = 99;
+    const rkau_result result =
+        rkau_music_find_section(context, music, name.data(), name.size(), &section);
+    CHECK((result == RKAU_OK) == (section != 0));
+    return section;
+}
+
+// A context at 48 kHz in stereo whose files are for all load modes.
+class MusicContext {
+  public:
+    explicit MusicContext(const std::function<void(rkau_context_desc&)>& prepare =
+                              [](rkau_context_desc&) {}) {
+        rkau_context_desc desc = host.context_desc();
+        prepare(desc);
+        CHECK(rkau_context_create(&desc, &context) == RKAU_OK);
+    }
+    ~MusicContext() {
+        // A pending read keeps the context: complete it, then destroy.
+        while (host.streams.pending_reads() > 0) {
+            host.streams.complete_reads();
+        }
+        CHECK(rkau_context_destroy(context) == RKAU_OK);
+        CHECK(host.streams.errors() == 0);
+        CHECK(host.allocator.errors() == 0);
+    }
+    MusicContext(const MusicContext&) = delete;
+    MusicContext& operator=(const MusicContext&) = delete;
+    MusicContext(MusicContext&&) = delete;
+    MusicContext& operator=(MusicContext&&) = delete;
+
+    [[nodiscard]] rkau_context* get() const noexcept { return context; }
+
+    void add(const std::string& name, const std::string& bytes) {
+        host.files.add(name, bytes);
+        host.streams.add(name, bytes);
+    }
+    rkau_result load(std::string_view toml, const std::string& path = "events.toml") {
+        host.files.add(path, std::string(toml));
+        return rkau_event_file_load(context, path.data(), path.size());
+    }
+    rkau_result load_mix(std::string_view toml) {
+        host.files.add("mix.toml", std::string(toml));
+        return rkau_mix_load(context, "mix.toml", 8);
+    }
+
+    // Loads an event file, and plays the start section of its piece "fight".
+    void start(std::string_view toml) {
+        CHECK(load(toml) == RKAU_OK);
+        CHECK(play() == RKAU_OK);
+        settle();
+    }
+    // Plays the section `name` of the piece "fight", or its start section.
+    [[nodiscard]] rkau_result play(std::string_view name = {}) const {
+        const rkau_music_id fight = find_music(context, "fight");
+        return rkau_music_play(context, fight,
+                               name.empty() ? 0 : find_section(context, fight, name));
+    }
+    [[nodiscard]] rkau_instance play_event(std::string_view name) const {
+        rkau_event_id event = 0;
+        rkau_instance instance = 0;
+        CHECK(rkau_event_find(context, name.data(), name.size(), &event) == RKAU_OK);
+        CHECK(rkau_event_play(context, event, &instance) == RKAU_OK);
+        return instance;
+    }
+
+    // One update, after the reads of the last one are done.
+    void update(float seconds = 0.0F) {
+        host.streams.complete_reads();
+        rkau_context_update(context, seconds);
+    }
+    // The updates that the first reads of the streams need.
+    void settle() {
+        constexpr int updates = 64;
+        for (int count = 0; count < updates; ++count) {
+            update();
+        }
+    }
+    // Renders the left channel of `frames` frames, with an update after each
+    // game frame of 10 ms.
+    [[nodiscard]] std::vector<float> render(std::size_t frames) {
+        constexpr std::size_t game_frame = 480;
+        std::vector<float> left(frames);
+        std::vector<float> block(game_frame * 2);
+        for (std::size_t first = 0; first < frames; first += game_frame) {
+            const std::size_t count = std::min(game_frame, frames - first);
+            rkau_context_render(context, block.data(), static_cast<std::uint32_t>(count));
+            for (std::size_t frame = 0; frame < count; ++frame) {
+                left[first + frame] = block[frame * 2];
+            }
+            update(0.01F);
+        }
+        return left;
+    }
+
+    TestHost host;
+    rkau_context* context = nullptr;
+};
+
+// The largest step between two samples that follow each other: a click is a
+// large one.
+inline float largest_step(const std::vector<float>& samples) {
+    float largest = 0.0F;
+    for (std::size_t index = 1; index < samples.size(); ++index) {
+        largest = std::max(largest, samples[index] > samples[index - 1]
+                                        ? samples[index] - samples[index - 1]
+                                        : samples[index - 1] - samples[index]);
+    }
+    return largest;
+}
+
+} // namespace rakit::test

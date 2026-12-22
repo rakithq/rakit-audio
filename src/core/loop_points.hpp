@@ -26,6 +26,11 @@ struct PlayRange {
     bool loop = false;
     // The loop points of the event, which win over those of the sound file.
     std::optional<LoopPoints> points;
+    // For a layer of a section of music, the length of the section: each pass
+    // has it, and the loop points have no meaning. 0 for a sound event.
+    double section_seconds = 0.0;
+
+    [[nodiscard]] bool is_section() const noexcept { return section_seconds > 0.0; }
 };
 
 enum class LoopProblem : std::uint8_t {
