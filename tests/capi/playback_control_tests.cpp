@@ -736,7 +736,7 @@ TEST_CASE("bus stop rejects bad arguments and stops nothing") {
     CHECK(near(settled_level(context), 1.0));
 }
 
-TEST_CASE("bus stop, instance pause and loop end from a stream callback give an error") {
+TEST_CASE("stops, instance pause, loop end and music from a stream callback give an error") {
     // The host calls the library while it opens a stream, in the update.
     struct StoppingStreams {
         rkau_stream_interface inner{};
@@ -745,6 +745,8 @@ TEST_CASE("bus stop, instance pause and loop end from a stream callback give an 
         rkau_result stopped = RKAU_OK;
         rkau_result paused = RKAU_OK;
         rkau_result loop_ended = RKAU_OK;
+        rkau_result music_played = RKAU_OK;
+        rkau_result music_stopped = RKAU_OK;
         rkau_result volume_set = RKAU_ERROR_INVALID_ARGUMENT;
 
         static rkau_result open(void* user_data, const char* path, std::size_t path_length,
@@ -754,6 +756,8 @@ TEST_CASE("bus stop, instance pause and loop end from a stream callback give an 
                 self.stopped = rkau_bus_stop_all(self.context, 1, 0.0F);
                 self.paused = rkau_instance_set_paused(self.context, self.instance, 1);
                 self.loop_ended = rkau_instance_end_loop(self.context, self.instance);
+                self.music_played = rkau_music_play(self.context, 1, 0);
+                self.music_stopped = rkau_music_stop(self.context, 0.0F);
                 self.volume_set = rkau_bus_set_volume(self.context, 1, 0.5F);
             }
             return self.inner.open(self.inner.user_data, path, path_length, out_stream, out_size);
@@ -769,7 +773,9 @@ TEST_CASE("bus stop, instance pause and loop end from a stream callback give an 
         }
     };
     TestHost host;
-    host.files.add("events.toml", "[events.talk]\nsounds = ['talk.wav']\nload = 'stream'\n");
+    host.files.add("events.toml", "[events.talk]\nsounds = ['talk.wav']\nload = 'stream'\n"
+                                  "[music.fight]\nbpm = 120\n[music.fight.sections.calm]\n"
+                                  "bars = 1\nlayers = [{ sound = 'talk.wav' }]\n");
     host.streams.add("talk.wav", constant_wav(0.5, 48000));
     StoppingStreams streams{.inner = host.streams.interface()};
     rkau_context_desc desc = host.context_desc();
@@ -792,6 +798,8 @@ TEST_CASE("bus stop, instance pause and loop end from a stream callback give an 
     CHECK(streams.stopped == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.paused == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.loop_ended == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.music_played == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.music_stopped == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.volume_set == RKAU_OK);
     streams.context = nullptr;
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;
