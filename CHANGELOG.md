@@ -3,6 +3,21 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0003-semantic-versioning.md.
 
+## 0.2.1 (2026-12-22)
+
+The mixer of 0.2.0 was slower than the one of 0.1.0. Now it is faster than
+both: in the benchmark, 64 voices of a WAV file take 36% less time than in
+0.2.0. This helps sounds that are decoded at the load. Sounds that are decoded
+while they play, such as Ogg Vorbis files with the default load mode and
+streams, take the same time as before.
+
+The rendered sound, the event files and the C API do not change. A program
+that was compiled with 0.2.0 works with 0.2.1.
+
+### Fixes
+
+- **audio:** mix decoded sounds faster ([#39](https://github.com/rakithq/rakit-audio/pull/39))
+
 ## 0.2.0 (2026-12-22)
 
 More control of sounds that play. A game can set a player volume for each
