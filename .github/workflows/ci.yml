@@ -426,9 +426,20 @@ jobs:
         # section 10).
         run: sh scripts/abi-check.sh --options
 
+  # The comparison with the base finds one slow change. The comparison with the
+  # last release finds many small ones: each is within the limit, but the sum
+  # is not.
   benchmarks:
-    name: C API benchmarks (against the base)
+    name: C API benchmarks (against ${{ matrix.against }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - against: the base
+            cache: benchmarks
+          - against: the last release
+            cache: benchmarks-release
     env:
       CC: gcc-14
       CXX: g++-14
@@ -443,12 +454,18 @@ jobs:
       - name: Find the base to compare with
         id: base
         env:
+          AGAINST: ${{ matrix.against }}
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "$EVENT" = "pull_request" ]; then
+          if [ "$AGAINST" = "the last release" ]; then
+            # The last version tag in HEAD, as in scripts/changelog.sh. A
+            # pre-release tag (vX.Y.Z-rc1) is not a release.
+            base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' \
+              --exclude '*-*' HEAD 2>/dev/null || true)
+          elif [ "$EVENT" = "pull_request" ]; then
             base="$PR_BASE"
           elif [ "$REF_NAME" = "develop" ] || [ "$REF_NAME" = "main" ]; then
             base="$BEFORE"
@@ -468,7 +485,7 @@ jobs:
       - name: Use the compiler cache
         uses: ./.github/actions/compiler-cache
         with:
-          key: benchmarks-ubuntu-24.04-gcc-14
+          key: ${{ matrix.cache }}-ubuntu-24.04-gcc-14
 
       # Both builds run on the same runner, in turns: shared runners are
       # noisy, so only a comparison on one machine is fair. The absolute

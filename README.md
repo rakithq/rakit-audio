@@ -159,8 +159,8 @@ scripts/run-clang-tidy.sh build/clang
 
 ## Benchmarks
 
-The C API benchmarks and the CI compare with the base commit are in
-[docs/benchmarks.md](docs/benchmarks.md).
+The C API benchmarks and the CI compare with the base commit and the last
+release are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## ABI check
 
