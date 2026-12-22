@@ -51,6 +51,17 @@ struct StereoFrame {
     return static_cast<float>(position & position_fraction_mask) * fraction_scale;
 }
 
+// The value of the samples of one channel at `position`, which counts from the
+// second one of `samples`. All four samples that the curve reads must be there.
+[[nodiscard]] inline float resample_after_first(const float* samples,
+                                                std::uint64_t position) noexcept {
+    const float* first = samples + (position >> position_fraction_bits);
+    // On a sample, as for a sound at the output rate with no pitch.
+    return (position & position_fraction_mask) == 0
+               ? first[1]
+               : hermite(first[0], first[1], first[2], first[3], fraction_of(position));
+}
+
 // The frame of `samples` at `position`, for a sound with `Channels` (1 or 2)
 // channels, where all four frames that the curve reads are inside the pass. A
 // mono sound gives the same value on the left and the right.

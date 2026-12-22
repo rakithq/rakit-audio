@@ -1,8 +1,10 @@
 // Tests of the Vorbis decoder module: file bytes in, samples out, in the
 // ways that the three load modes use it. The expected samples come from the
 // libvorbis decoder (tests/golden/make_vorbis_fixtures.py).
+#include "codec/mdct.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
+#include "codec/vorbis_stb.h"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -10,6 +12,7 @@
 #include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "simd/cpu.hpp"
 #include "test_host.hpp"
 
 #include <algorithm>
@@ -25,14 +28,18 @@
 
 using rakit::audio::Error;
 using rakit::audio::HostAllocator;
+using rakit::audio::codec::best_mdct;
 using rakit::audio::codec::decode_vorbis;
 using rakit::audio::codec::DecodedSound;
+using rakit::audio::codec::find_mdct;
 using rakit::audio::codec::VorbisDecoder;
 using rakit::audio::codec::VorbisFailure;
 using rakit::audio::codec::VorbisFile;
 using rakit::audio::codec::VorbisPacket;
 using rakit::audio::codec::VorbisReader;
 using rakit::audio::codec::VorbisSetup;
+using rakit::simd::InstructionSet;
+using rakit::simd::vector_instructions;
 using rakit::test::CountingAllocator;
 using rakit::test::max_difference;
 using rakit::test::WavAudio;
@@ -159,6 +166,59 @@ TEST_CASE("vorbis decoder of the compressed mode gives the samples of libvorbis"
         CHECK(decoder->header_size() > 0);
         CHECK(max_difference(decode_whole(*decoder, bytes), wanted.samples) <= tolerance);
     }
+}
+
+TEST_CASE("vorbis decoder with each inverse MDCT gives the samples of libvorbis") {
+    // Null is the plain one of stb_vorbis.
+    std::vector<const RakitAudioVorbisMdct*> versions = {nullptr};
+    for (const InstructionSet instructions : vector_instructions) {
+        versions.push_back(find_mdct(instructions));
+    }
+    for (const std::string_view name :
+         {"vorbis_tone_mono", "vorbis_chord_stereo", "vorbis_loop_stereo"}) {
+        const std::string bytes = rakit::test::golden_bytes("input_" + std::string(name) + ".ogg");
+        const WavAudio wanted = rakit::test::golden_audio(std::string(name) + "_decoded.wav");
+        for (const RakitAudioVorbisMdct* mdct : versions) {
+            WorkMemory memory(default_memory);
+            const std::expected<VorbisDecoder, VorbisFailure> decoder =
+                VorbisDecoder::open(memory.span(), bytes, mdct);
+            REQUIRE(decoder.has_value());
+            CHECK(max_difference(decode_whole(*decoder, bytes), wanted.samples) <= tolerance);
+        }
+    }
+}
+
+TEST_CASE("vorbis decoder uses the inverse MDCT that it gets") {
+    // One that gives silence.
+    constexpr RakitAudioVorbisMdct silent = {
+        .make_tables = [](int, float*, float*) {},
+        .transform = [](const float*, const float*, float* samples, int size,
+                        float*) { std::fill_n(samples, size, 0.0F); },
+    };
+    WorkMemory memory(default_memory);
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_tone_mono.ogg");
+    const std::expected<VorbisDecoder, VorbisFailure> decoder =
+        VorbisDecoder::open(memory.span(), bytes, &silent);
+    REQUIRE(decoder.has_value());
+    const std::vector<float> samples = decode_whole(*decoder, bytes);
+    CHECK(!samples.empty());
+    CHECK(std::ranges::all_of(samples, [](float sample) { return sample == 0.0F; }));
+}
+
+TEST_CASE("vorbis decoder takes the best inverse MDCT when it gets none") {
+    const std::string bytes = rakit::test::golden_bytes("input_vorbis_chord_stereo.ogg");
+    const auto decode_with = [&bytes](auto... mdct) {
+        WorkMemory memory(default_memory);
+        const std::expected<VorbisDecoder, VorbisFailure> decoder =
+            VorbisDecoder::open(memory.span(), bytes, mdct...);
+        return decoder ? decode_whole(*decoder, bytes) : std::vector<float>();
+    };
+    const std::vector<float> samples = decode_with();
+    REQUIRE(!samples.empty());
+    CHECK(samples == decode_with(best_mdct()));
+    // The last bits show which transform made the samples.
+    const RakitAudioVorbisMdct* const plain = nullptr;
+    CHECK((samples == decode_with(plain)) == (best_mdct() == plain));
 }
 
 TEST_CASE("vorbis decoder of the stream mode gives the samples of libvorbis in any block size") {

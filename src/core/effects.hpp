@@ -4,6 +4,9 @@
 // that the audio thread can use it.
 #pragma once
 
+#include "core/filter_math.hpp"
+#include "core/mix_loops.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,19 +25,6 @@ constexpr double max_cutoff_part = 0.45;
 [[nodiscard]] constexpr double max_cutoff_hz(double sample_rate) noexcept {
     return max_cutoff_part * sample_rate;
 }
-
-enum class FilterKind : std::uint8_t {
-    low_pass,
-    high_pass,
-};
-
-// The coefficients of the state-variable form of a 2-pole Butterworth
-// filter, the same ones for low-pass and high-pass.
-struct FilterCoefficients {
-    double a1 = 0.0;
-    double a2 = 0.0;
-    double a3 = 0.0;
-};
 
 // A 2-pole Butterworth filter for the channels of a bus: 12 dB per octave,
 // -3 dB at its cutoff. It is the state-variable form of the
@@ -147,10 +137,11 @@ class VoiceFilter {
     }
     // True when a filter is on.
     [[nodiscard]] bool active() const noexcept { return low_.on || high_.on; }
-    // Filters `frame_count` interleaved frames of 2 channels in place. When
-    // `mono` is true, the two channels are the same: only the first one is
-    // filtered, and the second one keeps its value.
-    void process(float* frames, std::uint32_t frame_count, bool mono) noexcept;
+    // Filters `frame_count` interleaved frames of 2 channels in place.
+    void process(float* frames, std::uint32_t frame_count) noexcept;
+    // Filters `count` samples of a sound with one channel in place, with
+    // `loops`.
+    void process_mono(const MixLoops& loops, float* samples, std::uint32_t count) noexcept;
 
   private:
     struct Stage {
@@ -165,10 +156,13 @@ class VoiceFilter {
 
     // Starts `stage` at `cutoff_hz`, or off for 0.
     void start_stage(Stage& stage, double cutoff_hz) const noexcept;
+    // Moves the cutoffs on, when they move. Gives how many of the next
+    // `frames` frames have the cutoffs of now.
+    [[nodiscard]] std::uint32_t next_part(std::uint32_t frames) noexcept;
     // Moves the cutoffs on by `frames` frames of the ramp.
     void glide(std::uint32_t frames) noexcept;
     [[nodiscard]] double clamp_cutoff(double cutoff_hz) const noexcept;
-    template <std::uint32_t Channels, bool LowPass>
+    template <bool LowPass>
     static void process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept;
 
     Stage low_;

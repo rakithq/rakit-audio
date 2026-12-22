@@ -2,7 +2,7 @@
 # files, the include folders and a user config file, with none of the CMake
 # files or options of the library (docs/c-api-rules.md, section 10). The tests
 # rakit_audio_foreign_build, rakit_audio_user_config_read,
-# rakit_audio_build_option_conflict and rakit_audio_build_option_bad_value
+# rakit_audio_*_option_conflict and rakit_audio_*_option_bad_value
 # build this project with `ctest --build-and-test` (tests/CMakeLists.txt).
 #
 # Cache variables:

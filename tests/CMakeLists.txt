@@ -273,7 +273,7 @@ endif()
 # resampler, the debug data.
 set(_module_vorbis_sources)
 if(RAKIT_AUDIO_VORBIS)
-    set(_module_vorbis_sources codec/vorbis_tests.cpp)
+    set(_module_vorbis_sources codec/mdct_tests.cpp codec/vorbis_tests.cpp)
 endif()
 rakit_add_test(rakit_audio_module_tests
     SOURCES
@@ -284,6 +284,7 @@ rakit_add_test(rakit_audio_module_tests
         codec/wav_tests.cpp
         core/debug_data_tests.cpp
         core/effects_tests.cpp
+        core/mix_loops_tests.cpp
         core/panner_tests.cpp
         core/loop_points_tests.cpp
         core/resampler_tests.cpp
@@ -325,14 +326,15 @@ endif()
 # The library built as another build system builds it, with a user config
 # file and none of the CMake files of the library (docs/c-api-rules.md,
 # section 10).
-#   rakit_audio_foreign_build           builds the library without Ogg Vorbis
-#                                       from tests/foreign_build/user_config.h,
-#                                       and checks rkau_get_build_options()
-#   rakit_audio_user_config_read        a user config file with #error stops
-#                                       the build: the library reads the file
-#   rakit_audio_build_option_conflict   an option from CMake and from the
-#                                       user config file stops the build
-#   rakit_audio_build_option_bad_value  an unknown value stops the build
+#   rakit_audio_foreign_build        builds the library without Ogg Vorbis and
+#                                    SIMD from tests/foreign_build/user_config.h,
+#                                    and checks rkau_get_build_options()
+#   rakit_audio_user_config_read     a user config file with #error stops the
+#                                    build: the library reads the file
+# and for each option:
+#   rakit_audio_*_option_conflict    a value from CMake and from the user
+#                                    config file stops the build
+#   rakit_audio_*_option_bad_value   an unknown value stops the build
 set(_foreign_source "${CMAKE_CURRENT_SOURCE_DIR}/foreign_build")
 set(_foreign_options
     -DCMAKE_BUILD_TYPE=Debug
@@ -361,8 +363,13 @@ function(_rakit_audio_build_option_test name config message)
 endfunction()
 _rakit_audio_build_option_test(rakit_audio_user_config_read user_config_error.h
     "rakit test: the library reads the user config file")
-_rakit_audio_build_option_test(rakit_audio_build_option_conflict user_config.h
+_rakit_audio_build_option_test(rakit_audio_vorbis_option_conflict user_config.h
     "RKAU_VORBIS: set the CMake option RAKIT_AUDIO_VORBIS"
     "-DRAKIT_EXTRA_DEFINES=RKAU_CMAKE_VORBIS=1")
-_rakit_audio_build_option_test(rakit_audio_build_option_bad_value user_config_bad_value.h
+_rakit_audio_build_option_test(rakit_audio_vorbis_option_bad_value user_config_bad_vorbis.h
     "RKAU_VORBIS must be 0 or 1")
+_rakit_audio_build_option_test(rakit_audio_simd_option_conflict user_config.h
+    "RKAU_SIMD: set the CMake option RAKIT_AUDIO_SIMD"
+    "-DRAKIT_EXTRA_DEFINES=RKAU_CMAKE_SIMD=1")
+_rakit_audio_build_option_test(rakit_audio_simd_option_bad_value user_config_bad_simd.h
+    "RKAU_SIMD must be 0 or 1")

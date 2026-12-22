@@ -166,7 +166,49 @@ static unsigned int crc_table[256] = {
 static void rakit_audio_vorbis_crc_(void) {}
 #define crc32_init(...) rakit_audio_vorbis_crc_##__VA_ARGS__()
 
+/* The decode calls the inverse MDCT of the library, which goes on to the one of
+   stb_vorbis for a decoder without tables of its own. stb_vorbis.c has one
+   definition and one call of inverse_mdct(). The macro tells them apart by the
+   second argument: "int n" in the definition and "n" in the call. */
+struct stb_vorbis;
+static void rakit_audio_vorbis_inverse_mdct(float* samples, int size, struct stb_vorbis* f,
+                                            int block);
+#define RAKIT_AUDIO_VORBIS_MDCT_int rakit_audio_vorbis_stb_mdct,
+#define RAKIT_AUDIO_VORBIS_MDCT_n rakit_audio_vorbis_inverse_mdct,
+#define RAKIT_AUDIO_VORBIS_EXPAND(x) x
+#define RAKIT_AUDIO_VORBIS_FIRST(first, ...) first
+#define RAKIT_AUDIO_VORBIS_PICK(...)                                                               \
+    RAKIT_AUDIO_VORBIS_EXPAND(RAKIT_AUDIO_VORBIS_FIRST(__VA_ARGS__))
+#define inverse_mdct(buffer, size, f, block)                                                       \
+    RAKIT_AUDIO_VORBIS_PICK(RAKIT_AUDIO_VORBIS_MDCT_##size, 0)(buffer, size, f, block)
+
 #include "../../third_party/stb_vorbis/stb_vorbis.c"
+
+/* Puts the tables of `mdct` in the place of the ones of stb_vorbis, which are
+   as large or larger. A decoder with them has no bit_reverse table, and its
+   table C keeps the address of `mdct`. */
+static void rakit_audio_vorbis_use_mdct(stb_vorbis* f, const RakitAudioVorbisMdct* mdct) {
+    int i;
+    for (i = 0; i < 2; ++i) {
+        mdct->make_tables(f->blocksize[i], f->A[i], f->B[i]);
+        memcpy(f->C[i], &mdct, sizeof(mdct));
+        f->bit_reverse[i] = NULL;
+    }
+}
+
+static void rakit_audio_vorbis_inverse_mdct(float* samples, int size, stb_vorbis* f, int block) {
+    if (f->bit_reverse[block] != NULL) {
+        rakit_audio_vorbis_stb_mdct(samples, size, f, block);
+    } else {
+        /* The same temporary memory as the transform of stb_vorbis takes. */
+        const int place = temp_alloc_save(f);
+        float* work = (float*)temp_alloc(f, (size >> 1) * (int)sizeof(float));
+        const RakitAudioVorbisMdct* mdct;
+        memcpy(&mdct, f->C[block], sizeof(mdct));
+        mdct->transform(f->A[block], f->B[block], samples, size, work);
+        temp_alloc_restore(f, place);
+    }
+}
 
 /* The interface of vorbis_stb.h. */
 
@@ -175,13 +217,18 @@ size_t rakit_audio_vorbis_state_size(void) {
 }
 
 void* rakit_audio_vorbis_open(const unsigned char* data, int size, void* memory, int memory_size,
-                              int* out_used, int* out_error) {
+                              const RakitAudioVorbisMdct* mdct, int* out_used, int* out_error) {
+    stb_vorbis* decoder;
     stb_vorbis_alloc buffer;
     buffer.alloc_buffer = (char*)memory;
     buffer.alloc_buffer_length_in_bytes = memory_size;
     *out_used = 0;
     *out_error = 0;
-    return stb_vorbis_open_pushdata(data, size, out_used, out_error, &buffer);
+    decoder = stb_vorbis_open_pushdata(data, size, out_used, out_error, &buffer);
+    if (decoder != NULL && mdct != NULL) {
+        rakit_audio_vorbis_use_mdct(decoder, mdct);
+    }
+    return decoder;
 }
 
 void rakit_audio_vorbis_info(void* decoder, int* out_channels, unsigned int* out_sample_rate) {
@@ -425,7 +472,8 @@ size_t rakit_audio_vorbis_state_size(void) {
 }
 
 void* rakit_audio_vorbis_open(const unsigned char* data, int size, void* memory, int memory_size,
-                              int* out_used, int* out_error) {
+                              const RakitAudioVorbisMdct* mdct, int* out_used, int* out_error) {
+    (void)mdct;
     (void)data;
     (void)size;
     (void)memory;

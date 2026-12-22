@@ -3,6 +3,47 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0003-semantic-versioning.md.
 
+## 0.3.0 (2026-12-22)
+
+The mixer and the Ogg Vorbis decoder are faster. They now use the SIMD
+instructions of the processor, which compute several samples at once: SSE2 or
+AVX2 on x64, and NEON on ARM64. The library takes the fastest ones that the
+processor has, so one build of a game runs on each processor of its family.
+
+The full scene of the benchmark has 128 Ogg Vorbis sounds in 3D, each with a
+filter, and 1,024 virtual sounds. The time for each block of 512 frames
+(10.7 ms of sound), on one processor core:
+
+| Computer | 0.2.1 | 0.3.0 |
+| --- | --- | --- |
+| Laptop, Intel Core Ultra 5 225U, GCC | 0.80 ms | 0.40 ms |
+| Desktop PC, Intel Core i5-4670, MSVC | 1.82 ms | 0.99 ms |
+
+The laptop is the reference machine for the target of 0.5 ms
+([docs/benchmarks.md](https://github.com/rakithq/rakit-audio/blob/v0.3.0/docs/benchmarks.md)).
+A slower computer, such as this desktop PC, can need more time.
+
+The last bits of a sample can be different from 0.2.1, and between two
+processors. The largest difference that we measured is 0.0000005, where full
+volume is 1. For only the plain C++ loops, set the new build option
+`RAKIT_AUDIO_SIMD` to `OFF`; they are slower.
+
+The C API and the event files do not change, so the code of a game needs no
+change. Before 1.0, a program works only with the minor version that it was
+compiled with, so compile the game again with the new header. If you compile
+the source files with your own build system, add the new files in `src/codec`
+and `src/core`. For MSVC,
+[config/rakit_audio_config_example.h](https://github.com/rakithq/rakit-audio/blob/v0.3.0/config/rakit_audio_config_example.h)
+tells which two files need the option `/arch:AVX2`.
+
+### Features
+
+- **audio:** mix with SSE2, AVX2 and NEON instructions, with the build option `RAKIT_AUDIO_SIMD` ([#43](https://github.com/rakithq/rakit-audio/pull/43))
+
+### Fixes
+
+- **audio:** decode Vorbis with SIMD instructions ([#44](https://github.com/rakithq/rakit-audio/pull/44))
+
 ## 0.2.1 (2026-12-22)
 
 The mixer of 0.2.0 was slower than the one of 0.1.0. Now it is faster than

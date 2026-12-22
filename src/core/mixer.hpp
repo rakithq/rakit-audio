@@ -7,6 +7,7 @@
 #include "core/debug_data.hpp"
 #include "core/effects.hpp"
 #include "core/markers.hpp"
+#include "core/mix_loops.hpp"
 #include "core/mono_mix.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
@@ -196,13 +197,14 @@ class Mixer {
     // `ramp_frames` is the length of the bus ramps and of the voice value
     // ramps, 1 or more, and `mono_ramp_frames` the one of the change to the
     // mono output, 1 or more. `markers` is null when the voices give no marker
-    // notifications.
-    Mixer(std::span<VoiceSlot> voices, CommandQueue& commands, MarkerQueue* markers,
-          std::uint32_t channel_count, std::uint32_t sample_rate, std::uint32_t ramp_frames,
-          std::uint32_t mono_ramp_frames) noexcept
-        : voices_(voices), commands_(&commands), markers_(markers), channel_count_(channel_count),
-          sample_rate_(sample_rate), ramp_frames_(ramp_frames), output_level_(ramp_frames),
-          mono_(mono_ramp_frames), timer_(sample_rate, debug_window_frames(sample_rate)),
+    // notifications. The mixer uses `loops` for its whole life.
+    Mixer(const MixLoops& loops, std::span<VoiceSlot> voices, CommandQueue& commands,
+          MarkerQueue* markers, std::uint32_t channel_count, std::uint32_t sample_rate,
+          std::uint32_t ramp_frames, std::uint32_t mono_ramp_frames) noexcept
+        : loops_(&loops), voices_(voices), commands_(&commands), markers_(markers),
+          channel_count_(channel_count), sample_rate_(sample_rate), ramp_frames_(ramp_frames),
+          output_level_(ramp_frames), mono_(mono_ramp_frames),
+          timer_(sample_rate, debug_window_frames(sample_rate)),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -301,29 +303,34 @@ class Mixer {
     // that ended, then the points up to the play position.
     void send_markers(Voice& voice) noexcept;
     void mix(VoiceSlot& slot, const VoiceTarget& target) noexcept;
-    // Mixes a voice with a filter: into the work buffer, then through the
-    // filter into the bus.
+    // Clears the work buffer for the frames of `target` with `stride` samples
+    // each. Gives `target` with the work buffer in place of its own one.
+    [[nodiscard]] VoiceTarget work_target(const VoiceTarget& target, std::size_t stride) noexcept;
+    // Mixes a voice with a mono sound: into the work buffer, through its
+    // filter, then into the bus.
+    void mix_mono(VoiceSlot& slot, const VoiceTarget& target) noexcept;
+    // The same for a voice with a stereo sound and a filter.
     void mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept;
     // Mixes a 3D voice: into the work buffer, through its filter, then to
     // mono and into each channel of the bus with its share.
     void mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept;
-    // Adds the mono mix of the two channels of `samples` (one block) to each
-    // of the `Channels` channels of `target` with the shares of `voice`. The
-    // ramp of the shares moves on in all frames of the block, also in the
-    // silence of a late stream.
+    // Adds the mono samples in the work buffer to each of the `Channels`
+    // channels of `target` with the shares of `voice`. The ramp of the shares
+    // moves on in all frames of the block, also in the silence of a late
+    // stream.
     template <std::uint32_t Channels>
-    void pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
-                    bool mono) noexcept;
+    void pan_frames(Voice& voice, const VoiceTarget& target) noexcept;
     // Sets the shares of the channels of `voice` to the point of their ramp
     // where pans_left frames are left.
     void ramp_pans(Voice& voice) const noexcept;
-    // Mixes a voice into `target`, whose frames have `stride` samples.
+    // Mixes a voice into `target`, whose frames have `stride` samples: 1 for a
+    // mono sound, 2 or more for a stereo sound.
     void mix_unfiltered(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
-    // Ramp is true when ramp_gain() gives the gain of each frame.
-    template <std::uint32_t Channels, bool Ramp>
+    // Ramps is true when ramp_gain() gives the gain of each frame.
+    template <std::uint32_t Channels, bool Ramps>
     void mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept;
     // Mixes a voice that decodes while it plays, from its voice source.
-    template <std::uint32_t Channels, bool Ramp>
+    template <std::uint32_t Channels, bool Ramps>
     void mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept;
     // A part of a block that a voice mixes from the source buffer: the
     // frames of the block from `first` to `end`, where the first one plays
@@ -336,9 +343,15 @@ class Mixer {
     };
     // Mixes `part`. Gives the count of the frames that it mixed: fewer than
     // the part has when the voice reached the end of its stop.
-    template <std::uint32_t Channels, bool Ramp>
+    template <std::uint32_t Channels, bool Ramps>
     std::uint32_t mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
                                   const SourcePart& part) noexcept;
+    // Writes `count` frames of a mono sound to `target` from its frame `first`
+    // on: `samples` at `position`, as MixLoops::resample, with the gain of the
+    // voice.
+    template <bool Ramps>
+    void mix_mono_run(Voice& voice, const VoiceTarget& target, const float* samples,
+                      std::uint64_t position, std::uint32_t first, std::uint32_t count) noexcept;
     // The play position of `voice` in its pass, in frames with a fraction
     // of position_fraction_bits.
     [[nodiscard]] static std::uint64_t play_position(const Voice& voice) noexcept;
@@ -362,10 +375,15 @@ class Mixer {
     // fades of ramp_fades() for a voice with no filter. It moves the ramps of
     // the voice on.
     float ramp_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
-    // Filters the block of `voice` in the work buffer, and then applies the
-    // fades of ramp_fades(): a filter still gives sound after its input is
-    // silent, so a fade before it would end with a click.
-    void filter_block(Voice& voice, const VoiceTarget& target, bool mono) noexcept;
+    // The gain of `voice` at `frame` of a block with its fades: the one of
+    // ramp_gain() when Ramps is true. It moves all ramps on.
+    template <bool Ramps>
+    float next_gain(Voice& voice, const VoiceTarget& target, std::uint32_t frame) const noexcept;
+    // Filters the block of `voice` in the work buffer when its filter is on,
+    // and then applies the fades of ramp_fades(): a filter still gives sound
+    // after its input is silent, so a fade before it would end with a click.
+    // The frames have `stride` samples, 1 or 2.
+    void filter_work(Voice& voice, const VoiceTarget& target, std::size_t stride) noexcept;
     // Counts an underrun once for each time that a stream voice has no data,
     // and moves its fades over the `silent_frames` that it does not play.
     void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
@@ -374,6 +392,7 @@ class Mixer {
     // Ends the voice, after its markers.
     void finish(VoiceSlot& slot) noexcept;
 
+    const MixLoops* loops_;
     std::span<VoiceSlot> voices_;
     CommandQueue* commands_;
     MarkerQueue* markers_;
@@ -388,8 +407,9 @@ class Mixer {
     std::uint32_t silent_frames_ = 0;
     // Here and not in a graph, so that a new mix does not change it.
     MonoMix mono_;
-    // The work buffer of a voice with a filter: one block of 2 channels.
-    std::array<float, std::size_t{block_frames} * 2> filter_buffer_{};
+    // The block of a voice on its way through its filter and its pans, with 1 or
+    // 2 channels.
+    std::array<float, std::size_t{block_frames} * 2> work_buffer_{};
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
     RenderTimer timer_;

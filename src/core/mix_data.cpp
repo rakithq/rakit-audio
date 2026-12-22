@@ -7,6 +7,7 @@
 #include "core/ducking.hpp"
 #include "core/effects.hpp"
 #include "core/error.hpp"
+#include "core/filter_math.hpp"
 #include "core/host_allocator.hpp"
 #include "core/mix_names.hpp"
 #include "core/plugins.hpp"

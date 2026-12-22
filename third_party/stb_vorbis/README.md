@@ -26,5 +26,7 @@ Audio and without the C heap. To update the decoder:
    `https://raw.githubusercontent.com/nothings/stb/<commit>/<file>`.
 2. Check the blob ids with the command above, and update this table.
 3. Read the changes for new calls of `malloc`, `free`, `alloca`, `qsort`
-   or new static state, and update `src/codec/vorbis_stb.c` if needed.
+   or new static state, and update `src/codec/vorbis_stb.c` if needed. Read
+   also the changes of `inverse_mdct()` and of the tables `A`, `B`, `C` and
+   `bit_reverse`: `src/codec/vorbis_stb.c` replaces them.
 4. Run all tests, the heap check and the fuzz test.

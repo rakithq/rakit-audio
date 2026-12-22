@@ -25,6 +25,7 @@ TEXT.
 | `render_64_voices_reverb` | the mix of `render_64_voices_buses`, where each of the four buses also sends to a bus with a reverb | no allocation |
 | `render_64_voices_3d` | the voices of `render_64_voices_pitched` as 3D events on a circle around the listener, at distances from 1 to 8: each voice mixes to mono and pans to the output | no allocation |
 | `render_128_voices_1024_virtual` | 20 render blocks of the full scene: 128 real voices of a looped 44.1 kHz mono Vorbis file as 3D events, each with a low-pass filter of its own, and 1,024 virtual voices farther away | no allocation; 10 ms (0.5 ms for each block) |
+| `render_moving_scene` | 20 render blocks of the full scene, where each sound moved before the block, so that all volumes and pans ramp | no allocation |
 | `update_1152_instances` | 20 calls of `rkau_context_update` for the full scene, where each sound moved before the call: the choice of the real voices and the new pans | no allocation |
 
 ## Resampler choice
@@ -84,10 +85,29 @@ reverb does no work.
 
 The milestone target is the scene of `render_128_voices_1024_virtual` in less
 than 0.5 ms for each block of 512 frames. On the reference machine in its
-performance power profile (GCC release build, 2026-12-16), the benchmark
-takes 15.5 ms for 20 blocks: **0.78 ms for each block, so the target is not
-met yet; 0.28 ms are missing**. One block is 10.7 ms of sound, so the scene
-takes 7% of one processor core. No block allocates.
+performance power profile (GCC release build, 2026-12-22), the benchmark
+takes 8.0 ms for 20 blocks: **0.40 ms for each block, so the target is met**.
+One block is 10.7 ms of sound, so the scene takes 4% of one processor core. No
+block allocates.
+
+The resampler, the filters of the voices, the volumes, the pans and the inverse
+MDCT of the Vorbis decoder use the SIMD instructions of the processor
+([ADR 0026](adr/0026-own-simd-layer.md)). This table has the time for each block
+with the loops of each kind, on the same machine. "Before" is version 0.2.1.
+
+| Benchmark | Before | Plain loops | SSE2 | AVX2 |
+| --- | --- | --- | --- | --- |
+| `render_64_voices` | 0.025 ms | 0.024 ms | 0.013 ms | 0.009 ms |
+| `render_64_voices_pitched` | 0.069 ms | 0.068 ms | 0.032 ms | 0.020 ms |
+| `render_64_voices_filtered` | 0.167 ms | 0.183 ms | 0.070 ms | 0.040 ms |
+| `render_64_voices_3d` | 0.076 ms | 0.068 ms | 0.033 ms | 0.021 ms |
+| `render_128_voices_1024_virtual` | 0.80 ms | 0.83 ms | 0.47 ms | 0.40 ms |
+| `render_moving_scene` | 0.91 ms | 0.86 ms | 0.50 ms | 0.41 ms |
+
+Only the last two play Vorbis files.
+
+Before the SIMD instructions, a block took 0.78 ms (2026-12-16), with these
+parts:
 
 | Part | Share | Time for each block |
 | --- | --- | --- |
@@ -112,14 +132,10 @@ A Vorbis sound that comes back must find its position and decode two packets.
 When all 128 voices change to other sounds in the same block, that block takes
 about 4 ms on the reference machine: 0.03 ms for each sound that comes back.
 
-All code of the hot loops is scalar. The inverse MDCT, the filters (four
-voices at a time) and the pans can use SIMD instructions; that is the way to
-the target, and a later change.
-
 `update_1152_instances` takes 1.4 ms for 20 updates: 0.07 ms for each update
 on the game thread.
 
-## Compare with the base in CI
+## Compare with the base and the last release in CI
 
 The CI job "C API benchmarks (against the base)" builds the benchmarks of
 the pull request and of its base on the same runner, and runs them in turns
@@ -128,6 +144,14 @@ with `scripts/compare-benchmarks.py`. A benchmark fails when it is more than
 `--no-allocation NAME` to `NO_ALLOCATION` of the job for each benchmark that
 must not allocate. The job writes a table to the summary of the run.
 
-Shared runners are noisy, so the job is not a required check. Check the
+The job "C API benchmarks (against the last release)" does the same with the
+last version tag that the branch contains. It finds many small slow changes
+that together are too much. A failure of this job only does not have to come
+from the pull request itself: look at the changes since that release too. A
+new benchmark has nothing to compare with until the next release, and with no
+release the job only runs the benchmarks. A benchmark that was renamed or
+removed after the last release fails the job until the next release.
+
+Shared runners are noisy, so the two jobs are not required checks. Check the
 absolute targets on one reference machine, and write the machine and the
 numbers in this file.

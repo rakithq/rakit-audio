@@ -17,6 +17,7 @@
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/mix.hpp"
+#include "core/mix_loops.hpp"
 #include "core/mixer.hpp"
 #include "core/mono_mix.hpp"
 #include "core/panner.hpp"
@@ -353,7 +354,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
     : allocator_(allocator), settings_(settings), pools_(pools), plugins_(allocator),
       commands_(pools.commands), markers_(pools.markers),
       mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
-      mixer_(pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
+      mixer_(best_mix_loops(), pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames(),
              ramp_frames_of(mono_ramp_seconds, settings.sample_rate)),
       streams_(settings.streams),
