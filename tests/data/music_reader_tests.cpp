@@ -108,7 +108,7 @@ std::string curves_text(const MusicDefinitions& music, const PieceDefinition& pi
     for (std::uint32_t index = 0; index < layer.curve_count; ++index) {
         const CurveDefinition& curve = music.curves[layer.first_curve + index];
         CHECK(curve.target == CurveTarget::volume_db);
-        text += " ";
+        text += ' ';
         text += music.params[piece.first_param + curve.param].name;
         for (std::uint32_t point = 0; point < curve.point_count; ++point) {
             const CurvePoint& value = music.points[curve.first_point + point];

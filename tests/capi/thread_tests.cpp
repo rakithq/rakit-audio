@@ -217,32 +217,45 @@ std::size_t play_and_set_params(rkau_context* context, rkau_event_id event,
 
 // A piece of music with the name and the load mode `mode`. Its sections have
 // two layers and 12000 frames: "one" goes on to "two", and "three" plays once.
-std::string music_piece(std::string_view mode) {
+// The second layer follows the parameter "danger" up to `volume_db`.
+std::string music_piece(std::string_view mode, std::string_view volume_db) {
     const std::string table = "[music." + std::string(mode);
     std::string toml = table + "]\nbpm = 240\nbeats_per_bar = 1\nload = '" + std::string(mode);
-    toml += "'\n";
+    toml += "'\nparams.danger = { range = [0, 1], smoothing = 0.05 }\n";
+    std::string layers = "bars = 1\nlayers = [{ sound = 'music.ogg' }, { sound = 'music.ogg', ";
+    layers.append("curves = [{ param = 'danger', target = 'volume_db', points = [[0, -96], [1, ");
+    layers.append(volume_db).append("]] }] }]\n");
     for (const std::string_view section : {
              "one]\nnext = 'two'\nchange_at = 'now'\n",
              "two]\nchange_at = 'end'\nfade_out = 0\n",
              "three]\nloop = false\nfade_in = 0.01\nfade_out = 0.01\n",
          }) {
-        toml += table + ".sections." + std::string(section) +
-                "bars = 1\nlayers = [{ sound = 'music.ogg' }, { sound = 'music.ogg' }]\n";
+        toml += table + ".sections." + std::string(section) + layers;
     }
     return toml;
 }
 
-// The game thread of the music stress test: plays the pieces in turns, stops
-// the music, and plays `event` next to it, until the audio thread rendered
+// An event file with an event and a piece for each load mode.
+std::string music_file(std::string_view volume_db) {
+    return "[events.beep]\nsounds = ['music.ogg']\n" + music_piece("stream", volume_db) +
+           music_piece("compressed", volume_db) + music_piece("decoded", volume_db);
+}
+
+// The game thread of the music stress test: plays the pieces in turns, moves
+// their parameter, loads their file again with other volumes, stops the music,
+// and plays `event` next to it, until the audio thread rendered
 // enough blocks. Gives the count of results that are not allowed.
-std::size_t play_and_stop_music(rkau_context* context, const std::vector<rkau_music_id>& pieces,
-                                rkau_event_id event, const std::atomic<std::size_t>& blocks) {
+std::size_t play_and_stop_music(TestHost& host, rkau_context* context,
+                                const std::vector<rkau_music_id>& pieces, rkau_event_id event,
+                                const std::atomic<std::size_t>& blocks) {
     std::size_t unexpected_results = 0;
+    rkau_param_id danger = 0;
     const auto count = [&unexpected_results](rkau_result result) {
         if (result != RKAU_OK && result != RKAU_ERROR_POOL_FULL) {
             ++unexpected_results;
         }
     };
+    count(rkau_param_find(context, "danger", 6, &danger));
     for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
          ++step) {
         if (step % 4 == 0) {
@@ -251,6 +264,12 @@ std::size_t play_and_stop_music(rkau_context* context, const std::vector<rkau_mu
             rkau_music_section_id section = 0;
             count(rkau_music_find_section(context, piece, name.data(), name.size(), &section));
             count(rkau_music_play(context, piece, section));
+            count(
+                rkau_music_set_param(context, piece, danger, static_cast<float>(step % 3) * 0.5F));
+        }
+        if (step % 50 == 0) {
+            host.files.add("events.toml", music_file(step % 100 == 0 ? "-6" : "0"));
+            count(rkau_file_changed(context, "events.toml", 11));
         }
         if (step % 45 == 0) {
             count(rkau_music_stop(context, static_cast<float>(step % 3) * 0.002F));
@@ -412,9 +431,7 @@ TEST_CASE("thread stress: music starts, changes and stops while a third thread c
     TestHost host;
     const std::string sweep = rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg");
     REQUIRE(!sweep.empty());
-    host.files.add("events.toml", "[events.beep]\nsounds = ['music.ogg']\n" +
-                                      music_piece("stream") + music_piece("compressed") +
-                                      music_piece("decoded"));
+    host.files.add("events.toml", music_file("0"));
     host.files.add("music.ogg", sweep);
     host.streams.add("music.ogg", sweep);
     host.streams.set_mode(MemoryStreams::Mode::threaded);
@@ -443,7 +460,8 @@ TEST_CASE("thread stress: music starts, changes and stops while a third thread c
     std::atomic<std::size_t> blocks{0};
     std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
                       std::ref(blocks));
-    const std::size_t unexpected_results = play_and_stop_music(context, pieces, events[0], blocks);
+    const std::size_t unexpected_results =
+        play_and_stop_music(host, context, pieces, events[0], blocks);
     const bool all_ended = wait_for_no_instance(context);
     stop.store(true, std::memory_order_release);
     audio.join();
