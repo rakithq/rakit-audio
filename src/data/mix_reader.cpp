@@ -51,22 +51,6 @@ bool contains(const BusSet& set, std::uint32_t bus) noexcept {
     return ((std::span(set)[bus / bits_per_word] >> (bus % bits_per_word)) & 1U) != 0;
 }
 
-// Reads a number from `lowest` to `highest` into `out`. On another value,
-// gives the error "'KEY' must be a number from RANGE_TEXT".
-void read_number(const TomlValue& value, double lowest, double highest, std::string_view range_text,
-                 double& out, Reporter& reporter) noexcept {
-    double number = 0.0;
-    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
-        reporter.error(value.position, MessageBuilder()
-                                           .append("'")
-                                           .append(value.key)
-                                           .append("' must be a number from ")
-                                           .append(range_text));
-        return;
-    }
-    out = number;
-}
-
 void read_limiter(const TomlValue& table, MixDefinition& out, Reporter& reporter) noexcept {
     if (table.type != TomlType::table) {
         reporter.error(table.position, MessageBuilder().append("'limiter' must be a table"));

@@ -87,6 +87,8 @@ add_library(rakit_audio_core OBJECT
     src/core/vorbis_search.cpp
     src/data/event_reader.cpp
     src/data/mix_reader.cpp
+    src/data/music_reader.cpp
+    src/data/sound_keys.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE

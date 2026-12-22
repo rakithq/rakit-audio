@@ -5,6 +5,7 @@
 #include "core/diagnostics.hpp"
 #include "data/toml.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 #include <utility>
@@ -46,6 +47,22 @@ inline bool number_value(const TomlValue& value, double& out) noexcept {
         return true;
     }
     return false;
+}
+
+// Reads a number from `lowest` to `highest` into `out`. On another value, gives
+// the error "'KEY' must be a number from RANGE_TEXT".
+inline void read_number(const TomlValue& value, double lowest, double highest,
+                        std::string_view range_text, double& out, Reporter& reporter) noexcept {
+    double number = 0.0;
+    if (!number_value(value, number) || std::isnan(number) || number < lowest || number > highest) {
+        reporter.error(value.position, MessageBuilder()
+                                           .append("'")
+                                           .append(value.key)
+                                           .append("' must be a number from ")
+                                           .append(range_text));
+        return;
+    }
+    out = number;
 }
 
 // Reads a whole number from 0 to `highest`. On another value, gives the

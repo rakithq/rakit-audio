@@ -294,6 +294,7 @@ rakit_add_test(rakit_audio_module_tests
         core/reverb_tests.cpp
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp
+        data/music_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav
     SHARDS 8)

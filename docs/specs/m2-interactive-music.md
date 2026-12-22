@@ -60,7 +60,7 @@ The sound designer sets all music rules in the event file, and can change them w
 - **Player**: a module on the game thread knows the section that plays and the one that waits. It asks the instance pool for one instance for each layer.
 - **Instances**: a layer is an instance with no event. It has its voice, its stream and its fades as each other instance. It gives no notification, does not count for an instance limit, and never becomes virtual.
 - **Mixer**: the voices of a section wait in the mixer until all of them are there, and one command lets them all go in the same frame.
-- **Length of a section**: `bars` x `beats_per_bar` x 60 / `bpm` seconds, rounded to a whole frame of the sound files one time.
+- **Length of a section**: `bars` x `beats_per_bar` x 60 / `bpm` seconds, rounded down to a whole frame of the sound files one time.
 - **Order of the work**: play one section; change the section; layers with curves and hot reload; the beat clock; accent sounds; the sound test room. Each step works on its own and has its own tests.
 
 ## Testing Decisions

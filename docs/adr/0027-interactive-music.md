@@ -56,9 +56,11 @@ are part of the event files, and composers cut their files by these rules.
    the ending of the layer ([ADR 0025](0025-loop-ending.md)): it plays when
    the music leaves the section at its end.
 8. The length in frames is `bars` x `beats_per_bar` x 60 / `bpm` x the sample
-   rate of the files, rounded to the nearest frame one time. Each pass has
+   rate of the files, rounded down to a whole frame one time. Each pass has
    this length. The beats of a pass count from its first frame, so the
-   rounding does not add up over the beats.
+   rounding does not add up over the beats. Music programs round the length of
+   an export up or down. With the lower number, such a file is never one frame
+   too short, which would click.
 9. The loop points of a music file have no meaning, and its markers give no
    notification.
 10. A file that is shorter than its section plays silence up to the end of the
@@ -142,9 +144,8 @@ are part of the event files, and composers cut their files by these rules.
   it takes 8 of the 16 default streams.
 - The layers of the music use voices of `max_voices`, also when they are
   silent.
-- A section whose length is not a whole number of frames is up to half a frame
-  longer or shorter than the tempo tells: at 48 kHz, 0.01 milliseconds for each
-  pass.
+- A section whose length is not a whole number of frames is up to one frame
+  shorter than the tempo tells: at 48 kHz, 0.02 milliseconds for each pass.
 - The first play of an Ogg Vorbis stream in music reads the end of its file for
   its length, so it starts some updates later.
 - The game must give a clock and a delay for the beat. Section changes, layers

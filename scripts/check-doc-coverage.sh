@@ -8,8 +8,9 @@
 # - Each function that a public header in include/ declares (a line that
 #   starts with the export macro of the header, for example RKAU_API) must
 #   be in docs/c-api.md, in backticks: `rkau_context_create`.
-# - Each word in quotes in the event reader (src/data/event_reader.cpp) must
-#   be in docs/event-files.md, and each one in the mix reader
+# - Each word in quotes in the readers of an event file
+#   (src/data/event_reader.cpp, music_reader.cpp and sound_keys.cpp) must be
+#   in docs/event-files.md, and each one in the mix reader
 #   (src/data/mix_reader.cpp) in docs/mix-files.md, in backticks. These are
 #   the keys of the files and the words that their values can be, for
 #   example `volume_db` and `stop_quietest`. The words of the IGNORED list
@@ -22,10 +23,11 @@
 # missing.
 set -eu
 
-IGNORED="both second"
+IGNORED="both event second section"
+EVENT_READERS="src/data/event_reader.cpp src/data/music_reader.cpp src/data/sound_keys.cpp"
 
 for file in docs/c-api.md docs/event-files.md docs/mix-files.md \
-    src/data/event_reader.cpp src/data/mix_reader.cpp; do
+    $EVENT_READERS src/data/mix_reader.cpp; do
     if [ ! -f "$file" ]; then
         echo "check-doc-coverage: no $file" >&2
         exit 2
@@ -57,9 +59,9 @@ fi
 # shellcheck disable=SC2086 # one name on each line, no spaces
 check_page docs/c-api.md $functions
 
-# Prints the words in quotes of a reader, without the IGNORED words.
+# Prints the words in quotes of the readers, without the IGNORED words.
 reader_words() {
-    grep -o '"[a-z][a-z0-9_]*"' "$1" | tr -d '"' | sort -u | while IFS= read -r word; do
+    grep -oh '"[a-z][a-z0-9_]*"' "$@" | tr -d '"' | sort -u | while IFS= read -r word; do
         case " $IGNORED " in
         *" $word "*) ;;
         *) echo "$word" ;;
@@ -68,7 +70,7 @@ reader_words() {
 }
 
 # shellcheck disable=SC2046 # one name on each line, no spaces
-check_page docs/event-files.md $(reader_words src/data/event_reader.cpp)
+check_page docs/event-files.md $(reader_words $EVENT_READERS)
 # shellcheck disable=SC2046
 check_page docs/mix-files.md $(reader_words src/data/mix_reader.cpp)
 

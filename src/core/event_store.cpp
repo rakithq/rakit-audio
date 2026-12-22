@@ -18,6 +18,7 @@
 #include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
+#include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
 #include "rakit_audio.h"
@@ -527,11 +528,11 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
 
 std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMode mode,
                                                 const EventSettings& settings,
-                                                std::span<const data::VariantDefinition> paths,
+                                                std::span<const data::SoundDefinition> paths,
                                                 SoundSet& set, EventLists& lists,
                                                 const DiagnosticSink& sink) noexcept {
     set.first_variant = static_cast<std::uint32_t>(lists.variants.size());
-    for (const data::VariantDefinition& variant : paths) {
+    for (const data::SoundDefinition& variant : paths) {
         const std::expected<Sound*, Error> found =
             find_or_load_sound(file_path(file), mode, variant, sink);
         if (!found) {
@@ -901,7 +902,7 @@ void EventStore::release_ending(StreamEnding* ending) const noexcept {
 
 std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view event_file,
                                                             data::LoadMode mode,
-                                                            const data::VariantDefinition& variant,
+                                                            const data::SoundDefinition& variant,
                                                             const DiagnosticSink& sink) noexcept {
     if (mode == data::LoadMode::stream && !settings_.streams->available()) {
         sink.report(Severity::warning, variant.position,

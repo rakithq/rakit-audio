@@ -9,6 +9,8 @@
 #include "core/host_allocator.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
+#include "data/music_reader.hpp"
+#include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
 
@@ -17,23 +19,6 @@
 #include <string_view>
 
 namespace rakit::audio::data {
-
-// How the sounds of an event keep their samples (GLOSSARY.md, load mode).
-enum class LoadMode : std::uint8_t {
-    // The file stays in memory and decodes while it plays.
-    compressed,
-    // The file decodes at load.
-    decoded,
-    // The file comes in blocks from the host while it plays.
-    stream,
-};
-
-// The path of one variant as the file gives it. The text points into the
-// TOML document.
-struct VariantDefinition {
-    std::string_view path;
-    SourcePosition position{};
-};
 
 // One name of a named parameter. The text points into the TOML document.
 struct ValueDefinition {
@@ -130,23 +115,26 @@ struct EventDefinition {
     SpatialDefinition spatial;
 };
 
-// The events of an event file and the variants of all its events.
+// The events of an event file, the variants of all its events, and its pieces
+// of music.
 struct EventFileDefinition {
     EventFileDefinition(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
         : events(allocator, tag), variants(allocator, tag), params(allocator, tag),
           values(allocator, tag), curves(allocator, tag), points(allocator, tag),
-          sets(allocator, tag) {}
+          sets(allocator, tag), music(allocator, tag) {}
 
     Array<EventDefinition> events;
-    Array<VariantDefinition> variants;
+    Array<SoundDefinition> variants;
     Array<ParamDefinition> params;
     Array<ValueDefinition> values;
     Array<CurveDefinition> curves;
     Array<CurvePoint> points;
     Array<SoundSetDefinition> sets;
+    MusicDefinitions music;
 };
 
-// Reads the [events.NAME] tables of an event file into `out`, in file order.
+// Reads the [events.NAME] and the [music.NAME] tables of an event file into
+// `out`, in file order.
 // It gives each warning and error to `sink`, and continues after an error, so
 // that the author sees all problems at once. Gives Error::invalid_file when
 // it found an error, and Error::out_of_memory.

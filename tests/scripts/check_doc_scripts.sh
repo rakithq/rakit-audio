@@ -170,6 +170,12 @@ EOF
 cat >"$work/src/data/event_reader.cpp" <<'EOF'
 if (key->key == "volume_db") { warn("the second value is not used"); }
 EOF
+cat >"$work/src/data/music_reader.cpp" <<'EOF'
+if (key->key == "bars" || key->key == "volume_db") {}
+EOF
+cat >"$work/src/data/sound_keys.cpp" <<'EOF'
+if (load == "stream") {}
+EOF
 cat >"$work/src/data/mix_reader.cpp" <<'EOF'
 if (key->key == "parent" || mode == "both") {}
 EOF
@@ -177,12 +183,12 @@ cat >"$work/docs/c-api.md" <<'EOF'
 Use `rkau_first` and `rkau_desktop_second`.
 EOF
 cat >"$work/docs/event-files.md" <<'EOF'
-The key `volume_db`.
+The keys `volume_db`, `bars` and `stream`.
 EOF
 cat >"$work/docs/mix-files.md" <<'EOF'
 The key `parent`.
 EOF
-expect "full docs pass" 0 "the docs have all 4 names" "$coverage"
+expect "full docs pass" 0 "the docs have all 6 names" "$coverage"
 
 cat >"$work/docs/c-api.md" <<'EOF'
 Use `rkau_first` and rkau_desktop_second without backticks.
@@ -191,6 +197,14 @@ expect "a function not in backticks fails" 1 "not in docs/c-api.md: rkau_desktop
 
 cat >"$work/docs/c-api.md" <<'EOF'
 Use `rkau_first` and `rkau_desktop_second`.
+EOF
+cat >"$work/docs/event-files.md" <<'EOF'
+The keys `volume_db` and `stream`.
+EOF
+expect "a missing music key fails" 1 "not in docs/event-files.md: bars" "$coverage"
+
+cat >"$work/docs/event-files.md" <<'EOF'
+The keys `volume_db`, `bars` and `stream`.
 EOF
 cat >"$work/docs/mix-files.md" <<'EOF'
 The key `parents`.

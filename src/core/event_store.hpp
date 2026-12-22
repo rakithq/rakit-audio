@@ -20,6 +20,7 @@
 #include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
+#include "data/sound_keys.hpp"
 #include "rakit_audio.h"
 
 #include <cstddef>
@@ -434,10 +435,11 @@ class EventStore {
     [[nodiscard]] bool is_param_used(std::uint32_t name, std::uint32_t file,
                                      const EventLists& lists) const noexcept;
     // Loads the variants of `paths` into `set`.
-    [[nodiscard]] std::expected<void, Error>
-    load_set(std::uint32_t file, data::LoadMode mode, const EventSettings& settings,
-             std::span<const data::VariantDefinition> paths, SoundSet& set, EventLists& lists,
-             const DiagnosticSink& sink) noexcept;
+    [[nodiscard]] std::expected<void, Error> load_set(std::uint32_t file, data::LoadMode mode,
+                                                      const EventSettings& settings,
+                                                      std::span<const data::SoundDefinition> paths,
+                                                      SoundSet& set, EventLists& lists,
+                                                      const DiagnosticSink& sink) noexcept;
     // Removes the sounds and names that a failed load added, and undoes its
     // reads of older sounds.
     void undo_load(const LoadMark& mark) noexcept;
@@ -479,7 +481,7 @@ class EventStore {
     // warning for a sound with a problem, which cannot play.
     [[nodiscard]] std::expected<Sound*, Error>
     find_or_load_sound(std::string_view event_file, data::LoadMode mode,
-                       const data::VariantDefinition& variant, const DiagnosticSink& sink) noexcept;
+                       const data::SoundDefinition& variant, const DiagnosticSink& sink) noexcept;
     // Reads the sound with `key` (mode and path) into `sound`. A file that
     // the host cannot give or the decoder does not take sets the problem of
     // the sound; only Error::out_of_memory fails.
