@@ -35,7 +35,7 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKAU_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKAU_VERSION_MINOR 1
+#define RKAU_VERSION_MINOR 2
 /** @brief The patch version of this header. */
 #define RKAU_VERSION_PATCH 0
 
