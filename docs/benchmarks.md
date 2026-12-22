@@ -146,11 +146,12 @@ must not allocate. The job writes a table to the summary of the run.
 
 The job "C API benchmarks (against the last release)" does the same with the
 last version tag that the branch contains. It finds many small slow changes
-that together are too much. A failure of this job only does not have to come
-from the pull request itself: look at the changes since that release too. A
-new benchmark has nothing to compare with until the next release, and with no
-release the job only runs the benchmarks. A benchmark that was renamed or
-removed after the last release fails the job until the next release.
+that together are too much. When the files are the same as in that release,
+the job takes the release before it. A failure of this job only does not have
+to come from the pull request itself: look at the changes since that release
+too. A new benchmark has nothing to compare with until the next release, and
+with no release the job only runs the benchmarks. A benchmark that was renamed
+or removed after the last release fails the job until the next release.
 
 Shared runners are noisy, so the two jobs are not required checks. Check the
 absolute targets on one reference machine, and write the machine and the
