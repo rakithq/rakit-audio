@@ -160,12 +160,16 @@ struct SourceStart {
     return source.stream->ending_goes_on || (kept != nullptr && kept->frames > 0);
 }
 
-// The sample rate and the frames of a sound that is not a stream.
+// The sample rate and the frames of a sound: 0 for a stream, which tells them
+// when it opens.
 struct SoundLength {
     std::uint32_t sample_rate = 0;
     std::uint64_t frame_count = 0;
 };
 [[nodiscard]] inline SoundLength length_of(const SoundData& sound) noexcept {
+    if (sound.kind == SourceKind::stream) {
+        return {};
+    }
     SourceStart source;
     source.kind = sound.kind;
     source.decoded = sound.decoded;

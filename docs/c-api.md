@@ -33,8 +33,8 @@ most important ones for a game:
   it. A field that stays zero gets its default.
 - All strings have a length and no terminating zero. They are UTF-8.
 - Ids (`rkau_event_id`, `rkau_param_id`, `rkau_bus_id`,
-  `rkau_snapshot_id`, `rkau_music_id`, `rkau_music_section_id`) and handles (`rkau_instance`) are never 0. Find each
-  id once, not in each frame.
+  `rkau_snapshot_id`, `rkau_music_id`, `rkau_music_section_id`) and handles
+  (`rkau_instance`) are never 0. Find each id once, not in each frame.
 - A context has two thread roles: the game thread calls the functions, and
   the audio thread calls only `rkau_context_render`. See [threads](threads.md).
 - The library gets all memory from the allocator of the game, reads all
