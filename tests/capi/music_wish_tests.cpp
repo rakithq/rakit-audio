@@ -9,6 +9,7 @@
 #include "test_host.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -20,6 +21,7 @@ using rakit::test::debug_voices;
 using rakit::test::fight;
 using rakit::test::fight_part;
 using rakit::test::find_music;
+using rakit::test::load_key;
 using rakit::test::max_difference;
 using rakit::test::MemoryStreams;
 using rakit::test::MusicContext;
@@ -288,5 +290,94 @@ TEST_CASE("the changes come with a command queue of the smallest size") {
             std::ranges::find_if(played, [](float sample) { return sample == 1e-5F; });
         CHECK(start != played.end());
         CHECK(voice_count(context) == 1);
+    }
+}
+
+namespace {
+
+// A piece on the bus "music", with a section for each kind of change. "win"
+// plays the ramp, and the others 0.25.
+std::string all_changes(std::string_view mode) {
+    return "[music.fight]\nbpm = 240\nbeats_per_bar = 2\nbus = 'music'\n" + load_key(mode) +
+           fight_part("bar", "one.wav", "next = 'end'") +
+           fight_part("beat", "one.wav", "change_at = 'beat'\nfade_out = 0") +
+           fight_part("end", "one.wav", "change_at = 'end'\nloop = false") +
+           fight_part("now", "one.wav", "change_at = 'now'\nfade_out = 0.01") +
+           fight_part("win", "ramp.wav");
+}
+
+// Makes calls in a random order, with the same numbers in each run.
+class RandomCalls {
+  public:
+    explicit RandomCalls(MusicContext& context)
+        : context_(&context), bus_(find_bus(context, "music")) {}
+
+    // One call of the game, or none, and then a render call.
+    void step() {
+        constexpr std::array sections{"bar", "beat", "end", "now", "win"};
+        constexpr std::size_t calls = 16;
+        const std::size_t call = next(calls);
+        if (call < sections.size()) {
+            CHECK(context_->play(sections.at(call)) == RKAU_OK);
+        } else if (call == sections.size()) {
+            const float fade = 0.001F * static_cast<float>(next(9));
+            CHECK(rkau_music_stop(context_->get(), fade) == RKAU_OK);
+        } else if (call == sections.size() + 1) {
+            pause(static_cast<std::uint32_t>(next(2)));
+        } else if (call < calls - 4) {
+            context_->update(0.01F);
+        }
+        const auto frames = static_cast<std::uint32_t>(1 + next(samples_.size() / 2));
+        CHECK(rkau_context_render(context_->get(), samples_.data(), frames) == RKAU_OK);
+    }
+    void pause(std::uint32_t paused) const {
+        CHECK(rkau_bus_set_paused(context_->get(), bus_, paused) == RKAU_OK);
+    }
+
+  private:
+    // A number from 0 to before `count`: the generator minstd_rand.
+    std::size_t next(std::size_t count) {
+        state_ = state_ * 48271 % 2147483647;
+        return state_ % count;
+    }
+
+    MusicContext* context_;
+    rkau_bus_id bus_;
+    std::uint64_t state_ = 1;
+    std::vector<float> samples_ = std::vector<float>(std::size_t{4096} * 2);
+};
+
+// True when `played`, one pass long, has only the ramp of "win", from any
+// place on.
+bool only_ramp(const std::vector<float>& played) {
+    const auto start = std::ranges::min_element(played);
+    std::vector<float> pass(start, played.end());
+    pass.insert(pass.end(), played.begin(), start);
+    return max_difference(pass, ramp_from(0, length)) < tolerance;
+}
+
+} // namespace
+
+TEST_CASE("the last call wins after many calls at any time") {
+    for (const std::string_view mode : {"decoded", "stream"}) {
+        MusicContext context([](rkau_context_desc& desc) {
+            desc.max_streams = 3;
+            desc.max_commands = 4;
+        });
+        add_files(context);
+        CHECK(context.load_mix("[bus.music]\n") == RKAU_OK);
+        CHECK(context.load(all_changes(mode)) == RKAU_OK);
+        RandomCalls calls(context);
+        for (int step = 0; step < 1200; ++step) {
+            calls.step();
+            if (step % 40 == 39) {
+                calls.pause(0);
+                CHECK(context.play("win") == RKAU_OK);
+                // The end of the old section, and the longest fade out.
+                static_cast<void>(context.render(2 * length));
+                CHECK(voice_count(context) == 1);
+                CHECK(only_ramp(context.render(length)));
+            }
+        }
     }
 }

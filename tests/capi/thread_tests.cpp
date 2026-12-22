@@ -215,16 +215,21 @@ std::size_t play_and_set_params(rkau_context* context, rkau_event_id event,
     return unexpected_results;
 }
 
-// A piece of music with the name and the load mode `mode`, whose section has
-// three layers and 12000 frames.
+// A piece of music with the name and the load mode `mode`. Its sections have
+// two layers and 12000 frames: "one" goes on to "two", and "three" plays once.
 std::string music_piece(std::string_view mode) {
     const std::string table = "[music." + std::string(mode);
     std::string toml = table + "]\nbpm = 240\nbeats_per_bar = 1\nload = '" + std::string(mode);
-    toml += "'\n" + table + ".sections.one]\nbars = 1\nlayers = [";
-    for (int count = 0; count < 3; ++count) {
-        toml += "{ sound = 'music.ogg' },";
+    toml += "'\n";
+    for (const std::string_view section : {
+             "one]\nnext = 'two'\nchange_at = 'now'\n",
+             "two]\nchange_at = 'end'\nfade_out = 0\n",
+             "three]\nloop = false\nfade_in = 0.01\nfade_out = 0.01\n",
+         }) {
+        toml += table + ".sections." + std::string(section) +
+                "bars = 1\nlayers = [{ sound = 'music.ogg' }, { sound = 'music.ogg' }]\n";
     }
-    return toml + "]\n";
+    return toml;
 }
 
 // The game thread of the music stress test: plays the pieces in turns, stops
@@ -241,7 +246,11 @@ std::size_t play_and_stop_music(rkau_context* context, const std::vector<rkau_mu
     for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
          ++step) {
         if (step % 4 == 0) {
-            count(rkau_music_play(context, pieces[(step / 12) % pieces.size()], 0));
+            const rkau_music_id piece = pieces[(step / 12) % pieces.size()];
+            const std::string_view name = std::array{"one", "two", "three"}.at((step / 4) % 3);
+            rkau_music_section_id section = 0;
+            count(rkau_music_find_section(context, piece, name.data(), name.size(), &section));
+            count(rkau_music_play(context, piece, section));
         }
         if (step % 45 == 0) {
             count(rkau_music_stop(context, static_cast<float>(step % 3) * 0.002F));
