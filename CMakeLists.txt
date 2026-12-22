@@ -91,6 +91,7 @@ add_library(rakit_audio_core OBJECT
     src/data/event_reader.cpp
     src/data/mix_reader.cpp
     src/data/music_reader.cpp
+    src/data/param_reader.cpp
     src/data/sound_keys.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)

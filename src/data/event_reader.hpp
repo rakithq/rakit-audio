@@ -10,6 +10,7 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/music_reader.hpp"
+#include "data/param_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"
@@ -19,43 +20,6 @@
 #include <string_view>
 
 namespace rakit::audio::data {
-
-// One name of a named parameter. The text points into the TOML document.
-struct ValueDefinition {
-    std::string_view name;
-    SourcePosition position{};
-};
-
-// One game parameter of an event. The text points into the TOML document.
-struct ParamDefinition {
-    std::string_view name;
-    SourcePosition position{};
-    ParamKind kind = ParamKind::number;
-    // The range of a number parameter.
-    double min = 0.0;
-    double max = 0.0;
-    // The value when the game sets none: a number, or the index of a name.
-    double default_value = 0.0;
-    // The time in seconds that a change across the full range takes.
-    double smoothing_seconds = 0.0;
-    // The names of a named parameter: `value_count` items of
-    // EventFileDefinition::values from `first_value`, in file order.
-    std::uint32_t first_value = 0;
-    std::uint32_t value_count = 0;
-};
-
-// One curve of an event. The text points into the TOML document.
-struct CurveDefinition {
-    // The index of the parameter in the parameters of the event.
-    std::uint32_t param = 0;
-    CurveTarget target = CurveTarget::volume_db;
-    // The points: `point_count` items of EventFileDefinition::points from
-    // `first_point`, with x going up.
-    std::uint32_t first_point = 0;
-    std::uint32_t point_count = 0;
-    // Where the curve table is.
-    SourcePosition position{};
-};
 
 // The sound set of one value of the named parameter of an event.
 struct SoundSetDefinition {
@@ -75,7 +39,7 @@ struct SpatialDefinition {
     double min_distance = 1.0;
     double max_distance = 100.0;
     // The points of AttenuationKind::points (x = distance, y = dB):
-    // `point_count` items of EventFileDefinition::points from `first_point`.
+    // `point_count` items of ParamDefinitions::points from `first_point`.
     std::uint32_t first_point = 0;
     std::uint32_t point_count = 0;
     double doppler = 1.0;
@@ -99,11 +63,11 @@ struct EventDefinition {
     std::string_view bus;
     SourcePosition bus_position{};
     // The parameters of the event: `param_count` items of
-    // EventFileDefinition::params from `first_param`, in file order.
+    // ParamDefinitions::params from `first_param`, in file order.
     std::uint32_t first_param = 0;
     std::uint32_t param_count = 0;
     // The curves of the event: `curve_count` items of
-    // EventFileDefinition::curves from `first_curve`, in file order.
+    // ParamDefinitions::curves from `first_curve`, in file order.
     std::uint32_t first_curve = 0;
     std::uint32_t curve_count = 0;
     // The index of the named parameter that picks the sound set, and the
@@ -115,20 +79,15 @@ struct EventDefinition {
     SpatialDefinition spatial;
 };
 
-// The events of an event file, the variants of all its events, and its pieces
-// of music.
-struct EventFileDefinition {
+// The events of an event file, with their variants, parameters and curves, and
+// its pieces of music.
+struct EventFileDefinition : ParamDefinitions {
     EventFileDefinition(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
-        : events(allocator, tag), variants(allocator, tag), params(allocator, tag),
-          values(allocator, tag), curves(allocator, tag), points(allocator, tag),
+        : ParamDefinitions(allocator, tag), events(allocator, tag), variants(allocator, tag),
           sets(allocator, tag), music(allocator, tag) {}
 
     Array<EventDefinition> events;
     Array<SoundDefinition> variants;
-    Array<ParamDefinition> params;
-    Array<ValueDefinition> values;
-    Array<CurveDefinition> curves;
-    Array<CurvePoint> points;
     Array<SoundSetDefinition> sets;
     MusicDefinitions music;
 };
