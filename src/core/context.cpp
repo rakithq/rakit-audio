@@ -511,6 +511,7 @@ void Context::use_events(std::uint32_t file) noexcept {
             take_values(instance, event);
         }
     });
+    music_.reload(events_.music(), mixer_.music_state(), file);
     warn_missing_buses(file);
 }
 

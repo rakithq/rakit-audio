@@ -634,5 +634,20 @@ After `rkau_file_changed` for a changed event file, the instances that play
 get the new `volume_db`, `pitch_semitones`, `params`, `curves`, `bus`,
 `priority`, `fade_out` and `spatial` values at once. The other keys apply
 from the next play. A sound file that changed applies at the next play of
-its events. See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
+its events.
+
+The music that plays changes too, and it stays on the beat:
+
+- At once: the `volume_db` of the piece and of its layers, `params`, `curves`,
+  `fade_out`, `loop` and `next`. A section that waits for its start gets all
+  new values, also `change_at` and `fade_in`.
+- When a section starts again: the files, new layers, `bpm`, `beats_per_bar`,
+  `bars`, `load`, `bus` and `fade_in`. A pass of the same section is not a new
+  start.
+
+A layer keeps its place in the music by its sound file. So the layers can get
+another order in the file. A layer that has another file now, or that is gone,
+plays on with its old volume until the music leaves the section.
+
+See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
 [C API guide](c-api.md#hot-reload).

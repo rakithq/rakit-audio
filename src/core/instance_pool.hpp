@@ -297,6 +297,10 @@ class InstancePool {
     void open_music(const SectionStart& section) noexcept { opening_ = section; }
     // Changes when the music group `group` starts, if it did not start yet.
     void set_music_start(std::uint32_t group, ChangeAt change_at) noexcept;
+    // Changes how the music leaves the group `group`, which plays: its fade out,
+    // and whether the music ends after its pass.
+    void set_music_leave(std::uint32_t group, std::uint32_t fade_out_frames,
+                         bool plays_once) noexcept;
     // Takes the music group `group` back when it did not start. When the mixer
     // starts it at this time, it plays: a later take_music_state() tells it.
     void cancel_music(std::uint32_t group) noexcept;
@@ -600,6 +604,8 @@ class InstancePool {
     SectionStart waiting_;
     bool waiting_changed_ = false;
     std::uint32_t cancelled_group_ = 0;
+    // The new values of the group that plays, until the mixer has them.
+    SectionStart changed_;
     std::uint32_t started_group_ = 0;
     // The instances that are not free.
     std::uint32_t live_count_ = 0;

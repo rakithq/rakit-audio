@@ -75,6 +75,9 @@ class MusicTimeline {
     // Takes the section with `group` back when it waits, and gives false when
     // it does not.
     bool cancel(std::uint32_t group) noexcept;
+    // Changes how the music leaves the group `group` when it plays now: its
+    // fade out, and whether the music ends after its pass.
+    void set_leave(std::uint32_t group, std::uint32_t fade_out_frames, bool plays_once) noexcept;
     // The music stopped: a section that waits starts at once.
     void stop() noexcept { playing_ = SectionStart(); }
 

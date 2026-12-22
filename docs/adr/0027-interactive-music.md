@@ -130,7 +130,9 @@ are part of the event files, and composers cut their files by these rules.
 ### Reload
 
 25. After a reload, volumes, curves, fades and `change_at` apply at once. Files,
-    the tempo, `bars` and the bus apply when a section starts again.
+    the tempo, `bars` and the bus apply when a section starts again. `loop` and
+    `next` apply at once too, because they tell what comes after the pass that
+    plays. A section that waits for its start opens again with all new values.
 
 ### Not used
 

@@ -828,11 +828,13 @@ TEST_CASE("a section with a high sample rate starts at the exact place after the
 namespace {
 
 // A piece on the bus "music", with a section for each kind of change. "win"
-// plays the ramp, and the others 0.25.
-std::string all_changes(std::string_view mode) {
+// plays the ramp, and the others 0.25. A reload can change the end of the
+// section "beat".
+std::string all_changes(std::string_view mode, std::string_view beat_keys = {}) {
     return "[music.fight]\nbpm = 240\nbeats_per_bar = 2\nbus = 'music'\n" + load_key(mode) +
            fight_section("bar", "one.wav", "next = 'end'") +
-           fight_section("beat", "one.wav", "change_at = 'beat'\nfade_out = 0") +
+           fight_section("beat", "one.wav",
+                         "change_at = 'beat'\nfade_out = 0\n" + std::string(beat_keys)) +
            fight_section("end", "one.wav", "change_at = 'end'\nloop = false") +
            fight_section("now", "one.wav", "change_at = 'now'\nfade_out = 0.01") +
            fight_section("win", "ramp.wav");
@@ -841,8 +843,8 @@ std::string all_changes(std::string_view mode) {
 // Makes calls in a random order, with the same numbers in each run.
 class RandomCalls {
   public:
-    explicit RandomCalls(MusicContext& context)
-        : context_(&context), bus_(find_bus(context, "music")) {}
+    RandomCalls(MusicContext& context, std::string_view mode)
+        : context_(&context), mode_(mode), bus_(find_bus(context, "music")) {}
 
     // One call of the game, or none, and then a render call.
     void step() {
@@ -856,6 +858,9 @@ class RandomCalls {
             CHECK(rkau_music_stop(context_->get(), fade) == RKAU_OK);
         } else if (call == sections.size() + 1) {
             pause(static_cast<std::uint32_t>(next(2)));
+        } else if (call == sections.size() + 2) {
+            constexpr std::array keys{"", "loop = false", "next = 'now'"};
+            CHECK(context_->change("events.toml", all_changes(mode_, keys.at(next(3)))) == RKAU_OK);
         } else if (call < calls - 4) {
             context_->update(0.01F);
         }
@@ -874,6 +879,7 @@ class RandomCalls {
     }
 
     MusicContext* context_;
+    std::string_view mode_;
     rkau_bus_id bus_;
     std::uint64_t state_ = 1;
     std::vector<float> samples_ = std::vector<float>(std::size_t{4096} * 2);
@@ -899,7 +905,7 @@ TEST_CASE("the last call wins after many calls at any time") {
         add_files(context);
         CHECK(context.load_mix("[bus.music]\n") == RKAU_OK);
         CHECK(context.load(all_changes(mode)) == RKAU_OK);
-        RandomCalls calls(context);
+        RandomCalls calls(context, mode);
         for (int step = 0; step < 1200; ++step) {
             calls.step();
             if (step % 40 == 39) {

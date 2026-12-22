@@ -240,6 +240,15 @@ void InstancePool::set_music_start(std::uint32_t group, ChangeAt change_at) noex
     }
 }
 
+void InstancePool::set_music_leave(std::uint32_t group, std::uint32_t fade_out_frames,
+                                   bool plays_once) noexcept {
+    changed_ = SectionStart{
+        .group = group,
+        .fade_out_frames = fade_out_frames,
+        .plays_once = plays_once,
+    };
+}
+
 bool InstancePool::send_music_changes() noexcept {
     Command command;
     if (cancelled_group_ != 0) {
@@ -257,6 +266,14 @@ bool InstancePool::send_music_changes() noexcept {
             return false;
         }
         waiting_changed_ = false;
+    }
+    if (changed_.group != 0) {
+        command.type = CommandType::change_group;
+        command.section = changed_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        changed_ = SectionStart();
     }
     return true;
 }

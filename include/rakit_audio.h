@@ -1835,9 +1835,14 @@ RKAU_API rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id m
  * `load`, `loop`, `loop_start`, `loop_end`, `loop_exit`, `loop_exit_fade`,
  * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
  *
- * The pieces of music of an event file change at the next start of a section:
- * the music that plays goes on with the old values, and so does a section
- * that waits for its start.
+ * The music (rkau_music_play): the section that plays gets the new
+ * `volume_db` of its piece and its layers, `params`, `curves`, `fade_out`,
+ * `loop` and `next` at once. A parameter that the game set keeps its value,
+ * as for an event. A layer whose `sound` is another file or is gone plays on
+ * with its old volume. The other keys apply when a section starts again:
+ * `bpm`, `beats_per_bar`, `bars`, `sound`, new layers, `load`, `bus` and
+ * `fade_in`. A section that waits for its start gets all new values, also
+ * `change_at`.
  *
  * The mix file (rkau_mix_load): all of it can change, and it applies to all
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active

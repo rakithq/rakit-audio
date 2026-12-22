@@ -484,6 +484,11 @@ void Mixer::apply(const Command& command) noexcept {
         start_group(command.section);
         return;
     }
+    if (command.type == CommandType::change_group) {
+        music_.set_leave(command.section.group, command.section.fade_out_frames,
+                         command.section.plays_once);
+        return;
+    }
     if (command.type == CommandType::cancel_group) {
         cancel_music(command.group);
         return;
