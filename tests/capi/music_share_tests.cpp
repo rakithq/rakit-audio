@@ -24,8 +24,8 @@
 using rakit::test::byte_file;
 using rakit::test::ByteDecoder;
 using rakit::test::constant_wav;
+using rakit::test::debug_voices;
 using rakit::test::find_music;
-using rakit::test::golden_bytes;
 using rakit::test::load_key;
 using rakit::test::make_wav;
 using rakit::test::max_difference;
@@ -68,16 +68,6 @@ std::vector<float> ramps_from(std::size_t first, std::size_t frames) {
 void change_events(MusicContext& context, const std::string& toml) {
     context.host.files.add("events.toml", toml);
     CHECK(rkau_file_changed(context.get(), "events.toml", 11) == RKAU_OK);
-}
-
-// The rows of the live instances.
-std::vector<rkau_debug_voice> debug_voices(const MusicContext& context) {
-    std::vector<rkau_debug_voice> voices(32);
-    voices[0].struct_size = sizeof(rkau_debug_voice);
-    std::uint32_t count = 0;
-    CHECK(rkau_debug_get_voices(context.get(), voices.data(), 32, &count) == RKAU_OK);
-    voices.resize(count);
-    return voices;
 }
 
 std::uint64_t underruns(const MusicContext& context) {
@@ -212,28 +202,6 @@ TEST_CASE("a section that waits does not start when the last call has no room") 
     CHECK(std::ranges::all_of(played, [](float sample) { return sample == 0.25F; }));
     // The section that waited gave its stream back.
     CHECK(context.play("win") == RKAU_OK);
-}
-
-TEST_CASE("the music takes the decoders of the sounds of the game") {
-    MusicContext context([](rkau_context_desc& desc) { desc.max_decoders = 2; });
-    context.add("tone.ogg", golden_bytes("input_vorbis_tone_mono.ogg"));
-    REQUIRE(
-        context.load("[events.tone]\nsounds = ['tone.ogg']\nloop = true\n" +
-                     piece("fight", load_key("compressed")) +
-                     section("fight", "calm", "{ sound = 'tone.ogg' }, { sound = 'tone.ogg' }") +
-                     section("fight", "three",
-                             "{ sound = 'tone.ogg' }, { sound = 'tone.ogg' }, "
-                             "{ sound = 'tone.ogg' }")) == RKAU_OK);
-    static_cast<void>(context.play_event("tone"));
-    static_cast<void>(context.play_event("tone"));
-    context.settle();
-    static_cast<void>(context.render(480));
-    CHECK(context.play("three") == RKAU_ERROR_POOL_FULL);
-    REQUIRE(context.play("calm") == RKAU_OK);
-    static_cast<void>(context.render(9600));
-    for (const rkau_debug_voice& voice : debug_voices(context)) {
-        CHECK((voice.state == RKAU_INSTANCE_STATE_PLAYING) == (voice.event == 0));
-    }
 }
 
 TEST_CASE("a layer whose stream is late is silent and then in its place again") {
@@ -423,38 +391,6 @@ TEST_CASE("a layer does not give the markers of the stream before it") {
     context.settle();
     CHECK(peak(context.render(9600)) > 0.0F);
     CHECK(notifications == 2);
-}
-
-TEST_CASE("the music starts a ducking rule only when it plays") {
-    MusicContext context;
-    context.add("ramp.wav", ramp_wav(section_length));
-    // The search for the length of this file takes more reads.
-    context.add("tone.ogg", golden_bytes("input_vorbis_loop_stereo.ogg"));
-    context.add("one.wav", constant_wav(0.25, 480000));
-    REQUIRE(context.load_mix("[bus.music]\n[bus.game]\n[[ducking]]\nwhen = 'music'\n"
-                             "target = 'game'\namount_db = 90\nattack_ms = 0\n") == RKAU_OK);
-    REQUIRE(context.load("[events.game]\nsounds = ['one.wav']\nbus = 'game'\nload = 'decoded'\n" +
-                         piece("fight", load_key("stream") + "bus = 'music'\nvolume_db = -90\n") +
-                         section("fight", "calm",
-                                 "{ sound = 'ramp.wav' }, { sound = 'tone.ogg' }")) == RKAU_OK);
-    static_cast<void>(context.play_event("game"));
-    context.host.streams.set_mode(MemoryStreams::Mode::deferred);
-    REQUIRE(context.play() == RKAU_OK);
-    int waits = 0;
-    while (std::abs(context.late_frame().back() - 0.25F) < 0.001F && waits < 100) {
-        ++waits;
-        context.host.streams.complete_reads(1);
-    }
-    // The other sound gets quieter when the two layers are ready, not before.
-    CHECK(waits > 1);
-    const std::vector<rkau_debug_voice> voices = debug_voices(context);
-    REQUIRE(voices.size() == 3);
-    static_cast<void>(context.late_frame());
-    for (const rkau_debug_voice& voice : voices) {
-        double seconds = 0.0;
-        CHECK(rkau_instance_get_play_position(context.get(), voice.instance, &seconds) == RKAU_OK);
-        CHECK(seconds > 0.0);
-    }
 }
 
 TEST_CASE("the end of the loop of an event stays correct after music with the same file") {

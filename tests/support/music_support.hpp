@@ -3,6 +3,7 @@
 #pragma once
 
 #include "rakit_audio.h"
+#include "rakit_audio_debug.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
@@ -160,5 +161,27 @@ class MusicContext {
         }
     }
 };
+
+// The rows of the live instances.
+inline std::vector<rkau_debug_voice> debug_voices(const MusicContext& context) {
+    std::vector<rkau_debug_voice> voices(32);
+    voices[0].struct_size = sizeof(rkau_debug_voice);
+    std::uint32_t count = 0;
+    CHECK(rkau_debug_get_voices(context.get(), voices.data(), 32, &count) == RKAU_OK);
+    voices.resize(count);
+    return voices;
+}
+
+// The left channel of the frames of a file, looped with passes of `length`
+// frames: silence follows its last frame.
+inline std::vector<float> looped_file(const std::vector<float>& file, std::size_t frames,
+                                      std::size_t length) {
+    std::vector<float> samples(frames);
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const std::size_t index = frame % length;
+        samples[frame] = index < file.size() ? file[index] : 0.0F;
+    }
+    return samples;
+}
 
 } // namespace rakit::test

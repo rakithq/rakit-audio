@@ -135,6 +135,7 @@ if(RAKIT_AUDIO_VORBIS)
         capi/debug_tests.cpp
         capi/load_mode_tests.cpp
         capi/mix_source_tests.cpp
+        capi/music_vorbis_tests.cpp
         capi/reload_sound_tests.cpp
         capi/source_rules_tests.cpp
         capi/stream_tests.cpp

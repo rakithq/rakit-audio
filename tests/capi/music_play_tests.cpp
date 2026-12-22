@@ -28,9 +28,9 @@ using rakit::test::ByteDecoder;
 using rakit::test::constant_wav;
 using rakit::test::find_music;
 using rakit::test::find_section;
-using rakit::test::golden_bytes;
 using rakit::test::largest_step;
 using rakit::test::load_key;
+using rakit::test::looped_file;
 using rakit::test::make_wav;
 using rakit::test::max_difference;
 using rakit::test::MemoryStreams;
@@ -73,47 +73,6 @@ std::vector<float> ramp_from(std::size_t first, std::size_t frames) {
         samples[frame] = ramp_at(first + frame);
     }
     return samples;
-}
-
-// The left channel of the frames of a file, looped with passes of `length`
-// frames: silence follows its last frame.
-std::vector<float> looped_file(const std::vector<float>& file, std::size_t frames,
-                               std::size_t length) {
-    std::vector<float> samples(frames);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        const std::size_t index = frame % length;
-        samples[frame] = index < file.size() ? file[index] : 0.0F;
-    }
-    return samples;
-}
-
-// The first `frames` frames of the sound file of the event "whole", decoded.
-std::vector<float> whole_file(MusicContext& context, std::size_t frames) {
-    const rkau_instance instance = context.play_event("whole");
-    context.update();
-    std::vector<float> samples = context.render(frames);
-    // It ended already when `frames` are the whole file.
-    static_cast<void>(rkau_instance_stop(context.get(), instance, 0.0F));
-    context.update();
-    static_cast<void>(context.render(1));
-    return samples;
-}
-
-// The largest difference between a section of `bars` bars of 7200 frames with
-// the golden file `name`, and the frames of the file.
-float loop_error(std::string_view name, std::string_view mode, std::uint32_t bars) {
-    MusicContext context;
-    context.add("music", golden_bytes(name));
-    context.start("[events.whole]\nsounds = ['music']\nload = 'decoded'\n"
-                  "[music.fight]\nbpm = 400\nbeats_per_bar = 1\n" +
-                  load_key(mode) + "[music.fight.sections.calm]\nbars = " + std::to_string(bars) +
-                  "\nlayers = [" + layer("music") + "]\n");
-    const std::size_t length = std::size_t{bars} * 7200;
-    const std::size_t frames = (3 * length) + 1000;
-    const std::vector<float> played = context.render(frames);
-    CHECK(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
-    context.update();
-    return max_difference(played, looped_file(whole_file(context, length), frames, length));
 }
 
 // Plays two layers of 44100 frames per second that are each other's opposite,
@@ -200,16 +159,6 @@ TEST_CASE("a sound file that is shorter than its section is silent up to the las
         CHECK(warning.contains(
             "fewer frames than the bars of its section; the rest of the section is silent"));
         CHECK(std::ranges::count(warning, '\n') == 1);
-    }
-}
-
-TEST_CASE("the encoded formats loop by bars, with a short and with a long file") {
-    // 0.45 seconds and 6 seconds.
-    for (const std::uint32_t bars : {3U, 40U}) {
-        for (const std::string_view mode : {"compressed", "stream"}) {
-            CHECK(loop_error("input_vorbis_intro_loop.ogg", mode, bars) < 1e-5F);
-            CHECK(loop_error("input_adpcm_loop_stereo.wav", mode, bars) < 1e-5F);
-        }
     }
 }
 
