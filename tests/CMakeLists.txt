@@ -166,6 +166,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/music_play_tests.cpp
         capi/music_share_tests.cpp
         capi/music_tests.cpp
+        capi/music_wish_tests.cpp
         capi/param_tests.cpp
         capi/playback_control_tests.cpp
         capi/spatial_tests.cpp
