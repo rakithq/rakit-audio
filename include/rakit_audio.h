@@ -35,9 +35,9 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKAU_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKAU_VERSION_MINOR 2
+#define RKAU_VERSION_MINOR 3
 /** @brief The patch version of this header. */
-#define RKAU_VERSION_PATCH 1
+#define RKAU_VERSION_PATCH 0
 
 /** @brief Casts a value to uint32_t, with a C++ cast in C++ and a C cast in C. */
 #ifdef __cplusplus
