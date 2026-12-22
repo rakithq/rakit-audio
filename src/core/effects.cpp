@@ -1,5 +1,8 @@
 #include "core/effects.hpp"
 
+#include "core/filter_math.hpp"
+#include "core/mix_loops.hpp"
+
 #include "core/decibels.hpp"
 
 #include <algorithm>
@@ -37,20 +40,6 @@ FilterCoefficients coefficients_of(double cutoff_hz, double sample_rate) noexcep
     coefficients.a2 = prewarp * coefficients.a1;
     coefficients.a3 = prewarp * coefficients.a2;
     return coefficients;
-}
-
-// The output of the filter for one sample. `state` is the state of its
-// channel, and `damping` is butterworth_damping().
-template <bool LowPass>
-double filter_sample(const FilterCoefficients& coefficients, double damping,
-                     std::array<double, 2>& state, double input) noexcept {
-    // The two integrators: band-pass out `band`, low-pass out `out`.
-    const double rest = input - state[1];
-    const double band = (coefficients.a1 * state[0]) + (coefficients.a2 * rest);
-    const double out = state[1] + (coefficients.a2 * state[0]) + (coefficients.a3 * rest);
-    state[0] = band + band - state[0];
-    state[1] = out + out - state[1];
-    return LowPass ? out : input - (damping * band) - out;
 }
 
 // `state`, or zero for a tail that is far below the smallest audible level.
@@ -248,12 +237,15 @@ void VoiceFilter::set(double low_pass_hz, double high_pass_hz) noexcept {
     // At most one octave for each ramp length: a faster move leaves the
     // state of the filter far from the new cutoff, and the output thumps.
     double octaves = 1.0;
+    bool moves = false;
     for (const Stage* stage : {&low_, &high_}) {
-        if (stage->on) {
+        if (stage->on && stage->target != stage->cutoff) {
+            moves = true;
             octaves = std::max(octaves, std::abs(std::log2(stage->target / stage->cutoff)));
         }
     }
-    ramp_left_ = static_cast<std::uint32_t>(std::ceil(octaves)) * ramp_frames_;
+    // A change of another value of the voice comes here with the same cutoffs.
+    ramp_left_ = moves ? static_cast<std::uint32_t>(std::ceil(octaves)) * ramp_frames_ : 0;
 }
 
 bool VoiceFilter::has_cutoffs(double low_pass_hz, double high_pass_hz) const noexcept {
@@ -278,50 +270,70 @@ void VoiceFilter::glide(std::uint32_t frames) noexcept {
     }
 }
 
-void VoiceFilter::process(float* frames, std::uint32_t frame_count, bool mono) noexcept {
+std::uint32_t VoiceFilter::next_part(std::uint32_t frames) noexcept {
+    if (ramp_left_ == 0) {
+        return frames;
+    }
+    const std::uint32_t part = std::min({frames, step_frames, ramp_left_});
+    glide(part);
+    return part;
+}
+
+void VoiceFilter::process(float* frames, std::uint32_t frame_count) noexcept {
     constexpr std::uint32_t channels = 2;
     while (frame_count > 0) {
-        std::uint32_t part = frame_count;
-        if (ramp_left_ > 0) {
-            part = std::min({part, step_frames, ramp_left_});
-            glide(part);
+        const std::uint32_t part = next_part(frame_count);
+        if (low_.on) {
+            process_stage<true>(low_, frames, part);
         }
-        if (low_.on && mono) {
-            process_stage<1, true>(low_, frames, part);
-        } else if (low_.on) {
-            process_stage<2, true>(low_, frames, part);
-        }
-        if (high_.on && mono) {
-            process_stage<1, false>(high_, frames, part);
-        } else if (high_.on) {
-            process_stage<2, false>(high_, frames, part);
+        if (high_.on) {
+            process_stage<false>(high_, frames, part);
         }
         frames += std::size_t{part} * channels;
         frame_count -= part;
     }
 }
 
-template <std::uint32_t Channels, bool LowPass>
+void VoiceFilter::process_mono(const MixLoops& loops, float* samples,
+                               std::uint32_t count) noexcept {
+    const double damping = butterworth_damping();
+    while (count > 0) {
+        const std::uint32_t part = next_part(count);
+        for (Stage* stage : {&low_, &high_}) {
+            if (stage->on) {
+                std::array<double, 2>& state = stage->state.front();
+                loops.filter(
+                    FixedFilter{
+                        .coefficients = stage->coefficients,
+                        .damping = damping,
+                        .kind = stage == &low_ ? FilterKind::low_pass : FilterKind::high_pass,
+                    },
+                    state.data(), samples, part);
+                state = without_tail(state);
+            }
+        }
+        samples += part;
+        count -= part;
+    }
+}
+
+template <bool LowPass>
 void VoiceFilter::process_stage(Stage& stage, float* frames, std::uint32_t frame_count) noexcept {
-    // One loop over the frames for all channels, with the state in locals.
-    constexpr std::uint32_t stride = 2;
+    // One loop over the frames for both channels, with the state in locals.
+    constexpr std::size_t channels = 2;
     const double damping = butterworth_damping();
     // A copy, so that the writes to the frames cannot change it.
     const FilterCoefficients coefficients = stage.coefficients;
-    std::array<std::array<double, 2>, Channels> states{};
-    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
-        states.at(channel) = std::span(stage.state)[channel];
-    }
-    float* sample = frames;
+    std::array<std::array<double, 2>, channels> states = stage.state;
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
-        for (std::uint32_t channel = 0; channel < Channels; ++channel) {
-            float& value = std::span(sample, Channels)[channel];
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            float& value = std::span(frames, channels)[channel];
             value = static_cast<float>(filter_sample<LowPass>(
                 coefficients, damping, states.at(channel), static_cast<double>(value)));
         }
-        sample += stride;
+        frames += channels;
     }
-    for (std::uint32_t channel = 0; channel < Channels; ++channel) {
+    for (std::size_t channel = 0; channel < channels; ++channel) {
         std::span(stage.state)[channel] = without_tail(states.at(channel));
     }
 }

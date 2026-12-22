@@ -74,6 +74,10 @@ the library (for example `ui`).
    It also adds `<optional>`, for a value that can be missing with no error
    ([ADR 0024](adr/0024-start-position-and-loop-points.md)).
 
+   The headers of the compilers with SIMD intrinsics and with the CPUID
+   instruction are for the files in `src/simd/` only
+   ([ADR 0026](adr/0026-own-simd-layer.md)).
+
    Do not use other headers in the core, for example `<vector>`, `<string>`,
    `<memory>`, `<functional>`, `<format>`, `<print>` or `<iostream>`.
 3. The core gets all memory from the host allocator (c-api-rules.md, rule

@@ -44,12 +44,13 @@ constexpr std::size_t chunk_bytes = 4096;
 constexpr std::size_t max_key_parts = 64;
 constexpr int max_depth = 64;
 
-constexpr char first_printable = 0x20;
-constexpr char delete_character = 0x7F;
+constexpr unsigned char first_printable = 0x20;
+constexpr unsigned char delete_character = 0x7F;
 
 bool is_control(char character) noexcept {
-    return (character >= 0 && character < first_printable && character != '\t') ||
-           character == delete_character;
+    // A char has a sign on some processors only.
+    const auto code = static_cast<unsigned char>(character);
+    return (code < first_printable && character != '\t') || code == delete_character;
 }
 
 bool is_bare_key_character(char character) noexcept {

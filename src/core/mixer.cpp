@@ -5,13 +5,16 @@
 #include "core/bus_graph.hpp"
 #include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
+#include "core/effects.hpp"
 #include "core/markers.hpp"
+#include "core/mix_loops.hpp"
 #include "core/panner.hpp"
 #include "core/resampler.hpp"
 #include "core/voice_source.hpp"
 #include "rakit_audio_debug.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,12 +22,6 @@
 
 namespace rakit::audio {
 namespace {
-
-// The value of a straight ramp from `start` to `end` over `frames` frames
-// with `left` frames left: `end` when none are left.
-float ramp_value(float start, float end, std::uint32_t left, std::uint32_t frames) noexcept {
-    return end + ((start - end) * static_cast<float>(left) / static_cast<float>(frames));
-}
 
 // The index of the first of `points` that a voice at `frame` still reaches. A
 // region that ends at `frame` is over.
@@ -49,6 +46,11 @@ std::uint32_t frames_inside(const Voice& voice, const SoundFrames& frames,
     const std::uint64_t left = ((end - 1 - voice.position) / voice.step) + 1;
     const std::uint32_t count = voice.stopping ? std::min(most, voice.ramp_left) : most;
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(count, left));
+}
+
+bool is_mono(const Voice& voice) noexcept {
+    return (voice.sound != nullptr ? voice.sound->channel_count() : voice.source.channel_count()) ==
+           1;
 }
 
 } // namespace
@@ -573,6 +575,8 @@ void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     slot.voice.played = true;
     if (slot.voice.spatial) {
         mix_spatial(slot, target);
+    } else if (is_mono(slot.voice)) {
+        mix_mono(slot, target);
     } else if (slot.voice.filter.active()) {
         mix_filtered(slot, target);
     } else {
@@ -585,38 +589,61 @@ void Mixer::mix(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     }
 }
 
-void Mixer::mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept {
-    constexpr std::size_t channels = 2;
-    const std::span<float> buffer(filter_buffer_.data(), std::size_t{target.frames} * channels);
-    std::ranges::fill(buffer, 0.0F);
-    VoiceTarget local = target;
-    local.buffer = buffer.data();
-    // A mono sound plays the same value on its two channels: one filter
-    // pass is enough.
-    const Voice& voice = slot.voice;
-    const bool mono = voice.sound != nullptr ? voice.sound->channel_count() == 1
-                                             : voice.source.channel_count() == 1;
-    mix_unfiltered(slot, local, channels);
-    filter_block(slot.voice, target, mono);
-    for (std::size_t frame = 0; frame < target.frames; ++frame) {
-        float* out = target.buffer + (frame * channel_count_);
-        const float left = buffer[frame * channels];
-        out[0] += left;
-        out[1] += mono ? left : buffer[(frame * channels) + 1];
+VoiceTarget Mixer::work_target(const VoiceTarget& target, std::size_t stride) noexcept {
+    std::ranges::fill(std::span(work_buffer_).first(target.frames * stride), 0.0F);
+    VoiceTarget work = target;
+    work.buffer = work_buffer_.data();
+    return work;
+}
+
+void Mixer::mix_mono(VoiceSlot& slot, const VoiceTarget& target) noexcept {
+    mix_unfiltered(slot, work_target(target, 1), 1);
+    filter_work(slot.voice, target, 1);
+    // A mono sound goes to front left and front right.
+    if (channel_count_ == 2) {
+        constexpr std::array<float, 2> both = {1.0F, 1.0F};
+        loops_->pan_stereo(work_buffer_.data(), both.data(), target.buffer, target.frames);
+        return;
+    }
+    float* out = target.buffer;
+    for (const float sample : std::span(work_buffer_).first(target.frames)) {
+        out[0] += sample;
+        out[1] += sample;
+        out += channel_count_;
     }
 }
 
-void Mixer::filter_block(Voice& voice, const VoiceTarget& target, bool mono) noexcept {
+void Mixer::mix_filtered(VoiceSlot& slot, const VoiceTarget& target) noexcept {
     constexpr std::size_t channels = 2;
-    voice.filter.process(filter_buffer_.data(), target.frames, mono);
+    mix_unfiltered(slot, work_target(target, channels), channels);
+    filter_work(slot.voice, target, channels);
+    const std::span<const float> work(work_buffer_);
+    for (std::size_t frame = 0; frame < target.frames; ++frame) {
+        float* out = target.buffer + (frame * channel_count_);
+        out[0] += work[frame * channels];
+        out[1] += work[(frame * channels) + 1];
+    }
+}
+
+void Mixer::filter_work(Voice& voice, const VoiceTarget& target, std::size_t stride) noexcept {
+    if (!voice.filter.active()) {
+        return;
+    }
+    if (stride == 1) {
+        voice.filter.process_mono(*loops_, work_buffer_.data(), target.frames);
+    } else {
+        voice.filter.process(work_buffer_.data(), target.frames);
+    }
     if (!fades(voice, target)) {
         return;
     }
-    const std::span<float> buffer(filter_buffer_);
+    float* samples = work_buffer_.data();
     for (std::uint32_t frame = 0; frame < target.frames; ++frame) {
         const float gain = ramp_fades(voice, target, frame);
-        buffer[frame * channels] *= gain;
-        buffer[(frame * channels) + 1] *= gain;
+        for (float& sample : std::span(samples, stride)) {
+            sample *= gain;
+        }
+        samples += stride;
     }
 }
 
@@ -630,60 +657,80 @@ void Mixer::ramp_pans(Voice& voice) const noexcept {
 }
 
 void Mixer::mix_spatial(VoiceSlot& slot, const VoiceTarget& target) noexcept {
-    constexpr std::size_t channels = 2;
-    const std::span<float> buffer(filter_buffer_.data(), std::size_t{target.frames} * channels);
-    std::ranges::fill(buffer, 0.0F);
-    VoiceTarget local = target;
-    local.buffer = buffer.data();
     Voice& voice = slot.voice;
-    // A mono sound plays the same value on its two channels: one filter
-    // pass and the left channel are enough.
-    const bool mono = voice.sound != nullptr ? voice.sound->channel_count() == 1
-                                             : voice.source.channel_count() == 1;
-    mix_unfiltered(slot, local, channels);
-    if (voice.filter.active()) {
-        filter_block(voice, target, mono);
+    const std::size_t channels = is_mono(voice) ? 1 : 2;
+    mix_unfiltered(slot, work_target(target, channels), channels);
+    filter_work(voice, target, channels);
+    if (channels == 2) {
+        constexpr float half = 0.5F;
+        const std::span<float> work(work_buffer_);
+        for (std::size_t frame = 0; frame < target.frames; ++frame) {
+            work[frame] = half * (work[2 * frame] + work[(2 * frame) + 1]);
+        }
     }
     // A loop for each channel count, so that the compiler knows the layout
     // of the frames.
     constexpr std::uint32_t stereo = 2;
     constexpr std::uint32_t surround_5_1 = 6;
     constexpr std::uint32_t surround_7_1 = 8;
-    const std::span<const float> samples(buffer);
     if (channel_count_ == stereo) {
-        pan_frames<stereo>(voice, samples, target, mono);
+        pan_frames<stereo>(voice, target);
     } else if (channel_count_ == surround_5_1) {
-        pan_frames<surround_5_1>(voice, samples, target, mono);
+        pan_frames<surround_5_1>(voice, target);
     } else {
-        pan_frames<surround_7_1>(voice, samples, target, mono);
+        pan_frames<surround_7_1>(voice, target);
     }
 }
 
 template <std::uint32_t Channels>
-void Mixer::pan_frames(Voice& voice, std::span<const float> samples, const VoiceTarget& target,
-                       bool mono) noexcept {
-    constexpr std::size_t channels = 2;
+void Mixer::pan_frames(Voice& voice, const VoiceTarget& target) noexcept {
+    const float* samples = work_buffer_.data();
+    float* out = target.buffer;
+    const auto add_frame = [&](std::span<const float, Channels> shares) noexcept {
+        for (std::size_t channel = 0; channel < Channels; ++channel) {
+            out[channel] += *samples * shares[channel];
+        }
+        ++samples;
+        out += Channels;
+    };
     // The frames of the ramp of the shares, then the frames with fixed
     // shares.
-    std::size_t frame = 0;
-    const auto add_frame = [&](std::span<const float, Channels> shares) noexcept {
-        const float left = samples[frame * channels];
-        const float sample = mono ? left : 0.5F * (left + samples[(frame * channels) + 1]);
-        float* out = target.buffer + (frame * Channels);
-        for (std::size_t channel = 0; channel < Channels; ++channel) {
-            out[channel] += sample * shares[channel];
+    std::uint32_t left = target.frames;
+    if constexpr (Channels == 2) {
+        if (const std::uint32_t ramped = std::min(left, voice.pans_left); ramped > 0) {
+            const auto ramp_of = [&](std::size_t channel) noexcept {
+                return Ramp{
+                    .start = std::span(voice.pans_start)[channel],
+                    .end = std::span(voice.pans_end)[channel],
+                    .left = voice.pans_left,
+                    .length = ramp_frames_,
+                };
+            };
+            const std::array<Ramp, Channels> shares = {ramp_of(0), ramp_of(1)};
+            loops_->pan_stereo_ramp(samples, shares.data(), out, ramped);
+            voice.pans_left -= ramped;
+            ramp_pans(voice);
+            samples += ramped;
+            out += std::size_t{ramped} * Channels;
+            left -= ramped;
         }
-    };
-    for (; frame < target.frames && voice.pans_left > 0; ++frame) {
+    }
+    for (; left > 0 && voice.pans_left > 0; --left) {
         // A straight ramp that reaches its end values at its last frame.
         --voice.pans_left;
         ramp_pans(voice);
         add_frame(std::span<const float>(voice.pans).first<Channels>());
     }
-    std::array<float, Channels> shares{};
-    std::ranges::copy(std::span<const float>(voice.pans).first<Channels>(), shares.begin());
-    for (; frame < target.frames; ++frame) {
-        add_frame(shares);
+    if constexpr (Channels == 2) {
+        loops_->pan_stereo(samples, voice.pans.data(), out, left);
+    } else if constexpr (Channels == max_channels) {
+        loops_->pan_7_1(samples, voice.pans.data(), out, left);
+    } else {
+        std::array<float, Channels> shares{};
+        std::ranges::copy(std::span<const float>(voice.pans).first<Channels>(), shares.begin());
+        for (; left > 0; --left) {
+            add_frame(shares);
+        }
     }
 }
 
@@ -745,7 +792,56 @@ float Mixer::ramp_gain(Voice& voice, const VoiceTarget& target,
     return voice.filter.active() ? voice.gain : voice.gain * ramp_fades(voice, target, frame);
 }
 
-template <std::uint32_t Channels, bool Ramp>
+template <bool Ramps>
+float Mixer::next_gain(Voice& voice, const VoiceTarget& target,
+                       std::uint32_t frame) const noexcept {
+    if (voice.ramp_left > 0) {
+        // A straight ramp that reaches its end value at its last frame.
+        --voice.ramp_left;
+        voice.fade =
+            ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
+    }
+    return (Ramps ? ramp_gain(voice, target, frame) : voice.gain) * voice.fade;
+}
+
+template <bool Ramps>
+void Mixer::mix_mono_run(Voice& voice, const VoiceTarget& target, const float* samples,
+                         std::uint64_t position, std::uint32_t first,
+                         std::uint32_t count) noexcept {
+    float* const out = target.buffer + first;
+    if (!Ramps && voice.ramp_left == 0) {
+        loops_->resample(samples, position, voice.step, voice.gain * voice.fade, out, count);
+        return;
+    }
+    if (voice.ramp_left == 0 && (voice.filter.active() || !fades(voice, target))) {
+        // Only the volume of the voice ramps, as for each 3D sound that moves.
+        loops_->resample(samples, position, voice.step, voice.fade, out, count);
+        const std::uint32_t ramped = std::min(count, voice.gain_left);
+        if (ramped > 0) {
+            loops_->ramp(
+                Ramp{
+                    .start = voice.gain_start,
+                    .end = voice.gain_end,
+                    .left = voice.gain_left,
+                    .length = ramp_frames_,
+                },
+                out, ramped);
+            voice.gain_left -= ramped;
+            voice.gain =
+                ramp_value(voice.gain_start, voice.gain_end, voice.gain_left, ramp_frames_);
+        }
+        for (std::uint32_t index = ramped; index < count; ++index) {
+            out[index] *= voice.gain;
+        }
+        return;
+    }
+    loops_->resample(samples, position, voice.step, 1.0F, out, count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        out[index] *= next_gain<Ramps>(voice, target, first + index);
+    }
+}
+
+template <std::uint32_t Channels, bool Ramps>
 void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride) noexcept {
     Voice& voice = slot.voice;
     const codec::DecodedSound& sound = *voice.sound;
@@ -766,26 +862,32 @@ void Mixer::mix_channels(VoiceSlot& slot, VoiceTarget target, std::size_t stride
     const std::uint32_t frame_count = target.frames;
     const std::size_t channel_count = stride;
     const auto mix_frame = [&](std::uint32_t frame, const StereoFrame& value) noexcept {
-        if (voice.ramp_left > 0) {
-            // A straight ramp that reaches its end value at its last frame.
-            --voice.ramp_left;
-            voice.fade =
-                ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
-        }
-        const float gain = (Ramp ? ramp_gain(voice, target, frame) : voice.gain) * voice.fade;
-        // Mono and stereo sounds go to front left and front right, the first
-        // two channels of each output layout.
+        const float gain = next_gain<Ramps>(voice, target, frame);
+        // A stereo sound goes to front left and front right, the first two
+        // channels of each output layout.
         float* out = buffer + (std::size_t{frame} * channel_count);
         out[0] += value.left * gain;
-        out[1] += value.right * gain;
+        if constexpr (Channels == 2) {
+            out[1] += value.right * gain;
+        }
         voice.position += voice.step;
     };
     for (std::uint32_t frame = 0; frame < frame_count;) {
         // Most frames are inside the pass. This loop over them has no check of
         // the position: a check for each frame takes much of the time of the mix.
         const std::uint32_t inside = frames_inside(voice, frames, frame_count - frame);
-        for (const std::uint32_t end = frame + inside; frame < end; ++frame) {
-            mix_frame(frame, resample_inside<Channels>(frames.samples, voice.position));
+        if constexpr (Channels == 1) {
+            if (inside > 0) {
+                const std::uint64_t index = voice.position >> position_fraction_bits;
+                mix_mono_run<Ramps>(voice, target, frames.samples + (index - 1),
+                                    voice.position & position_fraction_mask, frame, inside);
+                voice.position += voice.step * inside;
+                frame += inside;
+            }
+        } else {
+            for (const std::uint32_t end = frame + inside; frame < end; ++frame) {
+                mix_frame(frame, resample_inside<Channels>(frames.samples, voice.position));
+            }
         }
         if (inside == 0) {
             mix_frame(frame, resample_channels<Channels>(frames, voice.position, voice.loop));
@@ -852,59 +954,37 @@ void Mixer::move_frame(Voice& voice, std::uint64_t frames) noexcept {
     }
 }
 
-template <std::uint32_t Channels, bool Ramp>
+template <std::uint32_t Channels, bool Ramps>
 std::uint32_t Mixer::mix_source_part(Voice& voice, const VoiceTarget& target, std::size_t stride,
                                      const SourcePart& part) noexcept {
-    constexpr float fraction_scale = 1.0F / 4294967296.0F;
-    // The same resampler as for decoded samples, on the four frames around
-    // the play position.
-    const auto sample_at = [](const float* before, std::uint64_t position) noexcept {
-        const float* first = before + (position >> position_fraction_bits);
-        const std::uint64_t fraction = position & position_fraction_mask;
-        return fraction == 0 ? first[1]
-                             : hermite(first[0], first[1], first[2], first[3],
-                                       static_cast<float>(fraction) * fraction_scale);
-    };
     // Locals, so that the writes to the buffer cannot change them.
     const float* const left = source_buffer_.left.data();
-    const float* const right = source_buffer_.right.data();
-    const std::uint64_t step = voice.step;
-    std::uint64_t position = part.position;
-    float* out = target.buffer + (std::size_t{part.first} * stride);
-    const std::uint32_t count = part.end - part.first;
-    if (!Ramp && voice.ramp_left == 0 && !voice.stopping) {
-        const float gain = voice.gain * voice.fade;
+    const std::uint32_t frames = part.end - part.first;
+    // A voice that stops goes only to the end of its fade.
+    const std::uint32_t count = voice.stopping ? std::min(frames, voice.ramp_left) : frames;
+    if constexpr (Channels == 1) {
+        mix_mono_run<Ramps>(voice, target, left, part.position, part.first, count);
+    } else {
+        const float* const right = source_buffer_.right.data();
+        const std::uint64_t step = voice.step;
+        std::uint64_t position = part.position;
+        float* out = target.buffer + (std::size_t{part.first} * stride);
+        const bool ramps = Ramps || voice.ramp_left > 0;
+        float gain = voice.gain * voice.fade;
         for (std::uint32_t index = 0; index < count; ++index) {
-            const float value = sample_at(left, position);
-            out[0] += value * gain;
-            out[1] += (Channels == 2 ? sample_at(right, position) : value) * gain;
+            if (ramps) {
+                gain = next_gain<Ramps>(voice, target, part.first + index);
+            }
+            out[0] += resample_after_first(left, position) * gain;
+            out[1] += resample_after_first(right, position) * gain;
             out += stride;
             position += step;
-        }
-        return count;
-    }
-    for (std::uint32_t index = 0; index < count; ++index) {
-        if (voice.ramp_left > 0) {
-            // A straight ramp that reaches its end value at its last frame.
-            --voice.ramp_left;
-            voice.fade =
-                ramp_value(voice.ramp_start, voice.ramp_end, voice.ramp_left, voice.ramp_frames);
-        }
-        const float gain =
-            (Ramp ? ramp_gain(voice, target, part.first + index) : voice.gain) * voice.fade;
-        const float value = sample_at(left, position);
-        out[0] += value * gain;
-        out[1] += (Channels == 2 ? sample_at(right, position) : value) * gain;
-        out += stride;
-        position += step;
-        if (voice.stopping && voice.ramp_left == 0) {
-            return index + 1;
         }
     }
     return count;
 }
 
-template <std::uint32_t Channels, bool Ramp>
+template <std::uint32_t Channels, bool Ramps>
 void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t stride) noexcept {
     Voice& voice = slot.voice;
     VoiceSource& source = voice.source;
@@ -945,7 +1025,7 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
                 part.end, part.first + (((playable * one_frame) - 1 - start) / voice.step) + 1));
         }
         voice.late = voice.late && part.end == part.first;
-        const std::uint32_t mixed = mix_source_part<Channels, Ramp>(voice, target, stride, part);
+        const std::uint32_t mixed = mix_source_part<Channels, Ramps>(voice, target, stride, part);
         done += mixed;
         if (voice.stopping && voice.ramp_left == 0) {
             // The markers up to the last frame that played.
