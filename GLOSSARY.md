@@ -100,6 +100,14 @@ _Avoid_: Tick, pulse
 A group of beats, 4 by default. The length of a section is a number of bars.
 _Avoid_: Measure
 
+**Line**:
+A place in a section where something can start: a bar, a beat, a half beat or a quarter beat. The start of a section is a line of each kind.
+_Avoid_: Grid point, sync point
+
+**Accent sound**:
+A sound of an event that waits for the next line of the music, and starts there.
+_Avoid_: Stinger, quantized sound
+
 **Output delay**:
 The time from the render call that makes a frame to the moment when the player hears it. The beat that the player hears is the one of that much earlier.
 _Avoid_: Latency, lag, offset

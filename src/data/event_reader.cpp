@@ -5,6 +5,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/loop_points.hpp"
+#include "core/music_settings.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/music_reader.hpp"
@@ -234,6 +235,16 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
     } else if (key.key == "pitch_semitones") {
         read_range(key, min_pitch_semitones, max_pitch_semitones, "-24 to 24",
                    settings.pitch_semitones, reporter);
+    } else if (key.key == "start_at") {
+        constexpr std::array<NamedValue<StartAt>, 5> names = {
+            NamedValue<StartAt>{.name = "now", .value = StartAt::now},
+            NamedValue<StartAt>{.name = "bar", .value = StartAt::bar},
+            NamedValue<StartAt>{.name = "beat", .value = StartAt::beat},
+            NamedValue<StartAt>{.name = "half_beat", .value = StartAt::half_beat},
+            NamedValue<StartAt>{.name = "quarter_beat", .value = StartAt::quarter_beat},
+        };
+        read_name(key, names, "'now', 'bar', 'beat', 'half_beat' or 'quarter_beat'",
+                  settings.start_at, reporter);
     } else if (key.key == "fade_in") {
         read_seconds(key, settings.fade_in_seconds, reporter);
     } else if (key.key == "fade_out") {

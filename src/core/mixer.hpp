@@ -10,6 +10,7 @@
 #include "core/markers.hpp"
 #include "core/mix_loops.hpp"
 #include "core/mono_mix.hpp"
+#include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
@@ -72,8 +73,9 @@ struct Voice {
     // first frame: it waits there for the resume, also while the bus ramps
     // out.
     bool waits = false;
-    // The voice waits for the start of its group.
+    // The voice waits for the start of its group, or for its line of the music.
     bool held = false;
+    StartAt start_at = StartAt::now;
     // The group of voices that start together and stay together, or 0: the
     // layers of a section of music. A late stream block does not hold back
     // the position of such a voice.
@@ -189,6 +191,9 @@ struct VoiceSlot {
     // the voice became virtual. After it, the voice no longer uses its
     // reader memory, so the game thread can give it to another voice.
     std::atomic<std::uint32_t> left{0};
+    // The audio thread sets it to the start number of a voice that waited for a
+    // line of the music (VoiceStart::start_at) when the voice starts.
+    std::atomic<std::uint32_t> released{0};
     // The step of the voice while it is virtual. The game thread writes it
     // with no command, so that the pitch of many virtual voices can change
     // at each update without filling the queue.
@@ -430,6 +435,11 @@ class Mixer {
     // Makes a change of the music that comes now, and gives the next part of a
     // block that has `frame_count` more frames.
     [[nodiscard]] MusicPart next_part(std::uint32_t frame_count) noexcept;
+    // Lets each voice go that waits for a line of the music that comes now. Gives
+    // the frames up to the line that comes next, when it comes in less than
+    // `music_frames` frames, and else this number. The music plays
+    // `music_frames` frames.
+    std::uint32_t start_accents(std::uint32_t music_frames) noexcept;
     // Mixes the voices through the buses into `block`.
     void render_part(float* block, std::uint32_t frame_count) noexcept;
     // Tells the game thread what the music does now.

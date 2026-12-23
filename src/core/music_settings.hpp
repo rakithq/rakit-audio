@@ -28,6 +28,10 @@ constexpr double default_section_fade_seconds = 0.4;
 // of the section that plays, or at once.
 enum class ChangeAt : std::uint8_t { bar, beat, end, now };
 
+// When the sound of an event can start: at once, or at the next line of a grid
+// on the music (docs/adr/0027-interactive-music.md).
+enum class StartAt : std::uint8_t { now, bar, beat, half_beat, quarter_beat };
+
 // The end of the warning "<the sound> has " for a layer that cannot stay with
 // the others.
 constexpr std::string_view other_layer_rate_text =

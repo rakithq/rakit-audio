@@ -8,6 +8,7 @@
 #include "core/effects.hpp"
 #include "core/markers.hpp"
 #include "core/mix_loops.hpp"
+#include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/resampler.hpp"
@@ -134,11 +135,19 @@ Mixer::MusicPart Mixer::next_part(std::uint32_t frame_count) noexcept {
         change_music(false);
         playing = voice_of(music_.playing());
     }
-    if (playing == nullptr || (playing->waits && graph_->is_paused(playing->bus))) {
+    if (playing != nullptr && !(playing->waits && graph_->is_paused(playing->bus))) {
+        part.music_frames = graph_->next_voice_frames(playing->bus, frame_count);
+    }
+    const std::uint32_t accent_frames = start_accents(part.music_frames);
+    if (part.music_frames == 0) {
         return part;
     }
-    part.music_frames = graph_->next_voice_frames(playing->bus, frame_count);
     const NextChange next = music_.next_change();
+    if (accent_frames < std::min<std::uint64_t>(next.frames, part.music_frames)) {
+        part.frames = accent_frames;
+        part.music_frames = accent_frames;
+        return part;
+    }
     if (next.frames > part.music_frames) {
         return part;
     }
@@ -154,6 +163,26 @@ Mixer::MusicPart Mixer::next_part(std::uint32_t frame_count) noexcept {
         }
     }
     return part;
+}
+
+std::uint32_t Mixer::start_accents(std::uint32_t music_frames) noexcept {
+    std::uint32_t next = music_frames;
+    for (VoiceSlot& slot : voices_) {
+        Voice& voice = slot.voice;
+        // A voice in a pause waits for a line after it.
+        if (!voice.active || !voice.held || voice.group != 0 || voice.paused ||
+            graph_->is_paused(voice.bus)) {
+            continue;
+        }
+        const std::uint64_t frames = music_frames > 0 ? music_.frames_to_line(voice.start_at) : 0;
+        if (frames == 0) {
+            voice.held = false;
+            slot.released.store(voice.start_number, std::memory_order_release);
+        } else {
+            next = static_cast<std::uint32_t>(std::min<std::uint64_t>(next, frames));
+        }
+    }
+    return next;
 }
 
 void Mixer::change_music(bool at_end) noexcept {
@@ -532,6 +561,7 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
                                              : start.fade_in_frames;
     // Only the source knows the silence after the end of a short sound.
     const bool decoded = source.kind == SourceKind::decoded && !source.pads;
+    const bool is_held = command.group != 0 || start.start_at != StartAt::now;
     Voice& voice = slot.voice;
     voice = Voice{
         .sound = decoded ? source.decoded : nullptr,
@@ -550,8 +580,9 @@ void Mixer::start(VoiceSlot& slot, const Command& command) noexcept {
         .ramp_frames = fade_in_frames,
         .ramp_left = fade_in_frames,
         .stopping = false,
-        .waits = start.paused || command.group != 0 || graph_->is_paused(start.bus),
-        .held = command.group != 0,
+        .waits = start.paused || is_held || graph_->is_paused(start.bus),
+        .held = is_held,
+        .start_at = start.start_at,
         .group = command.group,
         .paused = start.paused,
         .loop = source.loop,

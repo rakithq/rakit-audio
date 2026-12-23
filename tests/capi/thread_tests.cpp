@@ -237,8 +237,9 @@ std::string music_piece(std::string_view mode, std::string_view volume_db) {
 
 // An event file with an event and a piece for each load mode.
 std::string music_file(std::string_view volume_db) {
-    return "[events.beep]\nsounds = ['music.ogg']\n" + music_piece("stream", volume_db) +
-           music_piece("compressed", volume_db) + music_piece("decoded", volume_db);
+    return "[events.beep]\nsounds = ['music.ogg']\nstart_at = 'half_beat'\n" +
+           music_piece("stream", volume_db) + music_piece("compressed", volume_db) +
+           music_piece("decoded", volume_db);
 }
 
 std::uint64_t steady_nanoseconds(void* /*user_data*/) {

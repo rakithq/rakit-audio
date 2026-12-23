@@ -55,6 +55,8 @@ struct VoicePlan {
     std::uint32_t fade_in_frames = 0;
     PlayRange range;
     LoopExit loop_exit = LoopExit::pass_end;
+    // The voice waits for this line of the music.
+    StartAt start_at = StartAt::now;
     double loop_exit_fade_seconds = 0.0;
     // The index of the bus of the voice in the bus graph.
     std::uint32_t bus = 0;
@@ -168,6 +170,8 @@ struct Instance {
     InstancePhase phase = InstancePhase::free;
     // The start command went to the mixer.
     bool start_sent = false;
+    // Its voice in the mixer waits for a line of the music.
+    bool waits_for_line = false;
     // A stop command waits for the next update, with this fade.
     bool stop_requested = false;
     std::uint32_t fade_frames = 0;
@@ -201,7 +205,8 @@ struct Instance {
     InstanceStart start;
     // Counts the plays, so that a lower number is an older instance.
     std::uint64_t play_number = 0;
-    // The game time when the start command went.
+    // The game time when the start command went, or when the wait for a line of
+    // the music ended.
     double start_time = 0.0;
     // The fade out of the last stop command that went.
     StopFade stop_fade;

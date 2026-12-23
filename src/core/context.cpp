@@ -680,6 +680,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
                     .points = event_settings.loop_points,
                 },
             .loop_exit = event_settings.loop_exit,
+            .start_at = event_settings.start_at,
             .loop_exit_fade_seconds = event_settings.loop_exit_fade_seconds,
             .bus = found_event.bus,
             // A new 3D instance is at 0,0,0 until set_instance_place().

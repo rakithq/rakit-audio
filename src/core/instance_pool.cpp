@@ -640,6 +640,11 @@ void InstancePool::read_voices() noexcept {
             continue;
         }
         const VoiceSlot& slot = voices_[index];
+        if (instance.waits_for_line &&
+            slot.released.load(std::memory_order_acquire) == instance.start_number) {
+            instance.waits_for_line = false;
+            instance.start_time = time_;
+        }
         if (slot.finished.load(std::memory_order_acquire) == instance.start_number) {
             end_instance(static_cast<std::uint32_t>(index));
         } else if (instance.voice == VoiceState::leaving &&
@@ -883,6 +888,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     VoiceStart start = voice_values(instance);
     start.source = *source;
     start.fade_in_frames = plan.fade_in_frames;
+    start.start_at = plan.start_at;
     start.real = real;
     start.paused = instance.paused;
     // A stream reads its markers when it opens.
@@ -910,6 +916,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start_count_ = start_number;
     instance.start_number = start_number;
     instance.start_sent = true;
+    instance.waits_for_line = plan.start_at != StartAt::now;
     instance.sent_paused = instance.paused;
     instance.start_time = time_;
     instance.sent_bus = plan.bus;
@@ -1146,13 +1153,14 @@ bool InstancePool::is_paused(const Instance& instance) const noexcept {
 void InstancePool::find_playing_buses(std::span<bool> playing,
                                       std::span<const float> bus_gains) const noexcept {
     std::ranges::fill(playing, false);
-    // With no music before it, a section that waits starts with the next block.
+    // With no music before it, a section that waits starts with the next block,
+    // and a sound that waits for a line too.
     const bool music_plays = plays_music(started_group_);
     for (const Instance& instance : instances_) {
         if (instance.phase == InstancePhase::playing && instance.start_sent &&
             instance.voice == VoiceState::real && !is_opening(instance) &&
-            !(music_plays && is_waiting(instance)) && !is_paused(instance) &&
-            bus_gains[instance.start.voice.bus] >= quietest_gain) {
+            !(music_plays && (is_waiting(instance) || instance.waits_for_line)) &&
+            !is_paused(instance) && bus_gains[instance.start.voice.bus] >= quietest_gain) {
             playing[instance.start.voice.bus] = true;
         }
     }
@@ -1180,7 +1188,7 @@ float InstancePool::mixer_fade_volume(const Instance& instance) const noexcept {
     if (fade_in_frames == 0) {
         return 1.0F;
     }
-    if (!instance.start_sent) {
+    if (!instance.start_sent || instance.waits_for_line) {
         return 0.0F;
     }
     const double fade_in_seconds = fade_in_frames / sample_rate_;

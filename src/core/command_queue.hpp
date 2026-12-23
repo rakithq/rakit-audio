@@ -3,6 +3,7 @@
 #include "core/bus_value.hpp"
 #include "core/debug_data.hpp"
 #include "core/markers.hpp"
+#include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/spsc_queue.hpp"
@@ -34,6 +35,8 @@ struct VoiceStart {
     float low_pass_hz = 0.0F;
     float high_pass_hz = 0.0F;
     std::uint32_t fade_in_frames = 0;
+    // For start: the voice waits for this line of the music, when music plays.
+    StartAt start_at = StartAt::now;
     // False for a voice that starts virtual: it moves its position on and
     // makes no sound, until make_real.
     bool real = true;

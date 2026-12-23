@@ -32,13 +32,20 @@ struct SectionStart {
     bool plays_once = false;
 };
 
-// The frame of the beat `beat` of a pass of `section`, a whole one, with the
-// same rounding as for the passes of the voices. It is the only step from beats
-// to frames.
-[[nodiscard]] std::uint64_t frame_of_beat(const SectionStart& section, std::uint32_t beat) noexcept;
-// The last line of a grid of `beats` beats up to `frame`, a frame of a pass of
-// `section`: the count of its lines before.
-[[nodiscard]] std::uint32_t line_before(const SectionStart& section, std::uint32_t beats,
+// The shortest time between two lines of a grid is a quarter of a beat.
+constexpr std::uint32_t quarters_per_beat = 4;
+// The frame of the quarter beat `quarter` of a pass of `section`, a whole one,
+// with the same rounding as for the passes of the voices. It is the only step
+// from beats to frames.
+[[nodiscard]] std::uint64_t frame_of_quarter(const SectionStart& section,
+                                             std::uint32_t quarter) noexcept;
+[[nodiscard]] inline std::uint64_t frame_of_beat(const SectionStart& section,
+                                                 std::uint32_t beat) noexcept {
+    return frame_of_quarter(section, beat * quarters_per_beat);
+}
+// The last line of a grid with `quarters` quarter beats between its lines up to
+// `frame`, a frame of a pass of `section`: the count of its lines before.
+[[nodiscard]] std::uint32_t line_before(const SectionStart& section, std::uint32_t quarters,
                                         std::uint64_t frame) noexcept;
 
 // When the music changes next.
@@ -103,6 +110,10 @@ class MusicTimeline {
     void stop() noexcept { playing_ = SectionStart(); }
 
     [[nodiscard]] NextChange next_change() const noexcept;
+    // The output frames up to the next line for a sound that starts at
+    // `start_at`, 0 for a line that comes now. With no music, all sounds start
+    // now.
+    [[nodiscard]] std::uint64_t frames_to_line(StartAt start_at) const noexcept;
     // Makes the section that waits the one that plays, or ends the music when
     // none waits. `at_end` is the one of next_change(). A caller that does not
     // wait for the next change gives false.
@@ -111,10 +122,20 @@ class MusicTimeline {
     void advance(std::uint32_t frames) noexcept;
 
   private:
-    // The beats between two lines where a section with `change_at` can start.
-    [[nodiscard]] std::uint32_t beats_between_lines(ChangeAt change_at) const noexcept;
-    // The place after `frame`, as a 32.32 number of frames.
-    [[nodiscard]] std::uint64_t position_after(std::uint64_t frame) const noexcept;
+    // The quarter beats between two lines where a section with `change_at` can
+    // start.
+    [[nodiscard]] std::uint32_t quarters_between_lines(ChangeAt change_at) const noexcept;
+    // The next line of a grid with `quarters` quarter beats between its lines,
+    // after the place of now.
+    [[nodiscard]] std::uint64_t frame_of_next_line(std::uint32_t quarters) const noexcept;
+    // The first output frame at a line of the grid or after it is on the line.
+    [[nodiscard]] bool is_on_line(std::uint32_t quarters) const noexcept;
+    // The output frames from now to the first one at `target` or after it, a
+    // frame of this pass that comes later.
+    [[nodiscard]] std::uint64_t frames_up_to(std::uint64_t target) const noexcept;
+    // The place after the last line of a grid with `quarters` quarter beats
+    // between its lines, as a 32.32 number of frames.
+    [[nodiscard]] std::uint64_t position_after_line(std::uint32_t quarters) const noexcept;
 
     SectionStart playing_;
     SectionStart waiting_;

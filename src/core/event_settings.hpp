@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/loop_points.hpp"
+#include "core/music_settings.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -76,6 +77,8 @@ struct EventSettings {
     // A random value from the range for each new instance.
     ValueRange volume_db;
     ValueRange pitch_semitones;
+    // A sound with a line of the music here waits for it.
+    StartAt start_at = StartAt::now;
     double fade_in_seconds = 0.0;
     double fade_out_seconds = 0.0;
     // The picked variant plays again with no gap, until the instance stops:
