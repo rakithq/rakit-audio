@@ -154,6 +154,12 @@ std::expected<void, Error> read_param(const TomlValue& table, ParamOwner owner,
     }
     const TomlValue* range = table.find("range");
     const TomlValue* list = table.find("values");
+    if (list != nullptr && owner == ParamOwner::music) {
+        reporter.error(list->key_position,
+                       MessageBuilder().append("a parameter of a piece of music needs 'range': it "
+                                               "cannot have 'values'"));
+        return {};
+    }
     if (range != nullptr && list != nullptr) {
         reporter.error(table.key_position, MessageBuilder()
                                                .append("the parameter '")
@@ -163,16 +169,12 @@ std::expected<void, Error> read_param(const TomlValue& table, ParamOwner owner,
         return {};
     }
     if (range == nullptr && list == nullptr) {
-        reporter.error(table.key_position, MessageBuilder()
-                                               .append("the parameter '")
-                                               .append(table.key)
-                                               .append("' needs 'range' or 'values'"));
-        return {};
-    }
-    if (list != nullptr && owner == ParamOwner::music) {
-        reporter.error(list->key_position,
-                       MessageBuilder().append("a parameter of a piece of music needs 'range': it "
-                                               "cannot have 'values'"));
+        reporter.error(table.key_position,
+                       MessageBuilder()
+                           .append("the parameter '")
+                           .append(table.key)
+                           .append(owner == ParamOwner::music ? "' needs 'range'"
+                                                              : "' needs 'range' or 'values'"));
         return {};
     }
     if (range != nullptr) {

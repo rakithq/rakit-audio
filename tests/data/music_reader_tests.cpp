@@ -422,6 +422,10 @@ TEST_CASE("music reader gives an error for a bad parameter or a bad curve") {
     CHECK(read_piece("bpm = 60\nparams = 1" + sections) == "error 3:10 'params' must be a table\n");
     CHECK(read_piece("bpm = 60\nparams.p = { range = [1, 0] }" + sections) ==
           "error 3:22 the first value of 'range' must be less than the second\n");
+    CHECK(read_piece("bpm = 60\nparams.p = { smoothing = 1 }" + sections) ==
+          "error 3:8 the parameter 'p' needs 'range'\n");
+    CHECK(read_piece("bpm = 60\nparams.p = { range = [0, 1], values = ['a'] }" + sections) ==
+          "error 3:30 a parameter of a piece of music needs 'range': it cannot have 'values'\n");
     CHECK(read_piece("bpm = 60\nparams.p = { values = ['a', 'b'] }" + sections) ==
           "error 3:14 a parameter of a piece of music needs 'range': it cannot have 'values'\n");
     std::string params = "bpm = 60\n";
