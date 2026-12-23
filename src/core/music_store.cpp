@@ -3,7 +3,9 @@
 #include "core/array.hpp"
 #include "core/curves.hpp"
 #include "core/error.hpp"
+#include "core/event_store.hpp"
 #include "core/host_allocator.hpp"
+#include "core/music_settings.hpp"
 #include "core/owned_text.hpp"
 #include "core/param_values.hpp"
 #include "core/parameters.hpp"
@@ -169,11 +171,76 @@ void MusicStore::make_values(Piece& piece, std::span<const EventParam> params,
     piece.changed = true;
 }
 
+namespace {
+
+bool has_same_file(const MusicLayer& layer, const MusicLayer& other) noexcept {
+    return layer.sound->path() == other.sound->path();
+}
+
+std::ptrdiff_t count_same_file(std::span<const MusicLayer> layers,
+                               const MusicLayer& layer) noexcept {
+    return std::ranges::count_if(
+        layers, [&](const MusicLayer& item) noexcept { return has_same_file(layer, item); });
+}
+
+// Finds the layers of a section from before a load, `old_layers`, in its new
+// list `layers`: first by their sound file, and then a layer whose file changed
+// by its place in the list.
+void find_old_layers(std::span<const MusicLayer> old_layers,
+                     std::span<MusicLayer> layers) noexcept {
+    const auto is_free = [&](std::size_t old_index) noexcept {
+        return old_index < old_layers.size() &&
+               std::ranges::none_of(
+                   layers,
+                   [&](const MusicLayer& layer) noexcept { return layer.old_index == old_index; });
+    };
+    // With more or fewer layers of one file than before, the ones at the same
+    // place did not change.
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        MusicLayer& layer = layers[index];
+        if (is_free(index) && has_same_file(old_layers[index], layer) &&
+            count_same_file(old_layers, layer) != count_same_file(layers, layer)) {
+            layer.old_index = static_cast<std::uint32_t>(index);
+        }
+    }
+    // The other ones have the same order as before.
+    for (MusicLayer& layer : layers) {
+        for (std::size_t index = 0; index < old_layers.size() && layer.old_index == no_layer;
+             ++index) {
+            if (is_free(index) && has_same_file(old_layers[index], layer)) {
+                layer.old_index = static_cast<std::uint32_t>(index);
+            }
+        }
+    }
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        if (layers[index].old_index == no_layer && is_free(index)) {
+            layers[index].old_index = static_cast<std::uint32_t>(index);
+        }
+    }
+}
+
+} // namespace
+
+void MusicStore::find_old_sections(const Piece& old_piece, const Piece& piece,
+                                   Fresh& fresh) const noexcept {
+    const std::span<const MusicSection> old_sections = sections(old_piece);
+    for (const MusicSection& section :
+         fresh.sections.span().subspan(piece.first_section, piece.section_count)) {
+        const std::span<MusicLayer> new_layers =
+            fresh.layers.span().subspan(section.first_layer, section.layer_count);
+        const auto old_section = std::ranges::find(old_sections, section.id, &MusicSection::id);
+        if (old_section != old_sections.end()) {
+            find_old_layers(layers(*old_section), new_layers);
+        }
+    }
+}
+
 void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
     for (Piece& piece : fresh.pieces.span()) {
         if (const std::uint32_t found = piece_index_.find(piece.name.view());
             found != decltype(piece_index_)::not_found) {
             make_values(piece, fresh.params.span(), pieces_[found].values);
+            find_old_sections(pieces_[found], piece, fresh);
             release_texts(pieces_[found]);
             pieces_[found] = piece;
         } else {

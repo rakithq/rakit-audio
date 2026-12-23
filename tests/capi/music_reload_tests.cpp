@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using rakit::test::constant_wav;
@@ -107,6 +108,97 @@ TEST_CASE("a layer keeps its sound file when the changed file has the layers in 
     CHECK(playing.context.play() == RKAU_OK);
     playing.context.settle();
     CHECK(near(playing.level(), 1.1));
+}
+
+namespace {
+
+// One event file of a test: a letter for the sound file of each layer, and for
+// each layer that plays the index of its layer in this list, or '-' when it is
+// gone.
+using LayerList = std::pair<std::string_view, std::string_view>;
+
+constexpr double value_of(char file) {
+    // 0.1, 0.2 and 0.3.
+    return 0.1 * static_cast<double>(file - 'a' + 1);
+}
+
+// The volume of the layer `index` in the list number `list`: another one for
+// each layer of a test.
+double volume_of(std::size_t list, std::size_t index) {
+    return -(3.0 * static_cast<double>(list)) - (1.3 * static_cast<double>(index));
+}
+
+// The section with the list number `list`, or another section for no files.
+std::string with_layers(std::string_view files, std::size_t list) {
+    if (files.empty()) {
+        return fight("decoded") + fight_section("other", "a.wav");
+    }
+    std::string layers;
+    for (std::size_t index = 0; index < files.size(); ++index) {
+        layers += "{ sound = '";
+        layers += files[index];
+        layers += ".wav', volume_db = ";
+        layers += std::to_string(volume_of(list, index));
+        layers += " }, ";
+    }
+    return fight("decoded") + calm(layers);
+}
+
+// Plays the first list, loads the other ones, and compares the level after each
+// one. The voices play the files of the first list all the time.
+void check_lists(const std::vector<LayerList>& lists) {
+    MusicContext context;
+    for (const char file : {'a', 'b', 'c'}) {
+        context.add(std::string(1, file) + ".wav", constant_wav(value_of(file), fight_length));
+    }
+    context.add("e.wav", constant_wav(0.0, 0));
+    context.start(with_layers(lists.front().first, 0));
+    static_cast<void>(context.render(480));
+    std::vector<double> volumes(lists.front().second.size());
+    for (std::size_t list = 0; list < lists.size(); ++list) {
+        if (list > 0) {
+            CHECK(context.change("events.toml", with_layers(lists[list].first, list)) == RKAU_OK);
+            context.settle();
+        }
+        double level = 0.0;
+        for (std::size_t layer = 0; layer < volumes.size(); ++layer) {
+            if (const char found = lists[list].second[layer]; found != '-') {
+                volumes[layer] = volume_of(list, static_cast<std::size_t>(found - '0'));
+            }
+            const char file = lists.front().first[layer];
+            level += file == 'e' ? 0.0 : value_of(file) * gain_of(volumes[layer]);
+        }
+        CHECK(near(context.render(480).back(), level));
+    }
+}
+
+} // namespace
+
+TEST_CASE("each layer that plays finds its layer in the changed list") {
+    // Another order, and other files.
+    check_lists({{"ab", "01"}, {"ba", "10"}});
+    check_lists({{"ab", "01"}, {"cb", "01"}});
+    check_lists({{"abc", "012"}, {"cab", "120"}});
+    check_lists({{"ab", "01"}, {"cb", "01"}, {"bc", "10"}});
+    check_lists({{"ab", "01"}, {"ac", "01"}, {"ab", "01"}});
+    // Layers that are gone, and are back.
+    check_lists({{"ab", "01"}, {"b", "-0"}, {"c", "-0"}, {"ca", "10"}});
+    check_lists({{"ab", "01"}, {"a", "0-"}, {"ac", "0-"}});
+    // The same file two or three times.
+    check_lists({{"aa", "01"}, {"ca", "01"}, {"cb", "01"}});
+    check_lists({{"aaa", "012"}, {"aca", "012"}});
+    check_lists({{"ab", "01"}, {"aa", "01"}});
+    check_lists({{"baa", "012"}, {"aab", "201"}});
+    check_lists({{"aa", "01"}, {"a", "0-"}, {"aa", "01"}});
+    // A layer that does not play: an empty file, and one that waits.
+    check_lists({{"ae", "01"}, {"e", "-0"}});
+    check_lists({{"a", "0"}, {"ab", "0"}, {"b", "-"}});
+    // The section is gone and back.
+    check_lists({{"ab", "01"}, {"", "--"}, {"ab", "01"}});
+    check_lists({{"ab", "01"}, {"", "--"}, {"ba", "10"}});
+    check_lists({{"ab", "01"}, {"", "--"}, {"b", "-0"}});
+    check_lists({{"ab", "01"}, {"b", "-0"}, {"", "--"}, {"ab", "01"}});
+    check_lists({{"aa", "01"}, {"", "--"}, {"aa", "01"}});
 }
 
 TEST_CASE("a layer that is gone does not take the place of a later layer") {

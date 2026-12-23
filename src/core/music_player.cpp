@@ -19,7 +19,6 @@
 #include <expected>
 #include <limits>
 #include <span>
-#include <string_view>
 #include <utility>
 
 namespace rakit::audio {
@@ -108,6 +107,7 @@ void MusicPlayer::reload(const MusicStore& store, const MusicState& state,
                          std::uint32_t file) noexcept {
     // The section that waits can have started since the last update.
     follow(state);
+    move_layers(store, file);
     const auto is_changed = [&](const Place& place) noexcept {
         return place != Place() && store.found_piece(place.piece).file == file;
     };
@@ -131,6 +131,48 @@ void MusicPlayer::reload(const MusicStore& store, const MusicState& state,
         // When the mixer started it already, the music does not go back.
         kept_ = Place();
     }
+}
+
+void MusicPlayer::move_layers(const MusicStore& store, std::uint32_t file) const noexcept {
+    // Gives `move` each instance of a section that the file has, and the layers
+    // of the section. The instances of a section that is gone wait for its
+    // return.
+    const auto move_all = [&](const auto& move) noexcept {
+        instances_->change_instances([&](Instance& instance) noexcept {
+            MusicPlace& place = instance.start.music;
+            if (place.piece == 0 || store.found_piece(place.piece).file != file) {
+                return;
+            }
+            if (const std::expected<const MusicSection*, Error> section =
+                    store.section(store.found_piece(place.piece), place.section);
+                section) {
+                const std::span<const MusicLayer> layers = store.layers(**section);
+                const auto layer = move(place, layers);
+                place.layer = layer == layers.end()
+                                  ? no_layer
+                                  : static_cast<std::uint32_t>(layer - layers.begin());
+            }
+        });
+    };
+    move_all([](const MusicPlace& place, std::span<const MusicLayer> layers) noexcept {
+        return place.layer == no_layer
+                   ? layers.end()
+                   : std::ranges::find(layers, place.layer, &MusicLayer::old_index);
+    });
+    // A layer that was gone, alone or with its section, is back when a new layer
+    // has its file.
+    move_all([&](const MusicPlace& place, std::span<const MusicLayer> layers) noexcept {
+        std::uint32_t index = 0;
+        return std::ranges::find_if(layers, [&](const MusicLayer& layer) noexcept {
+            const std::uint32_t here = index++;
+            if (place.layer != no_layer) {
+                return place.layer == here;
+            }
+            return layer.old_index == no_layer &&
+                   hash_name(layer.sound->path()) == place.sound_hash &&
+                   !instances_->plays_layer(place.group, here);
+        });
+    });
 }
 
 void MusicPlayer::step_layers(MusicStore& store, const MusicState& state,
@@ -169,62 +211,21 @@ void MusicPlayer::step_layers(MusicStore& store, const MusicState& state,
     }
 }
 
-namespace {
-
-// The number of layers of `layers` before `layer` with the same sound file.
-std::uint32_t sound_number_of(std::span<const MusicLayer> layers,
-                              const MusicLayer& layer) noexcept {
-    const std::string_view path = layer.sound->path();
-    std::uint32_t number = 0;
-    for (const MusicLayer& other : layers) {
-        if (&other == &layer) {
-            break;
-        }
-        number += other.sound->path() == path ? 1U : 0U;
-    }
-    return number;
-}
-
-} // namespace
-
-const MusicLayer* MusicPlayer::find_layer(std::span<const MusicLayer> layers,
-                                          MusicPlace& place) const noexcept {
-    auto layer = std::ranges::find_if(layers, [&](const MusicLayer& item) noexcept {
-        return hash_name(item.sound->path()) == place.sound_hash &&
-               sound_number_of(layers, item) == place.sound_number;
-    });
-    if (layer == layers.end() && place.layer < layers.size()) {
-        // The layer at its place has another file now, when no other instance
-        // plays that file.
-        const MusicLayer& item = layers[place.layer];
-        if (!instances_->plays_layer(place.group, hash_name(item.sound->path()),
-                                     sound_number_of(layers, item))) {
-            layer = layers.begin() + place.layer;
-        }
-    }
-    if (layer == layers.end()) {
-        // A later layer at its place is not this one.
-        place.layer = MusicPlace::no_layer;
-        return nullptr;
-    }
-    place.layer = static_cast<std::uint32_t>(layer - layers.begin());
-    return &*layer;
-}
-
 void MusicPlayer::take_layer(const MusicStore& store, Instance& instance) const noexcept {
-    MusicPlace& place = instance.start.music;
+    const MusicPlace& place = instance.start.music;
     const Piece& piece = store.found_piece(place.piece);
     const std::expected<const MusicSection*, Error> section = store.section(piece, place.section);
     if (!section) {
         return;
     }
     instance.start.fade_out_frames = frames_of_seconds((*section)->fade_out_seconds, sample_rate_);
-    const MusicLayer* const layer = find_layer(store.layers(**section), place);
-    if (layer == nullptr) {
+    const std::span<const MusicLayer> layers = store.layers(**section);
+    if (place.layer >= layers.size()) {
         return;
     }
-    instance.start.voice.volume_db = piece.volume_db + layer->volume_db;
-    instance.curve = store.curve_values(piece, *layer);
+    const MusicLayer& layer = layers[place.layer];
+    instance.start.voice.volume_db = piece.volume_db + layer.volume_db;
+    instance.curve = store.curve_values(piece, layer);
 }
 
 void MusicPlayer::update(MusicStore& store, const MusicState& state, double seconds) noexcept {
@@ -405,9 +406,8 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                     .piece = play.place.piece,
                     .section = play.place.section,
                     .bus_name_hash = hash_name(piece.bus_name.view()),
-                    .sound_hash = hash_name(layer.sound->path()),
-                    .sound_number = sound_number_of(layers, layer),
                     .layer = static_cast<std::uint32_t>(&layer - layers.data()),
+                    .sound_hash = hash_name(layer.sound->path()),
                 },
         };
         apply_curve_values(start.voice, start.curve);

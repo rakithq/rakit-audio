@@ -32,6 +32,9 @@ struct MusicLayer {
     // `first_curve`.
     std::uint32_t first_curve = 0;
     std::uint32_t curve_count = 0;
+    // Its index in its section before the last load of the event file, or
+    // `no_layer` for a new layer.
+    std::uint32_t old_index = no_layer;
 };
 
 // One section of a piece of music.
@@ -209,6 +212,9 @@ class MusicStore {
     // `old` are the values before it.
     static void make_values(Piece& piece, std::span<const EventParam> params,
                             const InstanceParams& old) noexcept;
+    // Tells the layers of `piece`, a piece of `fresh`, their index in
+    // `old_piece`, the piece with the same name in the store.
+    void find_old_sections(const Piece& old_piece, const Piece& piece, Fresh& fresh) const noexcept;
 
     struct PieceName {
         const Array<Piece>* pieces;

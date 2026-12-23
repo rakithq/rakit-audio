@@ -645,12 +645,14 @@ The music that plays changes too, and it stays on the beat:
   `bars`, `load`, `bus` and `fade_in`. A pass of the same section is not a new
   start.
 
-The library finds a layer that plays by its sound file. So the layers can get
-another order in the event file. When the file of a layer changes, the layer at
-the same place in the list plays its old file on, with the new volume and
-curves. When a section has more than one layer with the same file, only their
-order tells which is which. A layer that is gone plays on with its old volume until the music leaves
-the section, and does not follow the parameters any more.
+The library finds each layer of the old list in the new list by its sound file,
+so the layers can get another order in the event file. A layer whose file is not
+in the new list is the layer at the same place: it plays its old file on, with
+the new volume and curves. When that place has another layer of the old list,
+the layer is gone. A layer that is gone plays on with its old volume until the
+music leaves the section, and does not follow the parameters any more. It is
+back when a later list has a new layer with its file. A layer whose sound file
+does not load does not count in these lists.
 
 See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
 [C API guide](c-api.md#hot-reload).

@@ -101,10 +101,9 @@ class MusicPlayer {
     // Moves the parameter values of the pieces, and changes the layers of each
     // piece that changed.
     void step_layers(MusicStore& store, const MusicState& state, double seconds) const noexcept;
-    // The layer of `layers`, the layers of its section, that the instance at
-    // `place` plays, or null when it is gone. Moves `place` to it.
-    [[nodiscard]] const MusicLayer* find_layer(std::span<const MusicLayer> layers,
-                                               MusicPlace& place) const noexcept;
+    // Gives the instances of the pieces of the event file with the index `file`
+    // the index of their layer after a reload.
+    void move_layers(const MusicStore& store, std::uint32_t file) const noexcept;
     // Gives `instance`, a layer of the music, the volumes of its layer in
     // `store`, and the fade out of its section. A layer that the event file does
     // not have any more keeps its volumes.

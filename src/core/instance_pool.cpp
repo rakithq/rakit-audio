@@ -342,12 +342,11 @@ bool InstancePool::plays_music(std::uint32_t group) const noexcept {
     });
 }
 
-bool InstancePool::plays_layer(std::uint32_t group, std::uint64_t sound_hash,
-                               std::uint32_t sound_number) const noexcept {
+bool InstancePool::plays_layer(std::uint32_t group, std::uint32_t layer) const noexcept {
     return std::ranges::any_of(instances_, [&](const Instance& instance) noexcept {
         const MusicPlace& place = instance.start.music;
         return is_live(instance) && is_music(instance) && place.group == group &&
-               place.sound_hash == sound_hash && place.sound_number == sound_number;
+               place.layer == layer;
     });
 }
 

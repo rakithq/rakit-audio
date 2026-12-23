@@ -18,7 +18,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <span>
 
 namespace rakit::audio {
@@ -104,15 +103,10 @@ struct MusicPlace {
     // The hash (hash_name()) of the bus name of the piece at the start: the
     // piece can get another bus name while it plays.
     std::uint64_t bus_name_hash = 0;
-    // The layer: the hash of the path of its sound file, and the number of
-    // layers with the same file before it in its section. A reload can move the
-    // layer to another place.
-    std::uint64_t sound_hash = 0;
-    std::uint32_t sound_number = 0;
-    // Its index in its section, which finds it when a reload changes its file,
-    // or `no_layer` when it is gone.
-    static constexpr std::uint32_t no_layer = std::numeric_limits<std::uint32_t>::max();
+    // The layer: its index in its section, or `no_layer` after a reload that
+    // took it away, and the hash of the path of the sound file that it plays.
     std::uint32_t layer = no_layer;
+    std::uint64_t sound_hash = 0;
     // The mixer started the group: the player heard it.
     bool started = false;
 };
@@ -320,11 +314,9 @@ class InstancePool {
     // True while an instance of the music group `group` plays or waits for its
     // start, and does not fade out after a stop.
     [[nodiscard]] bool plays_music(std::uint32_t group) const noexcept;
-    // Whether an instance plays, for the music with the number `group`, the
-    // sound file with the hash `sound_hash` that is the number `sound_number`
-    // in its section.
-    [[nodiscard]] bool plays_layer(std::uint32_t group, std::uint64_t sound_hash,
-                                   std::uint32_t sound_number) const noexcept;
+    // Whether an instance plays the layer with the index `layer` for the music
+    // with the number `group`.
+    [[nodiscard]] bool plays_layer(std::uint32_t group, std::uint32_t layer) const noexcept;
     // True while the player hears an instance of the piece of music with the id
     // `piece`: one that plays or fades out, and whose voice did not end since
     // the last update.
