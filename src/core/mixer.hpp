@@ -2,6 +2,7 @@
 
 #include "codec/wav.hpp"
 #include "codec/wav_markers.hpp"
+#include "core/beat_clock.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/debug_data.hpp"
@@ -12,6 +13,7 @@
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
+#include "rakit_audio.h"
 
 #include <array>
 #include <atomic>
@@ -206,15 +208,16 @@ class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps and of the voice value
     // ramps, 1 or more, and `mono_ramp_frames` the one of the change to the
-    // mono output, 1 or more. `markers` is null when the voices give no marker
-    // notifications. The mixer uses `loops` for its whole life.
+    // mono output, 1 or more. `clock` can have no function. `markers` is null when the voices give
+    // no marker notifications. The mixer uses `loops` for its whole life.
     Mixer(const MixLoops& loops, std::span<VoiceSlot> voices, CommandQueue& commands,
           MarkerQueue* markers, std::uint32_t channel_count, std::uint32_t sample_rate,
-          std::uint32_t ramp_frames, std::uint32_t mono_ramp_frames) noexcept
+          std::uint32_t ramp_frames, std::uint32_t mono_ramp_frames,
+          const rkau_clock& clock) noexcept
         : loops_(&loops), voices_(voices), commands_(&commands), markers_(markers),
           channel_count_(channel_count), sample_rate_(sample_rate), ramp_frames_(ramp_frames),
           output_level_(ramp_frames), mono_(mono_ramp_frames),
-          timer_(sample_rate, debug_window_frames(sample_rate)),
+          timer_(sample_rate, debug_window_frames(sample_rate)), beat_clock_(clock, sample_rate),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -223,6 +226,17 @@ class Mixer {
     Mixer& operator=(const Mixer&) = delete;
     Mixer(Mixer&&) = delete;
     Mixer& operator=(Mixer&&) = delete;
+
+    // The host asks for `frame_count` frames, 1 or more: the next blocks.
+    void start_call(std::uint32_t frame_count) noexcept {
+        timer_.start();
+        beat_clock_.start_call(frame_count);
+    }
+    // The last block of the call is done.
+    void finish_call(std::uint32_t frame_count) noexcept {
+        beat_clock_.finish_call(graph_->delay_frames());
+        timer_.finish(frame_count);
+    }
 
     // Applies the commands that came, then mixes all voices through the
     // buses into `block`, which has `frame_count` frames of silence, at most
@@ -251,10 +265,9 @@ class Mixer {
         };
     }
 
-    // The render times. The audio thread measures each render call with it,
-    // and the game thread reads them.
-    [[nodiscard]] RenderTimer& timer() noexcept { return timer_; }
+    // The render times and the beat, for the game thread.
     [[nodiscard]] const RenderTimer& timer() const noexcept { return timer_; }
+    [[nodiscard]] const BeatClock& beat_clock() const noexcept { return beat_clock_; }
 
     // The bus graphs that the mixer took from set_bus_graph commands, since
     // the context was made. Any thread can read it. The mixer does not use the
@@ -475,6 +488,7 @@ class Mixer {
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
     RenderTimer timer_;
+    BeatClock beat_clock_;
     // The meter of the bus levels, or null when they are off.
     BusMeter* meter_ = nullptr;
     // The sections of the music, and their state for the game thread

@@ -1,4 +1,5 @@
 #include "core/context.hpp"
+#include "core/beat_clock.hpp"
 
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
@@ -324,7 +325,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
       mixer_(best_mix_loops(), pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames(),
-             ramp_frames_of(mono_ramp_seconds, settings.sample_rate)),
+             ramp_frames_of(mono_ramp_seconds, settings.sample_rate), settings.clock),
       streams_(settings.streams),
       sources_(
           SourceMemory{
@@ -1001,6 +1002,18 @@ std::expected<void, Error> Context::stop_music(float fade_seconds) noexcept {
     return {};
 }
 
+std::expected<HeardBeat, Error> Context::heard_beat(std::uint64_t time) const noexcept {
+    const BeatClock& clock = mixer_.beat_clock();
+    if (!clock.has_clock()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    HeardBeat heard = clock.beat_at(time, output_delay_seconds_);
+    if (heard.next_section == 0) {
+        heard.next_section = music_.waiting_section(heard.last_group);
+    }
+    return heard;
+}
+
 std::expected<void, Error> Context::set_music_param(std::uint32_t music, std::uint32_t param,
                                                     double value) noexcept {
     if (in_host_call()) {
@@ -1133,7 +1146,7 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
     // be too large for size_t, also when size_t has 32 bits.
     const std::size_t channels = settings_.channel_count;
     const std::uint32_t total_frames = frame_count;
-    mixer_.timer().start();
+    mixer_.start_call(total_frames);
     while (frame_count > 0) {
         const std::uint32_t frames = std::min(frame_count, block_frames);
         const std::span<float> block(out_frames, frames * channels);
@@ -1142,7 +1155,7 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
         out_frames += block.size();
         frame_count -= frames;
     }
-    mixer_.timer().finish(total_frames);
+    mixer_.finish_call(total_frames);
 }
 
 void Context::report_stream(void* user_data, std::string_view path,

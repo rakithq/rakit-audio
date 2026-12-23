@@ -59,6 +59,7 @@ add_library(rakit_audio_core OBJECT
     src/codec/mdct_sse2.cpp
     src/codec/wav.cpp
     src/codec/wav_markers.cpp
+    src/core/beat_clock.cpp
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp

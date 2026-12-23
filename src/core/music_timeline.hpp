@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/music_settings.hpp"
+#include "core/resampler.hpp"
 
 #include <cstdint>
 
@@ -13,6 +14,8 @@ namespace rakit::audio {
 struct SectionStart {
     // The number of its play (MusicPlace::group), never 0.
     std::uint32_t group = 0;
+    // The id of the section.
+    std::uint32_t section = 0;
     // The step of its voices for each output frame, as a 32.32 fixed-point
     // number of frames of its sound files, and the rate of these.
     std::uint64_t step = 0;
@@ -78,6 +81,15 @@ class MusicTimeline {
     // The group that plays, and the one that waits for its start, or 0.
     [[nodiscard]] std::uint32_t playing() const noexcept { return playing_.group; }
     [[nodiscard]] std::uint32_t waiting() const noexcept { return waiting_.group; }
+
+    // The section that plays, whose group is 0 with no music, and its place: a
+    // frame of its sound files.
+    [[nodiscard]] const SectionStart& section() const noexcept { return playing_; }
+    [[nodiscard]] double position() const noexcept {
+        return static_cast<double>(frame_) +
+               (static_cast<double>(fraction_) /
+                static_cast<double>(std::uint64_t{1} << position_fraction_bits));
+    }
 
     // Lets `section` wait for its start, in place of the one that waited.
     void wait_for(const SectionStart& section) noexcept { waiting_ = section; }

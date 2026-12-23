@@ -167,6 +167,7 @@ fields that a game sets most:
 | `max_instances` | The most instances, with a voice or virtual. | 256 |
 | `random_seed` | The seed of the random values. | A fixed seed. |
 | `speed_of_sound` | For the Doppler pitch, in game units per second. | 343 |
+| `clock` | The clock of the input events, for [the beat of the music](#the-beat). | No beat. |
 
 The other fields set the sizes of the command queue, the streams, the Ogg
 Vorbis decoders and the marker queue; the header tells each one.
@@ -193,6 +194,7 @@ Vorbis decoders and the marker queue; the header tells each one.
     desc.streams.close = stream_close;
     desc.max_voices = 32;
     desc.random_seed = 7;
+    check(rkau_desktop_clock_get(&desc.clock), "rkau_desktop_clock_get");
 
     rkau_context* context = NULL;
     check(rkau_context_create(&desc, &context), "rkau_context_create");
@@ -436,6 +438,91 @@ gives a warning when its event file loads.
 
 The music gives no notifications. A pause of its bus and `rkau_bus_stop_all`
 work for it as for all sounds.
+
+### The beat
+
+`rkau_music_get_beat` tells where the music is that the player hears at a time:
+the section, the bar, the beat, and the time from the nearest beat. A game can
+give more points for a button press on the beat, or let a light pulse with the
+music.
+
+The game gives the context a clock (`rkau_context_desc.clock`), and then asks
+with times of the same clock. Take the clock that gives the times of the input
+events: for SDL3, it is the one from `rkau_sdl3_get_clock`. Give the time of the
+event (`event.gbutton.timestamp`), and not the time at which the game reads it,
+which is some milliseconds later:
+
+<!-- example: tests/docs/guide.c#beat -->
+```c
+/* True when the player pressed a button on the beat: at most 80 ms before or
+ * after it. `press_time` is the time of the input event. */
+static bool is_on_beat(const rkau_context* context, uint64_t press_time) {
+    rkau_music_beat beat;
+    memset(&beat, 0, sizeof(beat));
+    beat.struct_size = sizeof(beat);
+    check(rkau_music_get_beat(context, press_time, &beat), "rkau_music_get_beat");
+    return beat.is_playing != 0 && fabs(beat.seconds_from_beat) <= 0.08;
+}
+```
+
+For a picture that moves with the music, give the time of now and use
+`beat_fraction`, which goes from 0 to 1 in each beat. `next_section` tells which
+section comes next, so a game can show a change before the player hears it. In a
+pause of its bus the music waits, and the beat too: `is_playing` is 0, and the
+other fields keep the place. With no clock, only this function gives an error.
+
+The audio device asks for its frames a little early or late. The library takes
+the average of these times, so the beat moves smoothly. When the calls of
+`rkau_context_render` come up to 10 ms early or late, the beat is less than 3 ms
+wrong, from about two seconds after the first call on. After a break of the
+device, it starts a new average.
+
+### The delay of the output
+
+The player hears a frame some time after `rkau_context_render` made it: the
+device has a buffer, and a TV or wireless headphones add more. The beat is
+only right when the context knows this time. `rkau_context_set_output_delay`
+sets it, from 0 to 1 second. It is the sum of two parts:
+
+- The delay of the device. `rkau_sdl3_device_get_delay` gives an estimate.
+- The correction of the player, for all that the game cannot know. A game where
+  the beat counts needs a small test in its settings.
+
+The steps of such a test:
+
+1. Play a piece of music with a slow and clear beat, for example a click at 75
+   beats per minute. With a faster beat, a long delay can look like the next
+   beat: the test can find a delay of up to half a beat, which is 0.4 seconds
+   here.
+2. Set the delay of the device, or the one from the last test.
+3. Ask the player to listen, to not look at the screen, and to press a button on
+   each beat, 16 times.
+4. For each press, keep the `seconds_from_beat` of its time.
+5. Add the middle one of these values to the delay. The middle value is better
+   than the average, because one missed beat does not change it.
+6. Save the difference between the result and the delay of the device in the
+   settings of the game. The library does not save it.
+
+<!-- example: tests/docs/guide.c#calibration -->
+```c
+static int compare_seconds(const void* first, const void* second) {
+    const double a = *(const double*)first;
+    const double b = *(const double*)second;
+    return (a > b) - (a < b);
+}
+
+/* Gives the output delay after the test: `delay` is the one during the test,
+ * and `presses` has the seconds_from_beat of each press. */
+static float corrected_delay(float delay, double* presses, size_t count) {
+    qsort(presses, count, sizeof(presses[0]), compare_seconds);
+    const float corrected = delay + (float)presses[count / 2];
+    return fminf(fmaxf(corrected, 0.0f), RKAU_MAX_OUTPUT_DELAY);
+}
+```
+
+The correction also has the delay of the button itself, for example of a
+wireless controller, so the same value is right for the presses in the game. It
+is a little wrong for a light on the screen, which has no button.
 
 ## Notifications
 
@@ -825,5 +912,10 @@ device of SDL3. The game calls `SDL_Init` with `SDL_INIT_AUDIO` first.
   default device changes, for example to headphones, the sound moves there.
 - `rkau_sdl3_device_close` stops and closes the device. Call it before
   `rkau_context_destroy`.
+- `rkau_sdl3_get_clock` gives the clock of the input events of SDL3, for
+  `rkau_context_desc.clock` ([the beat](#the-beat)).
+- `rkau_sdl3_device_get_delay` gives an estimate of the delay of the device, for
+  `rkau_context_set_output_delay`. It is the time of one buffer: SDL3 does not
+  know what the system adds after it.
 
 [Getting started](getting-started.md#the-first-sound) has a full program.

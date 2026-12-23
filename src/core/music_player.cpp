@@ -73,6 +73,14 @@ bool MusicPlayer::has_room(const MusicStore& store, const MusicSection& section)
     return instances_->has_room_for_music(needs_of(store.layers(section)), true);
 }
 
+std::uint32_t MusicPlayer::waiting_section(std::uint32_t started) const noexcept {
+    if (wanted_ != Place()) {
+        // The game took the section that waits back, or wants another one.
+        return plays(current_, wanted_) ? 0 : wanted_.section;
+    }
+    return next_.group != started && plays(next_, next_.place) ? next_.place.section : 0;
+}
+
 void MusicPlayer::cancel_next() noexcept {
     if (next_.group != 0) {
         instances_->cancel_music(std::exchange(next_, Play()).group);
@@ -358,6 +366,7 @@ std::expected<void, Error> MusicPlayer::open(const MusicStore& store, const Plac
     }
     instances_->open_music(SectionStart{
         .group = next_.group,
+        .section = place.section,
         .bars = (*section)->bars,
         .beats_per_bar = (*section)->beats_per_bar,
         .bpm = (*section)->bpm,

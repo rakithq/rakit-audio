@@ -1,6 +1,7 @@
 #include "rakit_audio.h"
 
 #include "capi/capi.hpp"
+#include "core/beat_clock.hpp"
 #include "core/error.hpp"
 
 #include <cstddef>
@@ -9,8 +10,17 @@
 #include <string_view>
 
 using rakit::audio::Error;
+using rakit::audio::HeardBeat;
 using rakit::audio::capi::from_handle;
 using rakit::audio::capi::to_result;
+using rakit::audio::capi::write_output;
+
+namespace {
+
+// The size of rkau_music_beat in the first version.
+constexpr std::size_t music_beat_first_size = sizeof(rkau_music_beat);
+
+} // namespace
 
 extern "C" rkau_result rkau_music_find(rkau_context* context, const char* name,
                                        std::size_t name_length, rkau_music_id* out_music) {
@@ -74,4 +84,27 @@ extern "C" rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id
     const std::expected<void, Error> set =
         from_handle(context)->set_music_param(music, param, static_cast<double>(value));
     return set ? RKAU_OK : to_result(set.error());
+}
+
+extern "C" rkau_result rkau_music_get_beat(const rkau_context* context, std::uint64_t time,
+                                           rkau_music_beat* out_beat) {
+    return write_output(out_beat, music_beat_first_size, [&](rkau_music_beat& beat) -> rkau_result {
+        if (context == nullptr) {
+            return RKAU_ERROR_INVALID_ARGUMENT;
+        }
+        const std::expected<HeardBeat, Error> heard = from_handle(context)->heard_beat(time);
+        if (!heard) {
+            return to_result(heard.error());
+        }
+        beat.is_playing = heard->plays ? 1U : 0U;
+        beat.section = heard->section;
+        beat.next_section = heard->next_section;
+        beat.bar = heard->bar;
+        beat.beat = heard->beat;
+        beat.beats_per_bar = heard->beats_per_bar;
+        beat.beat_fraction = static_cast<float>(heard->beat_fraction);
+        beat.seconds_from_beat = heard->seconds_from_beat;
+        beat.bpm = heard->bpm;
+        return RKAU_OK;
+    });
 }

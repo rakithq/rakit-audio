@@ -118,11 +118,19 @@ are part of the event files, and composers cut their files by these rules.
 21. `rkau_music_get_beat` gives the beat that the player hears at a time of a
     clock of the host. The context gets the clock from the host, because the
     game must use the same one for its input. With no clock, only this function
-    does not work.
+    does not work. Each render call reads the clock once. The library puts a
+    straight line through the times of the calls, because a device asks a little
+    early or late: with calls up to 10 ms early or late, the beat is less than 3
+    ms wrong. The line has the slope of the sample rate, and each call moves it
+    by a small part. When a call is more than 50 ms away from it, the device had
+    a break, and a new line starts.
 22. The game asks for the beat. A notification for each beat would come when
     the mixer makes it, before the player hears it.
 23. `rkau_context_set_output_delay` sets the time between the mix and the ear.
-    The host knows the device, and the player can correct the rest.
+    The host knows the device, and the player can correct the rest. The library
+    adds the look-ahead of the limiter itself. The audio thread keeps the last
+    32 places where the music started, stopped, paused or changed, so the beat
+    is right while the player still hears the old section.
 24. A sound event with the key `start_at` starts at the next `bar`, `beat`,
     `half_beat` or `quarter_beat` of the music. With no music, or with `now`,
     it starts at once.

@@ -161,6 +161,7 @@ rakit_add_test(rakit_audio_capi_tests
         capi/mix_effects_tests.cpp
         capi/mix_tests.cpp
         capi/mono_tests.cpp
+        capi/music_beat_tests.cpp
         capi/music_change_tests.cpp
         capi/music_next_tests.cpp
         capi/music_param_tests.cpp
@@ -294,6 +295,7 @@ rakit_add_test(rakit_audio_module_tests
         codec/file_loop_tests.cpp
         codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
+        core/beat_clock_tests.cpp
         core/debug_data_tests.cpp
         core/effects_tests.cpp
         core/mix_loops_tests.cpp

@@ -100,6 +100,10 @@ _Avoid_: Tick, pulse
 A group of beats, 4 by default. The length of a section is a number of bars.
 _Avoid_: Measure
 
+**Output delay**:
+The time from the render call that makes a frame to the moment when the player hears it. The beat that the player hears is the one of that much earlier.
+_Avoid_: Latency, lag, offset
+
 ### Mix
 
 **Voice**:

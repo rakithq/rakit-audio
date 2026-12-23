@@ -45,24 +45,15 @@ enum {
 };
 
 /**
- * @brief A clock for the render times.
+ * @brief A clock for the render times: the same struct as rkau_clock, so one
+ * clock can do both. For the render times, the library calls it twice in each
+ * rkau_context_render.
  *
- * The audio thread can call a clock some time after the update that turns
- * the render times off or gives a new clock, so `now` and `user_data` must
- * stay valid until rkau_context_destroy.
- *
- * This struct is frozen: it never changes, so it has no struct_size.
+ * The audio thread can call it some time after the update that turns the
+ * render times off or gives a new clock, so `now` and `user_data` must stay
+ * valid until rkau_context_destroy.
  */
-typedef struct rkau_debug_clock {
-    /** @brief A value that the library gives back to `now`. */
-    void* user_data;
-    /**
-     * @brief Gives the time of now in nanoseconds, from any start, never
-     * less than at the last call. The library calls it on the audio thread,
-     * twice in each rkau_context_render, so it must not wait or allocate.
-     */
-    uint64_t (*now)(void* user_data);
-} rkau_debug_clock;
+typedef struct rkau_debug_clock rkau_debug_clock;
 
 /**
  * @brief The settings of the debug data on the audio thread.
