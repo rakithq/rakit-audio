@@ -116,6 +116,37 @@ RKAU_SDL3_API rkau_result rkau_sdl3_device_open(rkau_context* context, uint32_t 
  */
 RKAU_SDL3_API rkau_result rkau_sdl3_device_close(rkau_sdl3_device* device);
 
+/**
+ * @brief Gives the clock of SDL3 (SDL_GetTicksNS) for rkau_context_desc.clock.
+ * SDL3 gives each input event the time of this clock, so a game can give the
+ * `timestamp` of an event to rkau_music_get_beat. Its `now` function is safe on
+ * the audio thread.
+ *
+ * @param out_clock Gets the clock.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_SDL3_API rkau_result rkau_sdl3_get_clock(rkau_clock* out_clock);
+
+/**
+ * @brief Gives an estimate of the time from the call for a frame to the moment
+ * when the player hears it, for rkau_context_set_output_delay.
+ *
+ * It is the time of one buffer of the device, because SDL3 knows no more: the
+ * sound server of the system, a TV or wireless headphones can add much more. So
+ * a game where the beat counts also needs the correction of the player
+ * (docs/c-api.md). The estimate can change when the default device changes: get
+ * it again after SDL_EVENT_AUDIO_DEVICE_ADDED, SDL_EVENT_AUDIO_DEVICE_REMOVED
+ * and SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED.
+ *
+ * @param device The device.
+ * @param out_seconds Gets the delay, from 0 to RKAU_MAX_OUTPUT_DELAY, or 0 on
+ * failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also after SDL_Quit) or
+ * RKAU_SDL3_ERROR_DEVICE.
+ */
+RKAU_SDL3_API rkau_result rkau_sdl3_device_get_delay(const rkau_sdl3_device* device,
+                                                     float* out_seconds);
+
 #ifdef __cplusplus
 }
 #endif

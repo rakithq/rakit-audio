@@ -41,8 +41,9 @@ context:
 - The stream interface runs in `rkau_event_file_load`, `rkau_file_changed`,
   `rkau_context_update` and `rkau_context_destroy`.
 
-Two exceptions run on the audio thread, in `rkau_context_render`: the debug
-clock (`rkau_debug_clock`) and the audio functions of plug-ins (see
+Two exceptions run on the audio thread, in `rkau_context_render`: the clocks
+(`rkau_context_desc.clock` and the one of the debug tools) and the audio
+functions of plug-ins (see
 [plug-ins on the audio thread](#plug-ins-on-the-audio-thread)). They must
 not wait or allocate.
 
@@ -52,8 +53,8 @@ A callback must not call a function that would change what the call does:
 - The notification callback can play and stop sounds, but cannot update,
   load or destroy. A play in it starts at the next update.
 - The stream interface can call the functions that only read, and
-  `rkau_bus_set_paused`, `rkau_bus_set_volume`, `rkau_snapshot_set_active`
-  and `rkau_context_set_mono`. A play, a stop (also of the music), an end of a loop, a
+  `rkau_bus_set_paused`, `rkau_bus_set_volume`, `rkau_snapshot_set_active`,
+  `rkau_context_set_mono` and `rkau_context_set_output_delay`. A play, a stop (also of the music), an end of a loop, a
   pause of an instance, a load, an update or a destroy from it gives
   `RKAU_ERROR_INVALID_ARGUMENT`.
 - Plug-in callbacks get no context, and a call that loads, plays, stops,

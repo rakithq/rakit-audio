@@ -235,10 +235,15 @@ class BusGraph {
     // replaces, has too, and moves from its values to the ones of this graph.
     void take_state(const BusGraph& old) noexcept;
 
+    // The frames that the output comes later than the voices: the look-ahead of
+    // the limiter.
+    [[nodiscard]] std::uint32_t delay_frames() const noexcept {
+        return limiter_ != nullptr ? limiter_->delay_frames() : 0;
+    }
     // The frames that this graph gives its sound later than `old`: the
     // look-ahead of a new limiter, which is silence at first.
     [[nodiscard]] std::uint32_t added_delay(const BusGraph& old) const noexcept {
-        return limiter_ != nullptr && old.limiter_ == nullptr ? limiter_->delay_frames() : 0;
+        return old.limiter_ == nullptr ? delay_frames() : 0;
     }
 
     // Starts a block of `frame_count` frames: `out` is the output, with

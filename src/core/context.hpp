@@ -1,6 +1,7 @@
 #pragma once
 
 #include "codec/vorbis.hpp"
+#include "core/beat_clock.hpp"
 #include "core/bus_meter.hpp"
 #include "core/command_queue.hpp"
 #include "core/debug_data.hpp"
@@ -57,6 +58,8 @@ struct ContextSettings {
     std::uint32_t max_stream_markers = 0;
     // In units of the game per second, more than 0.
     double speed_of_sound = static_cast<double>(RKAU_DEFAULT_SPEED_OF_SOUND);
+    // The clock for the beat of the music, or one with no function.
+    rkau_clock clock{};
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -154,6 +157,9 @@ class Context {
             mono_changed_ = true;
         }
     }
+    // Game thread: sets the time from the render call of a frame to the ear of
+    // the player (rkau_context_set_output_delay).
+    void set_output_delay(double seconds) noexcept { output_delay_seconds_ = seconds; }
     [[nodiscard]] std::uint32_t channel_count() const noexcept { return settings_.channel_count; }
     // The render times of the last render call and the last complete window.
     [[nodiscard]] RenderTimes render_times() const noexcept { return mixer_.timer().times(); }
@@ -227,6 +233,9 @@ class Context {
     [[nodiscard]] std::expected<void, Error> play_music(std::uint32_t music,
                                                         std::uint32_t section) noexcept;
     [[nodiscard]] std::expected<void, Error> stop_music(float fade_seconds) noexcept;
+    // Game thread: the beat that the player hears at `time` of the clock of the
+    // host (rkau_music_get_beat). Error::invalid_argument with no clock.
+    [[nodiscard]] std::expected<HeardBeat, Error> heard_beat(std::uint64_t time) const noexcept;
     // Game thread: sets a parameter of a piece of music (rkau_music_set_param).
     [[nodiscard]] std::expected<void, Error>
     set_music_param(std::uint32_t music, std::uint32_t param, double value) noexcept;
@@ -431,6 +440,7 @@ class Context {
     SourcePool sources_;
     InstancePool instances_;
     MusicPlayer music_;
+    double output_delay_seconds_ = 0.0;
     EventStore events_;
     Random random_;
     // The path of the file that the diagnostics are about, during a load.

@@ -3,6 +3,7 @@
 // write is in progress.
 #include "core/debug_data.hpp"
 #include "core/memory_meter.hpp"
+#include "core/published_words.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 #include "test_host.hpp"

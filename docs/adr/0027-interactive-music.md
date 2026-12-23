@@ -118,11 +118,35 @@ are part of the event files, and composers cut their files by these rules.
 21. `rkau_music_get_beat` gives the beat that the player hears at a time of a
     clock of the host. The context gets the clock from the host, because the
     game must use the same one for its input. With no clock, only this function
-    does not work.
+    does not work. The library puts a straight line through the times of the
+    render calls, because a device asks a little early or late: with calls of
+    10 ms or more, up to 10 ms early or late and spread evenly, the beat is
+    less than 3 ms wrong. The line has the slope of the sample rate, and each
+    call moves it by a small part. A call that comes right after the end of the
+    one before it does not count: the device takes one buffer in some calls. So
+    each render call reads the clock at its start and at its end.
+
+    After a break of the device, the calls are away from the line to one side.
+    A new line starts after two calls that are more than 50 ms away, or after 16
+    calls or more that are further away than chance tells. One late call is no
+    break when the calls after it get near the line again, each in half the time
+    that its frames play or less: the device had enough frames for that time.
+    Calls that come later and then sooner again in five seconds are a slow wave.
+    After it, a change that is not more than 50 ms and not more than about two
+    times the wave starts no new line. The line then needs some seconds for it,
+    or up to 20 seconds with calls of 4096 frames. This limit goes away slowly
+    over the next 1024 calls. The last four lines stay, so the frames from before
+    a break keep their beat.
+
+    The answer also has the section that waits for its start, so that a game
+    can show the change before the player hears it.
 22. The game asks for the beat. A notification for each beat would come when
     the mixer makes it, before the player hears it.
 23. `rkau_context_set_output_delay` sets the time between the mix and the ear.
-    The host knows the device, and the player can correct the rest.
+    The host knows the device, and the player can correct the rest. The library
+    adds the look-ahead of the limiter itself. The audio thread keeps the last
+    32 places where the music started, stopped, paused or changed, so the beat
+    is right while the player still hears the old section.
 24. A sound event with the key `start_at` starts at the next `bar`, `beat`,
     `half_beat` or `quarter_beat` of the music. With no music, or with `now`,
     it starts at once.

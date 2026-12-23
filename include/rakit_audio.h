@@ -269,7 +269,7 @@ typedef struct rkau_stream_request rkau_stream_request;
  * context that only read, such as rkau_event_find and rkau_instance_get_state,
  * and rkau_bus_set_paused, rkau_bus_set_volume, rkau_snapshot_set_active and
  * rkau_context_set_mono (the change goes to the audio thread at the next
- * rkau_context_update).
+ * rkau_context_update), and rkau_context_set_output_delay.
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_event_play_at,
  * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused,
@@ -558,6 +558,27 @@ typedef struct rkau_context rkau_context;
 #define RKAU_MAX_DECODER_MEMORY_SIZE 67108864u
 /** @brief The speed of sound that 0 in rkau_context_desc gives. */
 #define RKAU_DEFAULT_SPEED_OF_SOUND 343.0f
+/** @brief The longest time for rkau_context_set_output_delay, in seconds. */
+#define RKAU_MAX_OUTPUT_DELAY 1.0f
+
+/**
+ * @brief A clock of the host. The debug tools of rakit_audio_debug.h use the
+ * same struct with the name rkau_debug_clock.
+ *
+ * `now` and `user_data` must stay valid until rkau_context_destroy.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_debug_clock {
+    /** @brief A value that the library gives back to `now`. */
+    void* user_data;
+    /**
+     * @brief Gives the time of now in nanoseconds, from any start, never
+     * less than at the last call. The library calls it on the audio thread,
+     * in rkau_context_render, so it must not wait or allocate.
+     */
+    uint64_t (*now)(void* user_data);
+} rkau_clock;
 
 /**
  * @brief The settings for a new context.
@@ -713,6 +734,14 @@ typedef struct rkau_context_desc {
      * second).
      */
     float speed_of_sound;
+    /**
+     * @brief The clock for rkau_music_get_beat: the one that gives the times
+     * of the input events of the game, for example the one from
+     * rkau_sdl3_get_clock. The library reads it at the start and at the end
+     * of each rkau_context_render. All zero: rkau_music_get_beat gives an error, and
+     * all else works.
+     */
+    rkau_clock clock;
 } rkau_context_desc;
 
 /**
@@ -831,6 +860,23 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  * 0 and 1).
  */
 RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono);
+
+/**
+ * @brief Sets the time from the rkau_context_render call that asks for a
+ * frame to the moment when the player hears it. rkau_music_get_beat needs it,
+ * and the sound does not change.
+ *
+ * It is the sum of the delay of the audio device, which the host knows, and a
+ * correction that the player finds with a test in the settings of the game:
+ * wireless headphones can add 0.2 seconds. docs/c-api.md has the steps of such
+ * a test. It works at once. It is 0 in a new context, and the library does not
+ * save it.
+ *
+ * @param context The context.
+ * @param seconds The delay, from 0 to RKAU_MAX_OUTPUT_DELAY.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_API rkau_result rkau_context_set_output_delay(rkau_context* context, float seconds);
 
 /* ------------------------------------------------------------------------
  * Events
@@ -1812,6 +1858,81 @@ RKAU_API rkau_result rkau_music_stop(rkau_context* context, float fade_seconds);
  */
 RKAU_API rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id music,
                                           rkau_param_id param, float value);
+
+/**
+ * @brief The beat of the music that the player hears at one time
+ * (rkau_music_get_beat).
+ *
+ * Set struct_size to sizeof(rkau_music_beat) before the call.
+ */
+typedef struct rkau_music_beat {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief 1 while the player hears music, and 0 with no music, while its
+     * bus is paused, and from the start of the fade of a stop on.
+     */
+    uint32_t is_playing;
+    /**
+     * @brief The section that the player hears, or 0 with no music: then all
+     * fields after next_section are 0 too. In a pause, they keep the place
+     * where the music waits.
+     */
+    rkau_music_section_id section;
+    /**
+     * @brief The section that waits for its start, or 0: the one of the last
+     * rkau_music_play, or the `next` of the section, which waits from the next
+     * rkau_context_update on when the pools have room for it. It is there until
+     * the player hears its first beat.
+     */
+    rkau_music_section_id next_section;
+    /** @brief The bar in the section, from 1. */
+    uint32_t bar;
+    /** @brief The beat in the bar, from 1. */
+    uint32_t beat;
+    /** @brief The beats of each bar of the section. */
+    uint32_t beats_per_bar;
+    /**
+     * @brief The part of the beat that is over, from 0 to 1: for example for a
+     * light that pulses with the music.
+     */
+    float beat_fraction;
+    /**
+     * @brief The time in seconds from the nearest beat: less than 0 before it,
+     * and more than 0 after it.
+     */
+    double seconds_from_beat;
+    /** @brief The beats per minute that the player hears now. */
+    double bpm;
+} rkau_music_beat;
+
+/**
+ * @brief Gives the beat of the music that the player hears at a time of the
+ * clock of the context (rkau_context_desc.clock): for example, whether the
+ * player pressed a button on the beat.
+ *
+ * Give it the time of the input event, and not the time of now: the game reads
+ * the event some milliseconds after the press. The time can be up to one second
+ * old. For a picture that moves with the beat, give the time of now. A later
+ * time gives the beat as if nothing changes until then.
+ *
+ * The beat comes from the frames that the mixer made and from the times at
+ * which the host asked for them, so it stays with the sound also when the game
+ * runs slow. The library takes the average of these times: when calls of 10 ms
+ * or more come up to 10 ms early or late, spread evenly, the beat is less than
+ * 3 ms wrong, from about two seconds after the first call or a break of the
+ * device on. The time to the ear of the player is the
+ * one of rkau_context_set_output_delay.
+ *
+ * @param context The context.
+ * @param time A time of the clock of the context, in nanoseconds.
+ * @param out_beat Gets the beat. On failure, all fields after struct_size are
+ * 0.
+ * @return RKAU_OK (also with no music), or RKAU_ERROR_INVALID_ARGUMENT (also
+ * for a context with no clock) or RKAU_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKAU_API rkau_result rkau_music_get_beat(const rkau_context* context, uint64_t time,
+                                         rkau_music_beat* out_beat);
 
 /* ------------------------------------------------------------------------
  * Hot reload

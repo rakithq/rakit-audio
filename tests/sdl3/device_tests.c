@@ -296,6 +296,44 @@ static void test_two_devices_render_two_contexts(void) {
     rkau_context_destroy(second);
 }
 
+/* The clock is the one of the input events of SDL3. */
+static void test_clock_is_the_clock_of_sdl3(void) {
+    rkau_clock clock;
+    memset(&clock, 0, sizeof(clock));
+    CHECK(rkau_sdl3_get_clock(NULL) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(rkau_sdl3_get_clock(&clock) == RKAU_OK);
+    CHECK(clock.now != NULL);
+    if (clock.now == NULL) {
+        return;
+    }
+    const uint64_t before = SDL_GetTicksNS();
+    const uint64_t now = clock.now(clock.user_data);
+    CHECK(before <= now && now <= SDL_GetTicksNS());
+}
+
+/* The delay is one buffer of the device. */
+static void test_delay_is_one_buffer(void) {
+    rkau_context* context = make_context(48000, 2);
+    CHECK(context != NULL);
+    rkau_sdl3_device* device = NULL;
+    CHECK(rkau_sdl3_device_open(context, 48000, 2, &device) == RKAU_OK);
+    SDL_AudioSpec spec;
+    SDL_zero(spec);
+    int frames = 0;
+    CHECK(SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &frames));
+    float delay = -1.0f;
+    CHECK(rkau_sdl3_device_get_delay(device, &delay) == RKAU_OK);
+    CHECK(frames > 0 && spec.freq > 0);
+    CHECK(fabsf(delay - ((float)frames / (float)spec.freq)) < 1e-6f);
+    CHECK(rkau_context_set_output_delay(context, delay) == RKAU_OK);
+    CHECK(rkau_sdl3_device_get_delay(device, NULL) == RKAU_ERROR_INVALID_ARGUMENT);
+    delay = -1.0f;
+    CHECK(rkau_sdl3_device_get_delay(NULL, &delay) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(delay == 0.0f);
+    CHECK(rkau_sdl3_device_close(device) == RKAU_OK);
+    rkau_context_destroy(context);
+}
+
 /* SDL_Quit destroys the stream of an open device. A close after it only
  * frees the device: the address sanitizer finds a second destroy. */
 static void test_close_after_sdl_quit_frees_the_device(void) {
@@ -304,6 +342,9 @@ static void test_close_after_sdl_quit_frees_the_device(void) {
     rkau_sdl3_device* device = NULL;
     CHECK(rkau_sdl3_device_open(context, 48000, 2, &device) == RKAU_OK);
     SDL_Quit();
+    float delay = -1.0f;
+    CHECK(rkau_sdl3_device_get_delay(device, &delay) == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(delay == 0.0f);
     CHECK(rkau_sdl3_device_close(device) == RKAU_OK);
     rkau_context_destroy(context);
 }
@@ -328,6 +369,8 @@ int main(void) {
     test_device_renders_the_context(RKAU_MIN_SAMPLE_RATE, 2);
     test_device_renders_the_context(RKAU_MAX_SAMPLE_RATE, 8);
     test_two_devices_render_two_contexts();
+    test_clock_is_the_clock_of_sdl3();
+    test_delay_is_one_buffer();
     test_close_after_sdl_quit_frees_the_device();
 
     if (failures != 0) {

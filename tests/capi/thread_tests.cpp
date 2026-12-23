@@ -241,9 +241,29 @@ std::string music_file(std::string_view volume_db) {
            music_piece("compressed", volume_db) + music_piece("decoded", volume_db);
 }
 
+std::uint64_t steady_nanoseconds(void* /*user_data*/) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+// Reads the beat, and gives true when its values come from one render call: each
+// section of music_piece() has one beat.
+bool has_whole_beat(const rkau_context* context) {
+    rkau_music_beat beat{};
+    beat.struct_size = sizeof(beat);
+    if (rkau_music_get_beat(context, steady_nanoseconds(nullptr), &beat) != RKAU_OK) {
+        return false;
+    }
+    if (beat.section == 0) {
+        return beat.bpm == 0.0;
+    }
+    return beat.bpm == 240.0 && beat.bar == 1 && beat.beat == 1 && beat.beats_per_bar == 1;
+}
+
 // The game thread of the music stress test: plays the pieces in turns, moves
 // their parameter, loads their file again with other volumes, stops the music,
-// and plays `event` next to it, until the audio thread rendered
+// reads the beat, and plays `event` next to it, until the audio thread rendered
 // enough blocks. Gives the count of results that are not allowed.
 std::size_t play_and_stop_music(TestHost& host, rkau_context* context,
                                 const std::vector<rkau_music_id>& pieces, rkau_event_id event,
@@ -281,6 +301,7 @@ std::size_t play_and_stop_music(TestHost& host, rkau_context* context,
             count(rkau_bus_set_paused(context, 1, step % 2 == 0 ? 1 : 0));
         }
         count(rkau_context_update(context, 1.0F / 60.0F));
+        unexpected_results += has_whole_beat(context) ? 0U : 1U;
         if (step % 16 == 0) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
@@ -444,6 +465,7 @@ TEST_CASE("thread stress: music starts, changes and stops while a third thread c
     desc.max_commands = 4;
     desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
     desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    desc.clock = rkau_clock{.user_data = nullptr, .now = &steady_nanoseconds};
     rkau_context* context = nullptr;
     REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
     REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
@@ -1153,12 +1175,6 @@ TEST_CASE("thread stress: game parameters move curves and filters while renderin
 }
 
 namespace {
-
-std::uint64_t steady_nanoseconds(void* /*user_data*/) {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch())
-                                          .count());
-}
 
 // Reads all debug data of `context` on the game thread. Gives the count of
 // results that are not allowed.

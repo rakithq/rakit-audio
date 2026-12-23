@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/music_settings.hpp"
+#include "core/resampler.hpp"
 
 #include <cstdint>
 
@@ -13,6 +14,8 @@ namespace rakit::audio {
 struct SectionStart {
     // The number of its play (MusicPlace::group), never 0.
     std::uint32_t group = 0;
+    // The id of the section.
+    std::uint32_t section = 0;
     // The step of its voices for each output frame, as a 32.32 fixed-point
     // number of frames of its sound files, and the rate of these.
     std::uint64_t step = 0;
@@ -28,6 +31,15 @@ struct SectionStart {
     // It plays one time, and then the music ends.
     bool plays_once = false;
 };
+
+// The frame of the beat `beat` of a pass of `section`, a whole one, with the
+// same rounding as for the passes of the voices. It is the only step from beats
+// to frames.
+[[nodiscard]] std::uint64_t frame_of_beat(const SectionStart& section, std::uint32_t beat) noexcept;
+// The last line of a grid of `beats` beats up to `frame`, a frame of a pass of
+// `section`: the count of its lines before.
+[[nodiscard]] std::uint32_t line_before(const SectionStart& section, std::uint32_t beats,
+                                        std::uint64_t frame) noexcept;
 
 // When the music changes next.
 struct NextChange {
@@ -70,6 +82,15 @@ class MusicTimeline {
     [[nodiscard]] std::uint32_t playing() const noexcept { return playing_.group; }
     [[nodiscard]] std::uint32_t waiting() const noexcept { return waiting_.group; }
 
+    // The section that plays, whose group is 0 with no music, and its place: a
+    // frame of its sound files.
+    [[nodiscard]] const SectionStart& section() const noexcept { return playing_; }
+    [[nodiscard]] double position() const noexcept {
+        return static_cast<double>(frame_) +
+               (static_cast<double>(fraction_) /
+                static_cast<double>(std::uint64_t{1} << position_fraction_bits));
+    }
+
     // Lets `section` wait for its start, in place of the one that waited.
     void wait_for(const SectionStart& section) noexcept { waiting_ = section; }
     // Takes the section with `group` back when it waits, and gives false when
@@ -90,13 +111,8 @@ class MusicTimeline {
     void advance(std::uint32_t frames) noexcept;
 
   private:
-    // The frame of the beat `beat` of a pass, a whole one. It is the only step
-    // from beats to frames.
-    [[nodiscard]] std::uint64_t frame_of_beat(std::uint32_t beat) const noexcept;
     // The beats between two lines where a section with `change_at` can start.
     [[nodiscard]] std::uint32_t beats_between_lines(ChangeAt change_at) const noexcept;
-    // The last line of a grid of `beats` beats up to the place of now.
-    [[nodiscard]] std::uint32_t line_before(std::uint32_t beats) const noexcept;
     // The place after `frame`, as a 32.32 number of frames.
     [[nodiscard]] std::uint64_t position_after(std::uint64_t frame) const noexcept;
 

@@ -40,7 +40,9 @@ game thread, the audio device and its callback thread.
    also has a "left" value from the audio thread and the step of a virtual
    voice from the game thread (amended 2026-12-16, ADR 0016). The audio
    thread also gives the count of the bus graphs that it took (amended
-   2026-12-16, ADR 0017).
+   2026-12-16, ADR 0017), the state of the music, and a block with the time of
+   the last render calls and the places of the music, for the beat (amended
+   2026-12-23, ADR 0027).
 3. No function takes a lock, waits, or allocates memory on the audio thread.
    A full queue never blocks. A full queue from the audio thread drops the
    new item and counts the drop in the debug data. The command queue from

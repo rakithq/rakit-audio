@@ -70,6 +70,7 @@ void Mixer::render_block(float* block, std::uint32_t frame_count) noexcept {
     for (std::uint32_t done = 0; done < frame_count;) {
         const MusicPart part = next_part(frame_count - done);
         render_part(block + (std::size_t{done} * channel_count_), part.frames);
+        beat_clock_.play(music_, part.frames, part.music_frames);
         music_.advance(part.music_frames);
         if (part.changes) {
             change_music(part.at_end);
