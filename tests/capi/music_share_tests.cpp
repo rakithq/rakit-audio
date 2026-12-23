@@ -169,6 +169,7 @@ TEST_CASE("a section starts only when the pools have room for all of its layers"
         context.start(piece("fight", load_key(mode)) +
                       section("fight", "one", "{ sound = 'one.wav' }") +
                       section("fight", "calm", two_ramps));
+        static_cast<void>(context.render(480));
         CHECK(context.play("calm") == RKAU_ERROR_POOL_FULL);
         // The music plays on, and uses only its own part of the pools.
         CHECK(context.render(48000).back() == 0.25F);
@@ -187,6 +188,25 @@ TEST_CASE("a section starts only when the pools have room for all of its layers"
 }
 
 TEST_CASE("a section that waits does not start when the last call has no room") {
+    MusicContext context([](rkau_context_desc& desc) { desc.max_streams = 2; });
+    context.add("one.wav", constant_wav(0.25, section_length));
+    context.add("two.wav", constant_wav(0.5, section_length));
+    context.add("ramp.wav", ramp_wav(section_length));
+    context.start(piece("fight", load_key("stream")) +
+                  section("fight", "calm", "{ sound = 'one.wav' }") +
+                  section("fight", "battle", "{ sound = 'two.wav' }") +
+                  section("fight", "win", "{ sound = 'ramp.wav' }, { sound = 'ramp.wav' }"));
+    static_cast<void>(context.render(480));
+    REQUIRE(context.play("battle") == RKAU_OK);
+    CHECK(context.play("win") == RKAU_ERROR_POOL_FULL);
+    context.settle();
+    const std::vector<float> played = context.render(48000);
+    CHECK(std::ranges::all_of(played, [](float sample) { return sample == 0.25F; }));
+    // The section that waited gave its stream back.
+    CHECK(debug_voices(context).size() == 1);
+}
+
+TEST_CASE("a section waits for the streams of the music that goes") {
     MusicContext context([](rkau_context_desc& desc) { desc.max_streams = 3; });
     context.add("one.wav", constant_wav(0.25, section_length));
     context.add("two.wav", constant_wav(0.5, section_length));
@@ -195,13 +215,15 @@ TEST_CASE("a section that waits does not start when the last call has no room") 
                   section("fight", "calm", "{ sound = 'one.wav' }") +
                   section("fight", "battle", "{ sound = 'two.wav' }") +
                   section("fight", "win", "{ sound = 'ramp.wav' }, { sound = 'ramp.wav' }"));
+    static_cast<void>(context.render(480));
     REQUIRE(context.play("battle") == RKAU_OK);
-    CHECK(context.play("win") == RKAU_ERROR_POOL_FULL);
     context.settle();
-    const std::vector<float> played = context.render(24000);
-    CHECK(std::ranges::all_of(played, [](float sample) { return sample == 0.25F; }));
-    // The section that waited gave its stream back.
+    // The stream of "battle", which did not start, comes back a little later.
     CHECK(context.play("win") == RKAU_OK);
+    const std::vector<float> played = context.render(section_length - 480);
+    CHECK(std::ranges::all_of(played, [](float sample) { return sample == 0.25F; }));
+    static_cast<void>(context.render(section_length));
+    CHECK(max_difference(context.render(1000), ramps_from(0, 1000)) < tolerance);
 }
 
 TEST_CASE("a layer whose stream is late is silent and then in its place again") {
@@ -219,8 +241,10 @@ TEST_CASE("a layer whose stream is late is silent and then in its place again") 
             for (std::size_t frame = 0; frame < played.size(); ++frame) {
                 const bool zero = played[frame] == 0.0F;
                 silent = silent || zero;
-                // Never a frame of another place.
-                CHECK(zero || std::abs(played[frame] - wanted[frame]) < tolerance);
+                // Never a frame of another place. The rings of the two layers
+                // do not end on the same frame.
+                CHECK((zero || std::abs(played[frame] - wanted[frame]) < tolerance ||
+                       std::abs(played[frame] - (wanted[frame] / 2.0F)) < tolerance));
             }
         }
         CHECK(silent);

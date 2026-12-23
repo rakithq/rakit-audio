@@ -23,6 +23,9 @@ struct SoundFrames {
     // 0, then loop_start.
     std::size_t loop_start = 0;
     std::size_t pass_start = 0;
+    // Other music starts after the last frame: that frame is also the value
+    // after it, not silence or the start of the loop.
+    bool holds_end = false;
 };
 
 struct StereoFrame {
@@ -122,6 +125,9 @@ template <std::uint32_t Channels>
         const std::size_t frame = index + static_cast<std::size_t>(offset + 1);
         if (frame <= count) {
             return samples[((frame - 1) * stride) + channel];
+        }
+        if (sound.holds_end) {
+            return samples[((count - 1) * stride) + channel];
         }
         if (!loop) {
             return 0.0F;

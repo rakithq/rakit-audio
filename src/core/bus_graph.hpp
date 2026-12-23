@@ -255,6 +255,13 @@ class BusGraph {
         return buses_[bus < buses_.size() ? bus : 0].block_target.frames;
     }
 
+    // The same for the next block, of `frame_count` frames.
+    [[nodiscard]] std::uint32_t next_voice_frames(std::uint32_t bus,
+                                                  std::uint32_t frame_count) const noexcept {
+        const std::uint32_t index = bus < buses_.size() ? bus : 0;
+        return is_paused(index) ? std::min(frame_count, buses_[index].pause_level) : frame_count;
+    }
+
     // Ends the block: filters each bus, plays it through its reverb, applies
     // its effects and its volumes and adds it to its parent and to the targets of its sends,
     // then filters the master bus in `out`, mixes it to mono with `mono` and

@@ -4,6 +4,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/music_settings.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
 #include "data/sound_keys.hpp"
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 
+using rakit::audio::ChangeAt;
 using rakit::audio::Diagnostic;
 using rakit::audio::DiagnosticSink;
 using rakit::audio::Error;
@@ -65,9 +67,37 @@ const char* mode_text(LoadMode mode) {
     return mode == LoadMode::decoded ? "decoded" : "compressed";
 }
 
+// The keys of a change that `section` gives another value than the default.
+std::string change_text(const SectionDefinition& section) {
+    std::string text;
+    switch (section.change_at) {
+    case ChangeAt::bar:
+        break;
+    case ChangeAt::beat:
+        text += " at=beat";
+        break;
+    case ChangeAt::end:
+        text += " at=end";
+        break;
+    case ChangeAt::now:
+        text += " at=now";
+        break;
+    }
+    if (section.fade_in_seconds != 0.0) {
+        text += " in=" + number_text(section.fade_in_seconds);
+    }
+    if (section.fade_out_seconds != 0.4) {
+        text += " out=" + number_text(section.fade_out_seconds);
+    }
+    if (!section.loop) {
+        text += " once";
+    }
+    return section.next.empty() ? text : text + " next=" + std::string(section.next);
+}
+
 // The pieces of `music`, one line for each piece, section and layer:
 //   NAME@LINE:COLUMN MODE VOLUME bus=BUS@LINE:COLUMN
-//    NAME@LINE:COLUMN BARSxBEATS BPM
+//    NAME@LINE:COLUMN BARSxBEATS BPM and the text of change_text()
 //     PATH@LINE:COLUMN VOLUME
 std::string music_text(const MusicDefinitions& music) {
     std::string text;
@@ -79,7 +109,7 @@ std::string music_text(const MusicDefinitions& music) {
             const SectionDefinition& section = music.sections[piece.first_section + index];
             text += " " + place(section.name, section.position) + " " +
                     std::to_string(section.bars) + "x" + std::to_string(section.beats_per_bar) +
-                    " " + number_text(section.bpm) + "\n";
+                    " " + number_text(section.bpm) + change_text(section) + "\n";
             for (std::uint32_t layer = 0; layer < section.layer_count; ++layer) {
                 const LayerDefinition& found = music.layers[section.first_layer + layer];
                 text += "  " + place(found.sound.path, found.sound.position) + " " +
@@ -259,6 +289,59 @@ TEST_CASE("music reader gives an error for bad layers") {
           "error 5:21 'sound' must be the path of a sound file\n");
     CHECK(read_layers("[{ sound = 'a', volume_db = 25 }]") ==
           "error 5:38 'volume_db' must be a number from -96 to 24\n");
+}
+
+TEST_CASE("music reader gives how the music goes to a section and leaves it") {
+    const auto keys = [](std::string_view text) {
+        return read_section("bars = 1\nlayers = [{sound='a'}]\n" + std::string(text));
+    };
+    const std::string section = "a@1:8 stream 0 bus=@0:0\n s@3:19 1x4 120";
+    const std::string layer = "\n  a@5:18 0\n";
+    CHECK(keys("change_at = 'bar'\nfade_in = 0\nfade_out = 0.4\nloop = true") == section + layer);
+    CHECK(keys("change_at = 'beat'") == section + " at=beat" + layer);
+    CHECK(keys("change_at = 'end'") == section + " at=end" + layer);
+    CHECK(keys("change_at = 'now'") == section + " at=now" + layer);
+    CHECK(keys("fade_in = 1.5\nfade_out = 0") == section + " in=1.5 out=0" + layer);
+    CHECK(keys("loop = false") == section + " once" + layer);
+}
+
+TEST_CASE("music reader lets a section go on with each section of its piece") {
+    CHECK(read("[music.a]\nbpm = 60\n"
+               "sections.intro = { bars = 1, layers = [{ sound = 'a' }], next = 'main' }\n"
+               "sections.main = { bars = 1, layers = [{ sound = 'a' }], next = 'main' }\n"
+               "sections.out = { bars = 1, layers = [{ sound = 'a' }], loop = false, "
+               "next = 'intro' }\n") == "a@1:8 stream 0 bus=@0:0\n"
+                                        " intro@3:10 1x4 60 once next=main\n  a@3:50 0\n"
+                                        " main@4:10 1x4 60 once next=main\n  a@4:49 0\n"
+                                        " out@5:10 1x4 60 once next=intro\n  a@5:48 0\n");
+}
+
+TEST_CASE("music reader gives an error for a bad change to a section") {
+    const auto keys = [](std::string_view text) {
+        return read_section("bars = 1\nlayers = [{sound='a'}]\n" + std::string(text));
+    };
+    for (const std::string_view value : {"'half'", "''", "1"}) {
+        CHECK(keys("change_at = " + std::string(value)) ==
+              "error 6:13 'change_at' must be 'bar', 'beat', 'end' or 'now'\n");
+    }
+    for (const std::string_view value : {"-0.1", "inf", "nan", "'slow'"}) {
+        CHECK(keys("fade_in = " + std::string(value)) ==
+              "error 6:11 'fade_in' must be a number of seconds, 0 or more\n");
+        CHECK(keys("fade_out = " + std::string(value)) ==
+              "error 6:12 'fade_out' must be a number of seconds, 0 or more\n");
+    }
+    CHECK(keys("loop = 0") == "error 6:8 'loop' must be true or false\n");
+    CHECK(keys("next = 1") == "error 6:8 'next' must be the name of a section\n");
+    CHECK(keys("next = ''") == "error 6:8 'next' must be the name of a section\n");
+    CHECK(keys("next = 'S'") == "error 6:8 the piece of music has no section 'S'\n");
+    CHECK(keys("next = 's'\nloop = true") ==
+          "error 7:8 a section with 'next' plays once: 'loop' cannot be true\n");
+    // A section of another piece.
+    CHECK(read("[music.a]\nbpm = 60\n"
+               "sections.s = { bars = 1, layers = [{ sound = 'a' }] }\n"
+               "[music.b]\nbpm = 60\n"
+               "sections.t = { bars = 1, layers = [{ sound = 'a' }], next = 's' }\n") ==
+          "error 6:61 the piece of music has no section 's'\n");
 }
 
 TEST_CASE("music reader takes at most 8 layers and 32 sections") {

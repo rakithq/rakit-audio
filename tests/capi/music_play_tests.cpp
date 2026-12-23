@@ -38,6 +38,7 @@ using rakit::test::MusicContext;
 using rakit::test::one_layer;
 using rakit::test::piece;
 using rakit::test::ramp_at;
+using rakit::test::ramp_from;
 using rakit::test::ramp_wav;
 using rakit::test::section;
 using rakit::test::section_length;
@@ -62,15 +63,6 @@ std::vector<float> looped_ramp(std::size_t frames, std::size_t length, float lay
     std::vector<float> samples(frames);
     for (std::size_t frame = 0; frame < frames; ++frame) {
         samples[frame] = layers * ramp_at(frame % length);
-    }
-    return samples;
-}
-
-// What one layer with ramp_wav() plays in its first pass from `first` on.
-std::vector<float> ramp_from(std::size_t first, std::size_t frames) {
-    std::vector<float> samples(frames);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        samples[frame] = ramp_at(first + frame);
     }
     return samples;
 }
@@ -371,7 +363,8 @@ TEST_CASE("another section follows the one that plays, which fades out") {
     context.add("one.wav", constant_wav(0.25, section_length));
     context.add("ramp.wav", ramp_wav(section_length));
     REQUIRE(context.load(piece("fight") + section("fight", "calm", layer("one.wav")) +
-                         section("fight", "battle", layer("ramp.wav"))) == RKAU_OK);
+                         section("fight", "battle", layer("ramp.wav")) + "change_at = 'now'\n") ==
+            RKAU_OK);
     REQUIRE(context.play() == RKAU_OK);
     context.update();
     static_cast<void>(context.render(1000));
@@ -392,7 +385,7 @@ TEST_CASE("the fade of the old section starts with the new section, in one updat
     context.add("one.wav", constant_wav(0.25, section_length));
     context.add("two.wav", constant_wav(0.5, section_length));
     context.start(piece("fight") + section("fight", "calm", layer("one.wav")) +
-                  section("fight", "battle", layer("two.wav")));
+                  section("fight", "battle", layer("two.wav")) + "change_at = 'now'\n");
     static_cast<void>(context.render(480));
     REQUIRE(context.play("battle") == RKAU_OK);
     context.update();
@@ -409,8 +402,8 @@ TEST_CASE("the last play wins while the files of another section are not ready")
     context.add("two.wav", constant_wav(0.5, section_length));
     context.add("ramp.wav", ramp_wav(section_length));
     context.start(piece("fight", load_key("stream")) + section("fight", "calm", layer("one.wav")) +
-                  section("fight", "battle", layer("two.wav")) +
-                  section("fight", "win", layer("ramp.wav")));
+                  section("fight", "battle", layer("two.wav")) + "change_at = 'now'\n" +
+                  section("fight", "win", layer("ramp.wav")) + "change_at = 'now'\n");
     static_cast<void>(context.render(1000));
     context.host.streams.set_mode(MemoryStreams::Mode::deferred);
     // The old section plays on, and a call for it cancels the other one.

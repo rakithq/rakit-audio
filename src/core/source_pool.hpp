@@ -155,6 +155,8 @@ class SourcePool {
         return static_cast<std::uint32_t>(memory_.readers.size()) - free_stream_count_;
     }
     [[nodiscard]] std::uint32_t free_streams() const noexcept { return free_stream_count_; }
+    // The streams that wait for the last read of the host before they close.
+    [[nodiscard]] std::uint32_t closing_streams() const noexcept;
     [[nodiscard]] bool has_free_stream() const noexcept { return free_stream_count_ > 0; }
     // Takes the stream that a play of `sound` needs, if any. Gives
     // Error::pool_full when no stream is free.

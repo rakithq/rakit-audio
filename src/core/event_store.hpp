@@ -29,7 +29,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 #include <string_view>
 
@@ -106,6 +105,7 @@ struct SoundSettings {
     std::size_t plugin_slot_size = 0;
     // The bytes of the ring of a stream.
     std::size_t stream_ring_size = 0;
+    std::uint32_t max_streams = 0;
 };
 
 // The variants of one sound set, and the state of its pick on the game
@@ -430,6 +430,12 @@ class EventStore {
                                                        const data::LayerDefinition& definition,
                                                        MusicSection& section, Fresh& fresh,
                                                        const DiagnosticSink& sink) noexcept;
+    // Warns about a piece with `sections` that needs more streams than the
+    // context has.
+    void report_stream_needs(const data::PieceDefinition& piece,
+                             std::span<const MusicSection> sections,
+                             std::span<const MusicLayer> layers,
+                             const DiagnosticSink& sink) const noexcept;
     // Moves the events of `fresh` to the store and makes `next`, the lists of
     // all events after the reload of the file with the index `file`.
     void put_events(std::uint32_t file, const Fresh& fresh, EventLists& next) noexcept;
@@ -485,13 +491,14 @@ class EventStore {
     // unused_sounds_, which has room for them.
     void drop_sounds() noexcept;
     // Takes the memory for the ending of the loop of a stream sound, when it
-    // can have one and has no memory for these loop points.
+    // can have one and has no memory for this loop.
     [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound,
                                                         const EventSettings& settings) noexcept;
-    [[nodiscard]] std::expected<void, Error>
-    add_ending(Sound& sound, const std::optional<LoopPoints>& points, std::size_t samples) noexcept;
-    // Marks the endings that an event uses.
+    [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound, const LoopKey& loop,
+                                                        std::size_t samples) noexcept;
+    // Marks the endings that an event or a section of music uses.
     void name_endings() noexcept;
+    static void name_ending(const Sound& sound, const LoopKey& loop) noexcept;
     [[nodiscard]] static bool has_unused_ending(const Sound& sound) noexcept;
     void release_unused_endings(Sound& sound) const noexcept;
     void release_ending(StreamEnding* ending) const noexcept;

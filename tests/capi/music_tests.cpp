@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -210,6 +211,30 @@ TEST_CASE("a layer that does not fit its section gives a warning in both memory 
               "warning events.toml:9:11 the sound file 'slow.wav' has another sample rate than the "
               "first layer of its section; the section plays without it\n");
     }
+}
+
+TEST_CASE("a piece that needs more streams than the context has gives a warning") {
+    const std::string one = "{ sound = 'tone.wav' }";
+    const std::string two = one + ", " + one;
+    const auto warnings = [&](std::string_view mode, std::uint32_t streams,
+                              const std::string& sections) {
+        MusicContext context([&](rkau_context_desc& desc) { desc.max_streams = streams; });
+        context.add("tone.wav", constant_wav(0.5, 24000));
+        CHECK(context.load(piece("fight", load_key(mode)) + sections) == RKAU_OK);
+        return context.host.diagnostics.text();
+    };
+    const std::string three_sections = section("fight", "calm", one) +
+                                       section("fight", "battle", two) +
+                                       section("fight", "win", one);
+    CHECK(warnings("stream", 3, three_sections).empty());
+    CHECK(warnings("decoded", 2, three_sections).empty());
+    CHECK(warnings("stream", 2, three_sections) ==
+          "warning events.toml:1:8 the piece of music 'fight' needs more streams than the context "
+          "has for two of its sections: the music cannot change between them\n");
+    CHECK(warnings("stream", 2, section("fight", "calm", two)).empty());
+    CHECK(warnings("stream", 1, section("fight", "calm", two)) ==
+          "warning events.toml:1:8 the piece of music 'fight' has a section that needs more "
+          "streams than the context has: it cannot play\n");
 }
 
 TEST_CASE("a sound file that becomes shorter than its section gives a warning") {

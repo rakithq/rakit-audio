@@ -11,12 +11,15 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 using rakit::test::constant_wav;
 using rakit::test::debug_voices;
+using rakit::test::fight;
+using rakit::test::fight_section;
 using rakit::test::golden_bytes;
 using rakit::test::load_key;
 using rakit::test::looped_file;
@@ -30,6 +33,9 @@ using rakit::test::section;
 using rakit::test::section_length;
 
 namespace {
+
+// 3 bars of 1 beat at 400 beats per minute.
+constexpr std::size_t section_frames = 21600;
 
 // The first `frames` frames of the sound file of the event "whole", decoded.
 std::vector<float> whole_file(MusicContext& context, std::size_t frames) {
@@ -70,6 +76,29 @@ TEST_CASE("the encoded formats loop by bars, with a short and with a long file")
             CHECK(loop_error("input_vorbis_intro_loop.ogg", mode, bars) < 1e-5F);
             CHECK(loop_error("input_adpcm_loop_stereo.wav", mode, bars) < 1e-5F);
         }
+    }
+}
+
+TEST_CASE("an Ogg Vorbis file plays its ending when the music leaves the section") {
+    for (const std::string_view mode : {"decoded", "compressed", "stream"}) {
+        MusicContext context;
+        // 2.5 seconds, and a section of 0.45 seconds.
+        context.add("music", golden_bytes("input_vorbis_intro_loop.ogg"));
+        context.add("zero.wav", constant_wav(0.0, 7200));
+        context.start("[events.whole]\nsounds = ['music']\nload = 'decoded'\n"
+                      "[music.fight]\nbpm = 400\nbeats_per_bar = 1\n" +
+                      load_key(mode) +
+                      "[music.fight.sections.calm]\nbars = 3\n"
+                      "layers = [{ sound = 'music' }]\n"
+                      "[music.fight.sections.quiet]\nbars = 3\n"
+                      "layers = [{ sound = 'zero.wav' }]\nchange_at = 'end'\n");
+        constexpr std::size_t frames = 120000;
+        static_cast<void>(context.render(section_frames));
+        REQUIRE(context.play("quiet") == RKAU_OK);
+        context.settle();
+        const std::vector<float> played = context.render(frames);
+        CHECK(peak(std::span(played).subspan(section_frames)) > 0.05F);
+        CHECK(max_difference(played, whole_file(context, frames)) < 1e-5F);
     }
 }
 
@@ -125,4 +154,24 @@ TEST_CASE("the music starts a ducking rule only when it plays") {
         CHECK(rkau_instance_get_play_position(context.get(), voice.instance, &seconds) == RKAU_OK);
         CHECK(seconds > 0.0);
     }
+}
+
+TEST_CASE("a section waits for the decoders of the music that fades out") {
+    MusicContext context([](rkau_context_desc& desc) { desc.max_decoders = 2; });
+    context.add("tone.ogg", golden_bytes("input_vorbis_sweep_mono.ogg"));
+    context.add("one.wav", constant_wav(0.25, rakit::test::fight_length, 22050));
+    context.start(fight("compressed") + fight_section("calm", "tone.ogg") +
+                  fight_section("battle", "tone.ogg", "change_at = 'now'") +
+                  "[music.fight.sections.win]\nbars = 2\nchange_at = 'now'\nlayers = ["
+                  "{ sound = 'tone.ogg', volume_db = -96 }, { sound = 'one.wav' }]\n");
+    static_cast<void>(context.render(960));
+    CHECK(context.play("battle") == RKAU_OK);
+    context.settle();
+    static_cast<void>(context.render(960));
+    CHECK(debug_voices(context).size() == 2);
+    CHECK(context.play("win") == RKAU_OK);
+    static_cast<void>(context.render(rakit::test::fight_length));
+    CHECK(debug_voices(context).size() == 2);
+    // "win" plays, whose second layer is a constant.
+    CHECK(std::abs(context.render(480).back() - 0.25F) < 0.001F);
 }

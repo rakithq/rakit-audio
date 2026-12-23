@@ -470,6 +470,11 @@ event can have the same name.
 | `layers` | A list of layers, from 1 to 8. | It must be there. |
 | `bpm` | The tempo of this section. | The one of the piece. |
 | `beats_per_bar` | The beats of one bar of this section. | The one of the piece. |
+| `change_at` | When the music can go to this section: `bar`, `beat`, `end` or `now`. | `bar` |
+| `fade_in` | Seconds, 0 or more, from the start of the section. | 0 |
+| `fade_out` | Seconds, 0 or more, when the music leaves the section before its end. | 0.4 |
+| `loop` | `false`: the section plays once. `true` is an error in a section with `next`. | `true` |
+| `next` | The name of the section of the piece that follows this one, which then plays once. | None. |
 
 A layer is a table with `sound`, the path of its sound file, and
 `volume_db`, a number from -96 to 24 (0 when it is not there).
@@ -478,12 +483,69 @@ A section must take 0.25 seconds or more. Its length is `bars` x
 `beats_per_bar` x 60 / `bpm` seconds, rounded down to a whole frame of its
 sound files.
 
+### Changes between sections
+
+The game asks for another section with `rkau_music_play`, and `change_at` of
+that new section tells when it starts:
+
+- `bar`: at the next bar line of the section that plays.
+- `beat`: at the next beat of the section that plays.
+- `end`: when the section that plays gets to its end.
+- `now`: at once.
+
+The change is exact to the frame. The new section always starts at its first
+bar. The old one fades out under it over its `fade_out`. When the change comes
+at the end of the old section, it does not fade: the part of its files after
+the last bar plays under the new section, for example a last echo.
+
+When the files of the new section are not ready at that time, the old section
+plays on, and the change comes at the next bar, beat or end, so there is no
+gap. Only an old section with `loop = false` ends the music at its end, and
+the new section starts as soon as its files are ready. A section of another
+piece follows by the same rules. With no music, or
+with music that fades out after `rkau_music_stop`, the section starts at once.
+
+During a change, the streams of both sections are open. An event file whose
+piece needs more streams than the context has (`rkau_context_desc.max_streams`)
+gives a warning.
+
+A section with `next` plays once, and the section `next` follows with no gap,
+also when the `change_at` of that one is not `end`. When that one
+cannot start yet, because its files are not ready or the pools have no room,
+the section plays again. It repeats when no file of `next` can play. A section that the game asks for goes before
+`next`. So an intro is a section of its own:
+
+<!-- example: tests/docs/data/events.toml#town -->
+```toml
+[music.town]
+bpm = 120
+bus = "music"
+
+# The intro plays once, and then the day repeats.
+[music.town.sections.intro]
+bars = 1
+next = "day"
+layers = [{ sound = "sounds/fight_strings.wav" }]
+
+[music.town.sections.day]
+bars = 2
+change_at = "end"
+fade_in = 0.5
+layers = [{ sound = "sounds/fight_bass.wav" }]
+```
+
+A section with `loop = false` and no `next` plays once, and then the music
+ends.
+
 ### The sound files of a section
 
 - The first frame of each file is the first beat of the section.
 - A file can be longer than the bars of its section, for example with a last
-  echo. The repeats do not play the part after the bars. When the file is
-  shorter, the rest of the section is silent, with a warning.
+  echo. The repeats do not play the part after the bars: it plays when the
+  music leaves the section at its end. For a stream, the library keeps the
+  start of that part in memory, as for
+  [a loop](c-api.md#streams). When the file is shorter, the rest of the
+  section is silent, with a warning.
 - All files of a section must have the same sample rate. The section plays
   without a file that has another one than the first file, with a warning.
 - The loop points and the markers of a file have no effect in a section.

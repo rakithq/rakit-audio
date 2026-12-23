@@ -8,8 +8,11 @@
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 
 namespace rakit::audio::data {
@@ -90,6 +93,65 @@ std::expected<void, Error> read_layers(const TomlValue& list, SectionDefinition&
     return {};
 }
 
+// Reads a key that tells how the music goes to a section and leaves it. Gives
+// false for another key.
+bool read_change(const TomlValue& key, SectionDefinition& section, Reporter& reporter) noexcept {
+    if (key.key == "change_at") {
+        constexpr std::array<NamedValue<ChangeAt>, 4> names = {
+            NamedValue<ChangeAt>{.name = "bar", .value = ChangeAt::bar},
+            NamedValue<ChangeAt>{.name = "beat", .value = ChangeAt::beat},
+            NamedValue<ChangeAt>{.name = "end", .value = ChangeAt::end},
+            NamedValue<ChangeAt>{.name = "now", .value = ChangeAt::now},
+        };
+        read_name(key, names, "'bar', 'beat', 'end' or 'now'", section.change_at, reporter);
+    } else if (key.key == "fade_in") {
+        read_seconds(key, section.fade_in_seconds, reporter);
+    } else if (key.key == "fade_out") {
+        read_seconds(key, section.fade_out_seconds, reporter);
+    } else if (key.key == "loop") {
+        read_bool(key, section.loop, reporter);
+    } else if (key.key == "next") {
+        if (key.type != TomlType::string || key.string.empty()) {
+            reporter.error(key.position,
+                           MessageBuilder().append("'next' must be the name of a section"));
+        } else {
+            section.next = key.string;
+            section.next_position = key.position;
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// Makes a section with `next` play once, and gives an error when its table
+// tells that it repeats.
+void check_loop(const TomlValue& table, SectionDefinition& section, Reporter& reporter) noexcept {
+    if (section.next.empty()) {
+        return;
+    }
+    const TomlValue* loop = table.find("loop");
+    if (loop != nullptr && section.loop) {
+        reporter.error(
+            loop->position,
+            MessageBuilder().append("a section with 'next' plays once: 'loop' cannot be true"));
+    }
+    section.loop = false;
+}
+
+// Gives an error for each `next` that is no section of the piece.
+void check_next(std::span<const SectionDefinition> sections, Reporter& reporter) noexcept {
+    for (const SectionDefinition& section : sections) {
+        if (!section.next.empty() &&
+            !std::ranges::contains(sections, section.next, &SectionDefinition::name)) {
+            reporter.error(section.next_position, MessageBuilder()
+                                                      .append("the piece of music has no section '")
+                                                      .append(section.next)
+                                                      .append("'"));
+        }
+    }
+}
+
 // Reads one [music.PIECE.sections.NAME] table into `section`, which has the
 // tempo of the piece: 0 beats per minute when the piece gives none.
 std::expected<void, Error> read_section(const TomlValue& table, SectionDefinition& section,
@@ -108,7 +170,8 @@ std::expected<void, Error> read_section(const TomlValue& table, SectionDefinitio
                 !read) {
                 return read;
             }
-        } else if (!read_tempo(*key, section.bpm, section.beats_per_bar, reporter)) {
+        } else if (!read_tempo(*key, section.bpm, section.beats_per_bar, reporter) &&
+                   !read_change(*key, section, reporter)) {
             reporter.unknown_key(*key);
         }
     }
@@ -118,6 +181,7 @@ std::expected<void, Error> read_section(const TomlValue& table, SectionDefinitio
     if (table.find("layers") == nullptr) {
         table_error(table, table.key_position, "section", "needs 'layers'", reporter);
     }
+    check_loop(table, section, reporter);
     if (section.bars > 0 && section.bpm > 0.0 &&
         seconds_of_bars(section.bars, section.beats_per_bar, section.bpm) < min_section_seconds) {
         table_error(table, table.key_position, "section", "must take 0.25 seconds or more",
@@ -149,6 +213,7 @@ std::expected<void, Error> read_sections(const TomlValue& table, PieceDefinition
             .name = {},
             .beats_per_bar = piece.beats_per_bar,
             .bpm = piece.bpm,
+            .next = {},
         };
         if (const std::expected<void, Error> read = read_section(*item, section, out, reporter);
             !read) {
@@ -159,6 +224,7 @@ std::expected<void, Error> read_sections(const TomlValue& table, PieceDefinition
         }
         ++piece.section_count;
     }
+    check_next(out.sections.span().subspan(piece.first_section), reporter);
     return {};
 }
 

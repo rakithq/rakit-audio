@@ -120,3 +120,21 @@ layers = [
     { sound = "sounds/fight_drums.wav" },
 ]
 # doc-part-end
+
+# doc-part: town
+[music.town]
+bpm = 120
+bus = "music"
+
+# The intro plays once, and then the day repeats.
+[music.town.sections.intro]
+bars = 1
+next = "day"
+layers = [{ sound = "sounds/fight_strings.wav" }]
+
+[music.town.sections.day]
+bars = 2
+change_at = "end"
+fade_in = 0.5
+layers = [{ sound = "sounds/fight_bass.wav" }]
+# doc-part-end

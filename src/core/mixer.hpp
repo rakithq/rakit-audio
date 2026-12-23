@@ -9,6 +9,7 @@
 #include "core/markers.hpp"
 #include "core/mix_loops.hpp"
 #include "core/mono_mix.hpp"
+#include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
 
@@ -82,6 +83,9 @@ struct Voice {
     // end_loop command told.
     bool leaves_loop = false;
     bool exits_now = false;
+    // The next section of the music starts at the end of this pass, and the
+    // sound has no ending (SoundFrames::holds_end).
+    bool holds_end = false;
     bool active = false;
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
@@ -237,6 +241,16 @@ class Mixer {
         return dropped_markers_.load(std::memory_order_relaxed);
     }
 
+    // The state of the music after the last block. Any thread can read it.
+    [[nodiscard]] MusicState music_state() const noexcept {
+        const std::uint64_t state = music_state_.load(std::memory_order_acquire);
+        return {
+            .started = static_cast<std::uint32_t>(state >> music_state_shift),
+            .plays = (state & music_plays) != 0,
+            .followed_end = (state & music_followed_end) != 0,
+        };
+    }
+
     // The render times. The audio thread measures each render call with it,
     // and the game thread reads them.
     [[nodiscard]] RenderTimer& timer() noexcept { return timer_; }
@@ -390,8 +404,41 @@ class Mixer {
     // after its input is silent, so a fade before it would end with a click.
     // The frames have `stride` samples, 1 or 2.
     void filter_work(Voice& voice, const VoiceTarget& target, std::size_t stride) noexcept;
-    // Lets the voices of `group` play.
-    void start_group(std::uint32_t group) noexcept;
+    // A part of a block that no change of the music cuts.
+    struct MusicPart {
+        std::uint32_t frames = 0;
+        // The frames that the music plays in it: fewer while its bus pauses.
+        std::uint32_t music_frames = 0;
+        // The music changes after it, and leaves its section at the end.
+        bool changes = false;
+        bool at_end = false;
+    };
+    // Makes a change of the music that comes now, and gives the next part of a
+    // block that has `frame_count` more frames.
+    [[nodiscard]] MusicPart next_part(std::uint32_t frame_count) noexcept;
+    // Mixes the voices through the buses into `block`.
+    void render_part(float* block, std::uint32_t frame_count) noexcept;
+    // Tells the game thread what the music does now.
+    void publish_music() noexcept;
+    // Goes from the section that plays to the one that waits, or ends the
+    // music.
+    void change_music(bool at_end) noexcept;
+    // An active voice of the music group `group`, or null.
+    [[nodiscard]] const Voice* voice_of(std::uint32_t group) const noexcept;
+    // Lets the group of `section` wait for its start. A group that waits
+    // already takes the new values of `section`.
+    void start_group(const SectionStart& section) noexcept;
+    // Takes the music group `group` back when it waits for its start, and ends
+    // its voices.
+    void cancel_music(std::uint32_t group) noexcept;
+    // Lets a voice of the music play from `position` on, a 32.32 fixed-point
+    // number of frames of its sound.
+    static void release(Voice& voice, std::uint64_t position) noexcept;
+    // Does for the frames in source_buffer_ what SoundFrames::holds_end does.
+    void hold_end(const Voice& voice, std::uint32_t frames) noexcept;
+    // Fades a voice out, and then ends it. With `keeps_shorter`, a fade out that
+    // ends first goes on.
+    void stop_voice(VoiceSlot& slot, std::uint32_t fade_frames, bool keeps_shorter) noexcept;
     // Counts an underrun once for each time that a stream voice has no data.
     void underrun(Voice& voice) noexcept;
     // True when a voice of a group, whose stream had a long delay, made
@@ -430,6 +477,15 @@ class Mixer {
     RenderTimer timer_;
     // The meter of the bus levels, or null when they are off.
     BusMeter* meter_ = nullptr;
+    // The sections of the music, and their state for the game thread
+    // (MusicState) in one number.
+    MusicTimeline music_;
+    static constexpr unsigned music_state_shift = 32;
+    static constexpr std::uint64_t music_plays = 1;
+    static constexpr std::uint64_t music_followed_end = 2;
+    std::uint32_t started_group_ = 0;
+    bool followed_end_ = false;
+    std::atomic<std::uint64_t> music_state_{0};
     std::atomic<std::uint64_t> underruns_{0};
     std::atomic<std::uint64_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.

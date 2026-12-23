@@ -71,7 +71,7 @@ The first frame of a loop, and the frame after its last one. The sound before th
 _Avoid_: Loop region, loop markers
 
 **Ending**:
-The part of a sound after its loop end. It plays once, after the game ends the loop.
+The part of a sound after its loop end. It plays once, after the game ends the loop, or when the music leaves its section at the end.
 _Avoid_: Outro, tail, release
 
 **Notification**:
@@ -85,7 +85,7 @@ Music with one tempo and one or more sections, in a table `[music.NAME]` of an e
 _Avoid_: Song, track, score, playlist
 
 **Section**:
-A part of a piece of music with a length in bars, for example "calm" or "battle". It repeats until the game asks for another one, or plays once.
+A part of a piece of music with a length in bars, for example "calm" or "battle". It repeats until the game asks for another one, or plays once and goes on to its next section.
 _Avoid_: Segment, music state, part
 
 **Layer**:

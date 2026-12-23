@@ -129,42 +129,6 @@ void read_range(const TomlValue& value, double lowest, double highest, std::stri
     out = ValueRange{.min = min, .max = max};
 }
 
-// Reads a number of seconds, 0 or more.
-void read_seconds(const TomlValue& value, double& out, Reporter& reporter) noexcept {
-    double number = 0.0;
-    if (!number_value(value, number) || !std::isfinite(number) || number < 0.0) {
-        reporter.error(value.position, MessageBuilder().append("'").append(value.key).append(
-                                           "' must be a number of seconds, 0 or more"));
-        return;
-    }
-    out = number;
-}
-
-// A name that an event file can give as a value, and its meaning.
-template <class T> struct NamedValue {
-    std::string_view name;
-    T value;
-};
-
-// Sets `out` to the value of the string of `value` in `names`. For another
-// value, gives an error that lists the names in `names_text`.
-template <class T, std::size_t Count>
-bool read_name(const TomlValue& value, const std::array<NamedValue<T>, Count>& names,
-               std::string_view names_text, T& out, Reporter& reporter) noexcept {
-    if (value.type == TomlType::string) {
-        for (const NamedValue<T>& named : names) {
-            if (value.string == named.name) {
-                out = named.value;
-                return true;
-            }
-        }
-    }
-    reporter.error(
-        value.position,
-        MessageBuilder().append("'").append(value.key).append("' must be ").append(names_text));
-    return false;
-}
-
 // Reads the `range` of a number parameter: a list of two finite numbers,
 // the first less than the second.
 void read_param_range(const TomlValue& range, ParamDefinition& param, Reporter& reporter) noexcept {
@@ -662,11 +626,7 @@ bool read_setting(const TomlValue& key, EventSettings& settings, Reporter& repor
     } else if (key.key == "fade_out") {
         read_seconds(key, settings.fade_out_seconds, reporter);
     } else if (key.key == "loop") {
-        if (key.type != TomlType::boolean) {
-            reporter.error(key.position, MessageBuilder().append("'loop' must be true or false"));
-        } else {
-            settings.loop = key.boolean;
-        }
+        read_bool(key, settings.loop, reporter);
     } else if (key.key == "loop_start") {
         std::uint32_t frame = 0;
         if (read_whole_number(key, 0, max_loop_frame, "0 to 4294967295", frame, reporter)) {

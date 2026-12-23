@@ -7,26 +7,24 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 
 namespace rakit::audio {
 
 struct StreamReader;
 
-// All plays of a sound with the same loop points share one. The game thread
+// All plays of a sound with the same loop share one. The game thread
 // fills it at the first play. After that it does not change, and the audio
 // thread reads it.
 struct StreamEnding {
-    // The loop points of the event, or none for those of the sound file.
-    std::optional<LoopPoints> points;
+    LoopKey loop;
     // Room for the frames. A crossfade does not use the last `rest_samples`:
     // they give the ring its time.
     std::span<float> samples;
     std::size_t rest_samples = 0;
     // The next ending of the sound.
     StreamEnding* next = nullptr;
-    // An event uses it. Work value of the event store.
+    // An event or a section of music uses it. Work value of the event store.
     bool named = false;
 
     // The stream that fills it.
@@ -43,10 +41,9 @@ struct StreamEnding {
     std::uint64_t file_size = 0;
 };
 
-// The first ending of the list `first` for `points`, or null.
-[[nodiscard]] inline StreamEnding* find_ending(StreamEnding* first,
-                                               const std::optional<LoopPoints>& points) noexcept {
-    while (first != nullptr && first->points != points) {
+// The first ending of the list `first` for `loop`, or null.
+[[nodiscard]] inline StreamEnding* find_ending(StreamEnding* first, const LoopKey& loop) noexcept {
+    while (first != nullptr && first->loop != loop) {
         first = first->next;
     }
     return first;

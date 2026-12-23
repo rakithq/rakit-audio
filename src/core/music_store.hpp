@@ -6,6 +6,7 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/loop_points.hpp"
 #include "core/music_settings.hpp"
 #include "core/name_index.hpp"
 #include "core/owned_text.hpp"
@@ -35,6 +36,14 @@ struct MusicSection {
     std::uint32_t bars = 0;
     std::uint32_t beats_per_bar = default_beats_per_bar;
     double bpm = 0.0;
+    // How the music goes to the section and leaves it.
+    ChangeAt change_at = ChangeAt::bar;
+    double fade_in_seconds = 0.0;
+    double fade_out_seconds = default_section_fade_seconds;
+    // The id of the section that follows after one pass, or 0. With none, the
+    // section loops, or the music ends after one pass.
+    std::uint32_t next = 0;
+    bool loop = true;
     // The layers: `layer_count` items of the layer list of the store from
     // `first_layer`. 0 when no sound file of the section loaded.
     std::uint32_t first_layer = 0;
@@ -43,6 +52,10 @@ struct MusicSection {
     // The time of one pass.
     [[nodiscard]] double seconds() const noexcept {
         return seconds_of_bars(bars, beats_per_bar, bpm);
+    }
+    // The loop of its layers in their sounds.
+    [[nodiscard]] LoopKey loop_key() const noexcept {
+        return {.points = {}, .section_seconds = seconds()};
     }
 };
 
