@@ -28,6 +28,11 @@ program.
 Click a control, or press its key. Tab and the arrow keys move the focus,
 and Enter and Space press the focused control. Esc quits.
 
+The page has two tabs, Sounds and Music. The key T changes the tab, and the
+keys of both tabs work on each of them.
+
+### The Sounds tab
+
 | Part of the tour | Control | Key | What to hear and see |
 | --- | --- | --- | --- |
 | Streamed music | Play music / Stop music | M | An Ogg Vorbis loop that plays from its file a block at a time (`load = "stream"`). It fades in and out, and goes on where it stopped (`rkau_event_play_at`). |
@@ -47,10 +52,35 @@ and Enter and Space press the focused control. Esc quits.
 | Hot reload | Hot reload panel | | Save `events.toml`, `mix.toml`, `room.html` or `room.css` next to the program: the change applies at once. An event or mix file with an error, or an HTML file that cannot load, keeps the old data. The panel shows the problem with its file, line and column until that file loads again with no problem. Rakit UI applies a style sheet with mistakes and gives warnings for the parts that it cannot read. |
 | Debug data | Debug data panel | | Ten times in a second: the render time and load, a peak and RMS meter for each bus, the live instances with their bus, state, priority, loudness and distance, the pools, the memory and the counters (`rakit_audio_debug.h`). |
 
+### The Music tab
+
+![The Music tab](../../docs/images/sound-test-room-music.png)
+
+| Part of the tour | Control | Key | What to hear and see |
+| --- | --- | --- | --- |
+| Interactive music | Calm, Battle, Victory | C, B, V | The sections of one piece of music (`[music.fight]`). A change waits for the next bar line, and the page shows the section that comes next (`rkau_music_play`). The victory plays once, and the calm music follows it. |
+| | Stop | S | The music fades out (`rkau_music_stop`). The music loop of the Sounds tab also stops the interactive music, and the other way round. |
+| Intensity | Intensity range | - and = | A game parameter of the piece (`rkau_music_set_param`): the strings of the battle come in at 30%, and the fast notes at 70%. The debug data shows each layer as an instance with the name of the piece. A layer that you do not hear plays on, so it comes in on the beat. |
+| Beat | (the lights) | | `rkau_music_get_beat` with the time of now: the light of the beat is full on the beat, and then goes down. |
+| Card | Strike | X | The room judges the press with the time of its input event: at most 40 ms from the beat is perfect, and at most 80 ms is good. The strip shows the last four presses. The swish answers at once. The notes of a good press have `start_at = "quarter_beat"`, so they are always in time with the music. |
+| Calibration | Start, Close | K | Finds how late the player hears the sound. Listen to the metronome and press on 8 beats, with the button, X, Space or Enter. The room adds the middle one of the 8 times to the output delay (`rkau_context_set_output_delay`), and then the lights and the card use it. It can find a delay of up to 0.4 seconds, half of the time between two beats. While it is open, the music, the game and the dialog wait, only its own controls work, and Esc closes only the calibration. |
+| | Set to 0 | Z | Takes the correction away, while the calibration is open or not. The presses start again. |
+
+Try it with wireless headphones: without the calibration, a press on the beat
+that you hear is too late for the card.
+
+A button of Rakit UI calls its function when it goes up, and a click can take
+0.1 seconds. That is too late for a beat. So the card uses the press sound of
+the button, which comes when it goes down: `room.css` names it `beat_press`,
+and `room_play_ui_sound` plays no event for this name, but judges the press.
+
+## Hot reload
+
 For example, play the drone (O), then open `events.toml` next to the program,
 set `volume_db = -12.0` in `[events.drone]` and save: the drone that plays
 gets quieter at once. Or set `amount_db = 24.0` in the `[[ducking]]` rule of
-`mix.toml`, save, and play the line (L).
+`mix.toml`, save, and play the line (L). Or play the battle (B), and give
+the layer of `battle_drums.ogg` a `volume_db = -96.0`: the drums stop at once.
 
 ## The sounds of the controls
 
@@ -87,12 +117,15 @@ room --auto
 room --screenshot FILE [STEP]...
 ```
 
-`--auto` runs a tour of all parts but hot reload on a timer for 13 seconds
+`--auto` runs a tour of all parts but hot reload on a timer for 19 seconds
 with no window, then stops. It fails on an error or a warning in a file, a
 file that it cannot read, a failed call, a dialog line that does not show
 all of its subtitles, a control of the tour that does not play its sounds, a
-volume range that does not set the player volume of its bus, or a mono output
-with two different sides. The tests run it with the dummy audio driver of SDL3:
+volume range that does not set the player volume of its bus, a mono output
+with two different sides, a wrong section of the music, a card on the beat that
+is not perfect, a calibration that finds a wrong correction, a control under the
+calibration that works, or a key of the calibration that does not. The tests run
+it with the dummy audio driver of SDL3:
 `SDL_AUDIO_DRIVER=dummy room --auto`.
 
 `--screenshot` runs the steps with no window and saves the last frame to
@@ -112,6 +145,10 @@ room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
 - `room.c`, `room.h`: the game side, with no SDL: the actions of the
   controls, their sounds, the logic of each frame, the marker notifications
   and the values that the page shows.
+- `music_tab.c`, `music_tab.h`: the Music tab: the sections, the intensity, the
+  lights, the card and the calibration.
+- `music_tab_test.c`: a test of the Music tab with no audio device: it renders
+  the sound and moves the clock itself, so each press is at an exact time.
 - `problems_test.c`: a test of the problems that the hot reload panel shows.
 - `ui_sounds_test.c`: a test of the link from the names of the UI sounds to
   the sound events.
@@ -119,6 +156,7 @@ room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
 - `events.toml`, `mix.toml`: the sound events and the mix.
 - `sounds/`: the sounds. They are all CC0; `sounds/CREDITS.txt` names each
   source file, its author, its page and its licence. `make_sounds.py` makes
-  them from the downloaded packs.
+  them from the downloaded packs. `make_music.py` computes the interactive
+  music, the metronome and the sounds of the card, with no recordings.
 - The fonts are Noto Sans (SIL Open Font License 1.1), from the Rakit UI
   source.

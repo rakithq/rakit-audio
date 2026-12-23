@@ -23,6 +23,13 @@ button { font-family: inherit; color: inherit; border: 0; }
 .header h1 { font-size: 26px; font-weight: bold; color: #f8fafc; }
 .hint { font-size: 14px; color: var(--muted); }
 
+.tabs { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tab { font-size: 15px; font-weight: bold; padding: 5px 18px; border-radius: 6px;
+       background-color: var(--button); color: var(--muted); }
+.tab:hover { background-color: var(--button-hover); }
+.tab:focus { box-shadow: 0 0 0 2px var(--dark), 0 0 0 4px var(--ink); }
+.tab-on, .tab-on:hover { background-color: var(--orange-light); color: var(--dark); }
+
 .main { display: flex; flex-grow: 1; min-height: 0; gap: 14px; padding: 0 24px; }
 .column { display: flex; flex-direction: column; gap: 14px; width: 376px; flex-shrink: 0; }
 .panel { padding: 12px 16px; border-radius: 10px; background-color: #111827e6; accent-color: var(--orange); }
@@ -48,7 +55,9 @@ input[type=range] { width: 180px; }
 label { font-size: 15px; }
 
 /* The sounds of the controls: the names of events in events.toml. */
-.button, .choice { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "ui_press"; }
+.button, .choice, .tab { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "ui_press"; }
+/* beat_press is no event: it tells the room that the button went down. */
+.card, .tap { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "beat_press"; }
 input { -rk-sound-focus: "ui_move"; }
 label { -rk-sound-press: "ui_press"; }
 input[type=checkbox] { -rk-sound-press: "ui_press"; -rk-sound-input: "ui_toggle"; }
@@ -94,3 +103,62 @@ input[type=range] { -rk-sound-input: "ui_tick"; }
 .subtitles { display: flex; flex-shrink: 0; justify-content: center; align-items: center; height: 70px; }
 .subtitle { padding: 6px 20px; border-radius: 6px; font-size: 22px; font-weight: bold; color: #f8fafc;
             background-color: #000000b3; }
+
+/* The Music tab. */
+.wide { display: flex; flex-direction: column; gap: 14px; width: 766px; flex-shrink: 0; }
+.pair { display: flex; gap: 14px; }
+.pair .panel { width: 344px; }
+.grow { flex-grow: 1; }
+.spread { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+.next { font-size: 14px; color: var(--orange-light); }
+.waiting { box-shadow: 0 0 0 2px var(--orange); }
+#intensity { width: 220px; }
+
+.lamps { display: flex; gap: 6px; align-items: center; justify-content: center; height: 128px; }
+/* A place as wide as a full light: the other lights stay where they are. */
+.lamp-place { display: flex; align-items: center; justify-content: center; width: 74px; height: 74px; }
+.lamp { border-radius: 50%; font-size: 22px; font-weight: bold; text-align: center;
+        background-color: var(--button); color: #64748b; }
+.lit { background-color: var(--orange); color: var(--dark); }
+
+.card-row { display: flex; gap: 18px; align-items: center; margin-top: 6px; }
+.card { display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+        flex-shrink: 0; width: 122px; height: 164px; padding: 12px 8px; border-radius: 10px;
+        border: 2px solid var(--orange-light); background-image: linear-gradient(to bottom, #7c2d12, #1e1b4b); }
+.card:hover { border-color: #f8fafc; }
+.card:focus { box-shadow: 0 0 0 2px var(--dark), 0 0 0 4px var(--ink); }
+.card:active { background-image: linear-gradient(to bottom, #c2410c, #3730a3); }
+.card-name { font-size: 18px; font-weight: bold; color: #f8fafc; }
+.gem { width: 46px; height: 46px; border-radius: 23px; box-shadow: 0 0 18px #f97316;
+       background-image: linear-gradient(to bottom, #fdba74, #ea580c); }
+.verdict { height: 36px; font-size: 26px; font-weight: bold; color: #4ade80; }
+.off { color: #fca5a5; }
+.timing { height: 18px; }
+.strip { position: relative; height: 26px; border-radius: 6px; background-color: var(--button); overflow: hidden; }
+/* The strip is 0.5 s wide: a good press is at most 80 ms from the beat, and a
+ * perfect one 40 ms, as in music_tab.c. */
+.good { position: absolute; left: 34%; top: 0; width: 32%; height: 26px; background-color: #16653499; }
+.perfect { position: absolute; left: 42%; top: 0; width: 16%; height: 26px; background-color: #22c55e99; }
+.middle { position: absolute; left: 50%; top: 0; width: 2px; height: 26px; margin-left: -1px;
+          background-color: #f8fafc; }
+.hit { position: absolute; top: 4px; width: 4px; height: 18px; margin-left: -2px; border-radius: 2px;
+       background-color: #fdba7480; }
+.last { top: 0; height: 26px; background-color: var(--orange); }
+.ends { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.correction { margin: 10px 0 2px 0; }
+.big { font-size: 24px; font-weight: bold; }
+
+/* The calibration is over the page, so the pointer cannot use the controls
+ * under it. */
+.cover { position: absolute; left: 0; top: 0; display: flex; align-items: center; justify-content: center;
+         width: 100%; height: 100vh; background-color: #020617cc; }
+.dialog { width: 540px; padding: 24px 30px; border-radius: 14px; border: 1px solid #334155;
+          background-color: var(--panel); }
+.dialog h2 { margin-bottom: 8px; font-size: 22px; font-weight: bold; color: var(--orange-light); }
+.tap { width: 100%; height: 84px; line-height: 84px; padding: 0; margin: 14px 0; border-radius: 10px; font-size: 22px; font-weight: bold;
+       background-color: var(--orange); color: var(--dark); }
+.tap:active { background-color: var(--orange-light); }
+.taps { display: flex; gap: 7px; margin-bottom: 8px; }
+.tap-dot { width: 15px; height: 15px; border-radius: 8px; border: 1px solid #475569; background-color: var(--button); }
+.done { border-color: #4ade80; background-color: #4ade80; }
+.found { color: #4ade80; }

@@ -119,3 +119,89 @@ pitch_semitones = [-1.0, 1.0]
 priority = 220
 max_instances = 3
 at_limit = "stop_oldest"
+
+# The interactive music of the Music tab. The buttons change its section, and
+# each change waits for the next bar line. The battle gets more layers with the
+# intensity. make_music.py makes the files: loops of 4 bars at 120 beats per
+# minute.
+[music.fight]
+bpm = 120
+bus = "music"
+volume_db = -3.0
+
+[music.fight.params.intensity]
+range = [0.0, 1.0]
+default = 0.5
+smoothing = 1.0
+
+# The pads sound on over the end of the loop, so the start of the file is not
+# silent: a short fade in keeps the start of the section free of clicks.
+[music.fight.sections.calm]
+bars = 4
+fade_in = 0.1
+
+[[music.fight.sections.calm.layers]]
+sound = "sounds/calm_pads.ogg"
+
+[[music.fight.sections.calm.layers]]
+sound = "sounds/calm_melody.ogg"
+curves = [{ param = "intensity", target = "volume_db", points = [[0.0, -96.0], [0.2, -18.0], [0.5, 0.0]] }]
+
+[music.fight.sections.battle]
+bars = 4
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/battle_drums.ogg"
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/battle_bass.ogg"
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/battle_strings.ogg"
+curves = [{ param = "intensity", target = "volume_db", points = [[0.2, -96.0], [0.3, -18.0], [0.5, 0.0]] }]
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/battle_lead.ogg"
+curves = [{ param = "intensity", target = "volume_db", points = [[0.6, -96.0], [0.7, -18.0], [0.9, 0.0]] }]
+
+# The victory plays once, and then the calm music follows.
+[music.fight.sections.victory]
+bars = 2
+next = "calm"
+layers = [{ sound = "sounds/victory.ogg" }]
+
+# The beat of the calibration: slow and clear, so that a long delay does not
+# look like the next beat. It is not on the music bus, so the player hears it
+# with the music volume at 0 and in the pause too.
+[music.metronome]
+bpm = 75
+bus = "cards"
+
+[music.metronome.sections.click]
+bars = 1
+change_at = "now"
+layers = [{ sound = "sounds/metronome.ogg" }]
+
+# The card. card_play answers each press at once. The other sounds tell how good
+# the press was: the notes wait for the next quarter beat, so they fit the music.
+[events.card_play]
+sounds = ["sounds/card_play.ogg"]
+priority = 210
+bus = "cards"
+
+[events.card_good]
+sounds = ["sounds/card_good.ogg"]
+start_at = "quarter_beat"
+priority = 210
+bus = "cards"
+
+[events.card_perfect]
+sounds = ["sounds/card_perfect.ogg"]
+start_at = "quarter_beat"
+priority = 210
+bus = "cards"
+
+[events.card_miss]
+sounds = ["sounds/card_miss.ogg"]
+priority = 210
+bus = "cards"

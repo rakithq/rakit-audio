@@ -3,7 +3,8 @@ Sounds of the sound test room
 All sounds here are in the public domain under CC0 1.0 Universal:
 https://creativecommons.org/publicdomain/zero/1.0/
 
-make_sounds.py (one folder up) makes these files from the packs below.
+make_sounds.py (one folder up) makes these files from the packs below, and
+make_music.py makes the ones at the end.
 
 music.ogg
     "Synthwave House Loop" by Fupi, CC0 1.0
@@ -37,3 +38,9 @@ ui_hover.ogg, ui_move.ogg, ui_press.ogg, ui_tick.ogg, ui_toggle.ogg
     https://kenney.nl/assets/interface-sounds
     Files Audio/tick_002, select_001, click_002, tick_004 and toggle_001
     (.ogg), in this order, not changed.
+
+calm_pads.ogg, calm_melody.ogg, battle_drums.ogg, battle_bass.ogg,
+battle_strings.ogg, battle_lead.ogg, victory.ogg, metronome.ogg,
+card_play.ogg, card_good.ogg, card_perfect.ogg, card_miss.ogg
+    Made for this sample by make_music.py, which computes each sound: they
+    have no source files. CC0 1.0.

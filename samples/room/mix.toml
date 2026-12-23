@@ -8,6 +8,7 @@
 #   |   +-- steps
 #   |   +-- world
 #   +-- dialog
+#   +-- cards     the card and the metronome of the Music tab
 #   +-- ui        not under game: the controls sound in the pause too
 #   +-- hall      echoes only; game and dialog send to it
 
@@ -37,6 +38,10 @@ high_pass_hz = 90.0
 
 [bus.dialog.sends]
 hall = -9.0
+
+# The card and the metronome: a little louder than the music.
+[bus.cards]
+volume_db = -6.0
 
 # The sounds of the controls. They do not go to the hall, and nothing ducks
 # or pauses them.
