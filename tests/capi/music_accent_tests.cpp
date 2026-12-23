@@ -345,6 +345,28 @@ TEST_CASE("the fade in of a sound that waits starts on the beat") {
     CHECK(max_difference(played, expected) < 1e-3F);
 }
 
+TEST_CASE("a stop right after the start on the beat fades the sound out") {
+    AccentContext context;
+    context.add("tone.wav", constant_wav(0.5, 2 * length));
+    context.load_hit("[events.hit]\nsounds = ['tone.wav']\nload = 'decoded'\nstart_at = 'bar'\n"
+                     "fade_in = 0.01\n");
+    CHECK(context.play() == RKAU_OK);
+    context.settle();
+    static_cast<void>(context.render(960));
+    const rkau_instance instance = context.play_event("hit");
+    context.settle();
+    // The fade in ends with this block, and its update is the first one after
+    // the start.
+    static_cast<void>(context.render(bar - 960));
+    static_cast<void>(context.render(480));
+    CHECK(rkau_instance_stop(context.get(), instance, 1.0F) == RKAU_OK);
+    context.update();
+    const std::vector<float> played = context.render(24000);
+    CHECK(played.front() > 0.45F);
+    CHECK(played.back() > 0.24F);
+    CHECK(played.back() < 0.26F);
+}
+
 TEST_CASE("a sound that waits for its fade in takes no voice from another sound") {
     // One voice for the music, and one that the quiet tone has.
     AccentContext context{[](rkau_context_desc& desc) { desc.max_voices = 2; }};

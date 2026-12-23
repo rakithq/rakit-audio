@@ -759,8 +759,10 @@ bool InstancePool::send_losers() noexcept {
 }
 
 void InstancePool::update(double time, bool send, std::span<const float> bus_gains) noexcept {
-    time_ = time;
+    // With the time of the last update: a voice that started since then can be as
+    // loud as after that time.
     read_voices();
+    time_ = time;
     if (!send) {
         return;
     }
