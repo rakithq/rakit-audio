@@ -29,6 +29,15 @@ struct SectionStart {
     bool plays_once = false;
 };
 
+// The frame of the beat `beat` of a pass of `section`, a whole one, with the
+// same rounding as for the passes of the voices. It is the only step from beats
+// to frames.
+[[nodiscard]] std::uint64_t frame_of_beat(const SectionStart& section, std::uint32_t beat) noexcept;
+// The last line of a grid of `beats` beats up to `frame`, a frame of a pass of
+// `section`: the count of its lines before.
+[[nodiscard]] std::uint32_t line_before(const SectionStart& section, std::uint32_t beats,
+                                        std::uint64_t frame) noexcept;
+
 // When the music changes next.
 struct NextChange {
     static constexpr std::uint64_t never = ~std::uint64_t{0};
@@ -90,13 +99,8 @@ class MusicTimeline {
     void advance(std::uint32_t frames) noexcept;
 
   private:
-    // The frame of the beat `beat` of a pass, a whole one. It is the only step
-    // from beats to frames.
-    [[nodiscard]] std::uint64_t frame_of_beat(std::uint32_t beat) const noexcept;
     // The beats between two lines where a section with `change_at` can start.
     [[nodiscard]] std::uint32_t beats_between_lines(ChangeAt change_at) const noexcept;
-    // The last line of a grid of `beats` beats up to the place of now.
-    [[nodiscard]] std::uint32_t line_before(std::uint32_t beats) const noexcept;
     // The place after `frame`, as a 32.32 number of frames.
     [[nodiscard]] std::uint64_t position_after(std::uint64_t frame) const noexcept;
 

@@ -9,6 +9,21 @@
 
 namespace rakit::audio {
 
+std::uint64_t frame_of_beat(const SectionStart& section, std::uint32_t beat) noexcept {
+    return section_frames(seconds_of_bars(1, beat, section.bpm), section.sample_rate);
+}
+
+std::uint32_t line_before(const SectionStart& section, std::uint32_t beats,
+                          std::uint64_t frame) noexcept {
+    std::uint32_t first = 0;
+    std::uint32_t last = section.bars * section.beats_per_bar / beats;
+    while (last - first > 1) {
+        const std::uint32_t middle = first + ((last - first) / 2);
+        (frame_of_beat(section, middle * beats) <= frame ? first : last) = middle;
+    }
+    return first;
+}
+
 bool MusicTimeline::cancel(std::uint32_t group) noexcept {
     if (group == 0 || waiting_.group != group) {
         return false;
@@ -25,11 +40,6 @@ void MusicTimeline::set_leave(std::uint32_t group, std::uint32_t fade_out_frames
     }
 }
 
-std::uint64_t MusicTimeline::frame_of_beat(std::uint32_t beat) const noexcept {
-    // The same rounding as for the passes of the voices.
-    return section_frames(seconds_of_bars(1, beat, playing_.bpm), playing_.sample_rate);
-}
-
 std::uint32_t MusicTimeline::beats_between_lines(ChangeAt change_at) const noexcept {
     switch (change_at) {
     case ChangeAt::beat:
@@ -41,17 +51,6 @@ std::uint32_t MusicTimeline::beats_between_lines(ChangeAt change_at) const noexc
         break;
     }
     return playing_.bars * playing_.beats_per_bar;
-}
-
-std::uint32_t MusicTimeline::line_before(std::uint32_t beats) const noexcept {
-    // The last line with a frame up to the one of now.
-    std::uint32_t first = 0;
-    std::uint32_t last = playing_.bars * playing_.beats_per_bar / beats;
-    while (last - first > 1) {
-        const std::uint32_t middle = first + ((last - first) / 2);
-        (frame_of_beat(middle * beats) <= frame_ ? first : last) = middle;
-    }
-    return first;
 }
 
 std::uint64_t MusicTimeline::position_after(std::uint64_t frame) const noexcept {
@@ -72,12 +71,13 @@ NextChange MusicTimeline::next_change() const noexcept {
         return {.frames = 0, .at_end = false};
     }
     const std::uint32_t beats = beats_between_lines(change_at);
-    const std::uint32_t line = line_before(beats);
+    const std::uint32_t line = line_before(playing_, beats, frame_);
     // The first output frame at a line or after it is on the line.
-    if (change_at != ChangeAt::end && position_after(frame_of_beat(line * beats)) < playing_.step) {
+    if (change_at != ChangeAt::end &&
+        position_after(frame_of_beat(playing_, line * beats)) < playing_.step) {
         return {.frames = 0, .at_end = false};
     }
-    const std::uint64_t target = frame_of_beat((line + 1) * beats);
+    const std::uint64_t target = frame_of_beat(playing_, (line + 1) * beats);
     // A longer time than this does not fit, and is much longer than a block.
     constexpr std::uint64_t most = 0x7FFFFFFFU;
     const std::uint64_t distance =
@@ -101,7 +101,8 @@ SectionChange MusicTimeline::change(bool at_end) noexcept {
         const std::uint32_t beats = beats_between_lines(at_end ? ChangeAt::end : next.change_at);
         // The time since the line, which is less than an output frame when the
         // section waited for it.
-        const std::uint64_t late = position_after(frame_of_beat(line_before(beats) * beats));
+        const std::uint64_t late =
+            position_after(frame_of_beat(playing_, line_before(playing_, beats, frame_) * beats));
         if (late < playing_.step) {
             change.position = static_cast<std::uint64_t>(static_cast<double>(late) *
                                                          static_cast<double>(next.step) /
