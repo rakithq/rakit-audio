@@ -1007,7 +1007,7 @@ std::expected<void, Error> Context::set_music_param(std::uint32_t music, std::ui
         return std::unexpected(Error::invalid_argument);
     }
     MusicStore& store = events_.music();
-    const std::expected<Piece*, Error> piece = store.piece(music);
+    const std::expected<const Piece*, Error> piece = store.piece(music);
     if (!piece) {
         return std::unexpected(piece.error());
     }

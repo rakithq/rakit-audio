@@ -108,23 +108,29 @@ void MusicPlayer::reload(const MusicStore& store, const MusicState& state,
                          std::uint32_t file) noexcept {
     // The section that waits can have started since the last update.
     follow(state);
-    const auto is_changed = [&](const Play& play) noexcept {
-        return play.group != 0 && store.found_piece(play.place.piece).file == file;
+    const auto is_changed = [&](const Place& place) noexcept {
+        return place != Place() && store.found_piece(place.piece).file == file;
     };
-    if (is_changed(current_)) {
+    if (is_changed(current_.place)) {
         no_following_ = false;
         leave_changed_ = true;
     }
-    if (!is_changed(next_)) {
+    if (!is_changed(next_.place)) {
         return;
     }
     if (!next_.follows) {
-        // The update opens it again. A later wish of the game stays.
-        wanted_ = wanted_ == Place() ? next_.place : wanted_;
+        next_.is_old = true;
         return;
     }
     // The section can have another `next` now.
+    const Place following = next_.place;
     cancel_next();
+    const std::expected<const MusicSection*, Error> section =
+        store.section(store.found_piece(following.piece), current_.place.section);
+    if (section && (*section)->next == following.section) {
+        // When the mixer started it already, the music does not go back.
+        kept_ = Place();
+    }
 }
 
 void MusicPlayer::step_layers(MusicStore& store, double seconds) const noexcept {
@@ -176,20 +182,40 @@ std::uint32_t sound_number_of(std::span<const MusicLayer> layers,
 
 } // namespace
 
+const MusicLayer* MusicPlayer::find_layer(std::span<const MusicLayer> layers,
+                                          MusicPlace& place) const noexcept {
+    auto layer = std::ranges::find_if(layers, [&](const MusicLayer& item) noexcept {
+        return hash_name(item.sound->path()) == place.sound_hash &&
+               sound_number_of(layers, item) == place.sound_number;
+    });
+    if (layer == layers.end() && place.layer < layers.size()) {
+        // The layer at its place has another file now, when no other instance
+        // plays that file.
+        const MusicLayer& item = layers[place.layer];
+        if (!instances_->plays_layer(place.group, hash_name(item.sound->path()),
+                                     sound_number_of(layers, item))) {
+            layer = layers.begin() + place.layer;
+        }
+    }
+    if (layer == layers.end()) {
+        // A later layer at its place is not this one.
+        place.layer = MusicPlace::no_layer;
+        return nullptr;
+    }
+    place.layer = static_cast<std::uint32_t>(layer - layers.begin());
+    return &*layer;
+}
+
 void MusicPlayer::take_layer(const MusicStore& store, Instance& instance) const noexcept {
-    const MusicPlace& place = instance.start.music;
+    MusicPlace& place = instance.start.music;
     const Piece& piece = store.found_piece(place.piece);
     const std::expected<const MusicSection*, Error> section = store.section(piece, place.section);
     if (!section) {
         return;
     }
     instance.start.fade_out_frames = frames_of_seconds((*section)->fade_out_seconds, sample_rate_);
-    const std::span<const MusicLayer> layers = store.layers(**section);
-    const auto layer = std::ranges::find_if(layers, [&](const MusicLayer& item) noexcept {
-        return hash_name(item.sound->path()) == place.sound_hash &&
-               sound_number_of(layers, item) == place.sound_number;
-    });
-    if (layer == layers.end()) {
+    const MusicLayer* const layer = find_layer(store.layers(**section), place);
+    if (layer == nullptr) {
         return;
     }
     instance.start.voice.volume_db = piece.volume_db + layer->volume_db;
@@ -204,6 +230,9 @@ void MusicPlayer::update(MusicStore& store, const MusicState& state, double seco
         // No file of it can play, or its bus stopped.
         no_following_ = no_following_ || next_.follows;
         next_ = Play();
+    }
+    if (next_.is_old && wanted_ == Place()) {
+        wanted_ = next_.place;
     }
     if (wanted_ != Place()) {
         if (const std::expected<void, Error> opened = open_wanted(store);
@@ -249,13 +278,16 @@ void MusicPlayer::follow(const MusicState& state) noexcept {
     if (next_.group == state.started) {
         next_ = Play();
         kept_ = Place();
-    } else if (next_.group != 0 && !next_.follows && next_.place == current_.place) {
-        // The mixer started the section with the old values before it could take
-        // it back for the new ones. It plays, so it does not start again.
-        cancel_next();
-    } else if (wanted_ == Place() && (next_.group == 0 || next_.follows)) {
-        // The mixer started it before it could take it back.
+        return;
+    }
+    // The mixer started a section before it could take it back.
+    if (wanted_ == Place() && (next_.group == 0 || next_.follows)) {
         wanted_ = kept_;
+    }
+    if (next_.follows || next_.place == current_.place) {
+        // It comes after another section, or it is the one that started, with
+        // its values from before a reload.
+        cancel_next();
     }
 }
 
@@ -369,6 +401,7 @@ std::expected<void, Error> MusicPlayer::start_layers(const MusicStore& store, co
                     .bus_name_hash = hash_name(piece.bus_name.view()),
                     .sound_hash = hash_name(layer.sound->path()),
                     .sound_number = sound_number_of(layers, layer),
+                    .layer = static_cast<std::uint32_t>(&layer - layers.data()),
                 },
         };
         apply_curve_values(start.voice, start.curve);

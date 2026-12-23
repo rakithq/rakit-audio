@@ -52,6 +52,9 @@ inline double level_after_frame(const MixContext& context) {
 inline bool near(double actual, double expected) {
     return std::abs(actual - expected) <= 1e-4;
 }
+inline bool near(float actual, double expected) {
+    return near(static_cast<double>(actual), expected);
+}
 
 inline double gain_of(double decibels) {
     return std::pow(10.0, decibels / 20.0);

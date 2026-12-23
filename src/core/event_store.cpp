@@ -436,23 +436,6 @@ EventParam make_param(const data::ParamDefinition& definition, std::uint32_t nam
     };
 }
 
-// Adds `count` curves of `definitions` from `first` to `curves`, and their
-// points to `points`. Both lists have room for them.
-void copy_curves(const data::ParamDefinitions& definitions, std::uint32_t first,
-                 std::uint32_t count, Array<EventCurve>& curves,
-                 Array<CurvePoint>& points) noexcept {
-    for (const data::CurveDefinition& curve : definitions.curves.span().subspan(first, count)) {
-        EventCurve added{
-            .param = curve.param,
-            .target = curve.target,
-            .first_point = curve.first_point,
-            .point_count = curve.point_count,
-        };
-        copy_items(definitions.points, added.first_point, added.point_count, points);
-        curves.push_back_within_capacity(added);
-    }
-}
-
 // True when `sound` cannot play with `layers`, the layers of its section: the
 // first one that is not empty tells the sample rate.
 bool has_other_rate(const Sound& sound, std::span<const MusicLayer> layers) noexcept {
@@ -495,14 +478,14 @@ std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadM
         // The frames of its file after the last bar.
         return added;
     }
-    const MusicLayer layer{
+    MusicLayer layer{
         .sound = sound,
         .volume_db = definition.volume_db,
-        .first_curve = static_cast<std::uint32_t>(fresh.music.curves.size()),
+        .first_curve = definition.first_curve,
         .curve_count = definition.curve_count,
     };
-    copy_curves(definitions, definition.first_curve, definition.curve_count, fresh.music.curves,
-                fresh.music.points);
+    copy_curves(definitions.curves, definitions.points, layer.first_curve, layer.curve_count,
+                fresh.music.curves, fresh.music.points);
     fresh.music.layers.push_back_within_capacity(layer);
     ++section.layer_count;
     return {};
@@ -684,10 +667,10 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
         lists.params.push_back_within_capacity(added);
         ++event.param_count;
     }
-    event.first_curve = static_cast<std::uint32_t>(lists.curves.size());
+    event.first_curve = definition.first_curve;
     event.curve_count = definition.curve_count;
-    copy_curves(definitions, definition.first_curve, definition.curve_count, lists.curves,
-                lists.points);
+    copy_curves(definitions.curves, definitions.points, event.first_curve, event.curve_count,
+                lists.curves, lists.points);
     copy_items(definitions.points, event.spatial.first_point, event.spatial.point_count,
                lists.points);
     if (definition.set_count > 0) {
@@ -787,11 +770,8 @@ Event EventStore::copy_event(const Event& event, const EventLists& from,
         copy_items(from.value_numbers, param.first_value, param.value_count, target.value_numbers);
         target.params.push_back_within_capacity(param);
     }
-    copy.first_curve = static_cast<std::uint32_t>(target.curves.size());
-    for (EventCurve curve : from.curves.span().subspan(event.first_curve, event.curve_count)) {
-        copy_items(from.points, curve.first_point, curve.point_count, target.points);
-        target.curves.push_back_within_capacity(curve);
-    }
+    copy_curves(from.curves, from.points, copy.first_curve, copy.curve_count, target.curves,
+                target.points);
     copy_items(from.points, copy.spatial.first_point, copy.spatial.point_count, target.points);
     if (event.set_param != Event::no_param) {
         const std::uint32_t set_count =

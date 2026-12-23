@@ -7,7 +7,6 @@
 #include "rakit_test.hpp"
 #include "reload_support.hpp"
 
-#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <string>
@@ -18,9 +17,11 @@ using rakit::test::constant_wav;
 using rakit::test::fight;
 using rakit::test::fight_section;
 using rakit::test::find_music;
+using rakit::test::gain_of;
 using rakit::test::load_modes;
 using rakit::test::max_difference;
 using rakit::test::MusicContext;
+using rakit::test::near;
 using rakit::test::ramp_from;
 using rakit::test::ramp_wav;
 
@@ -67,14 +68,6 @@ float level_after(MusicContext& context) {
     return context.render(480).back();
 }
 
-bool is_near(float value, double expected) {
-    return std::fabs(static_cast<double>(value) - expected) < static_cast<double>(tolerance);
-}
-
-double gain_of(double decibels) {
-    return std::pow(10.0, decibels / 20.0);
-}
-
 } // namespace
 
 TEST_CASE("a layer that the game turns up comes in at the place of the beat") {
@@ -113,12 +106,12 @@ TEST_CASE("the volumes of a piece, a layer and its curves add") {
                                   "points = [[0, -20], [1, 0]] }, "
                                   "{ param = 'other', target = 'volume_db', "
                                   "points = [[0, -1], [1, -7]] }] }"));
-    CHECK(is_near(level_after(context), gain_of(-2.0 - 3.0 - 10.0 - 1.0)));
+    CHECK(near(level_after(context), gain_of(-2.0 - 3.0 - 10.0 - 1.0)));
     const rkau_music_id music = find_music(context.get(), "fight");
     CHECK(rkau_music_set_param(context.get(), music, find_param(context, "other"), 0.5F) ==
           RKAU_OK);
     context.update();
-    CHECK(is_near(level_after(context), gain_of(-2.0 - 3.0 - 10.0 - 4.0)));
+    CHECK(near(level_after(context), gain_of(-2.0 - 3.0 - 10.0 - 4.0)));
 }
 
 TEST_CASE("a parameter of the music moves over its smoothing time while the music plays") {
@@ -127,18 +120,18 @@ TEST_CASE("a parameter of the music moves over its smoothing time while the musi
     // The full range takes 0.2 seconds, which are 20 updates.
     context.start(fight("decoded", danger(", smoothing = 0.2")) +
                   layered("calm", layer("one.wav", "-20")));
-    CHECK(is_near(level_after(context), gain_of(-20.0)));
+    CHECK(near(level_after(context), gain_of(-20.0)));
     CHECK(set_danger(context, 1.0F) == RKAU_OK);
     for (int step = 0; step <= 20; ++step) {
-        CHECK(is_near(level_after(context), gain_of(-20.0 + step)));
+        CHECK(near(level_after(context), gain_of(-20.0 + step)));
     }
-    CHECK(is_near(level_after(context), 1.0));
+    CHECK(near(level_after(context), 1.0));
     // It turns around on its way.
     CHECK(set_danger(context, 0.5F) == RKAU_OK);
     static_cast<void>(context.render(std::size_t{4} * 480));
     CHECK(set_danger(context, 1.0F) == RKAU_OK);
-    CHECK(is_near(level_after(context), gain_of(-4.0)));
-    CHECK(is_near(level_after(context), gain_of(-3.0)));
+    CHECK(near(level_after(context), gain_of(-4.0)));
+    CHECK(near(level_after(context), gain_of(-3.0)));
 }
 
 TEST_CASE("a parameter of the music is there at once while no music plays") {
@@ -149,7 +142,7 @@ TEST_CASE("a parameter of the music is there at once while no music plays") {
     CHECK(set_danger(context, 0.5F) == RKAU_OK);
     CHECK(context.play() == RKAU_OK);
     context.settle();
-    CHECK(is_near(level_after(context), gain_of(-10.0)));
+    CHECK(near(level_after(context), gain_of(-10.0)));
     // The stop comes in the middle of a move, and the value stays.
     CHECK(set_danger(context, 1.0F) == RKAU_OK);
     CHECK(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
@@ -157,7 +150,7 @@ TEST_CASE("a parameter of the music is there at once while no music plays") {
     static_cast<void>(context.render(960));
     CHECK(context.play() == RKAU_OK);
     context.settle();
-    CHECK(is_near(level_after(context), 1.0));
+    CHECK(near(level_after(context), 1.0));
 }
 
 TEST_CASE("a value that comes after the play and before the first frame is there at once") {
@@ -169,7 +162,7 @@ TEST_CASE("a value that comes after the play and before the first frame is there
     static_cast<void>(rkau_context_update(context.get(), 0.0F));
     CHECK(set_danger(context, 1.0F) == RKAU_OK);
     context.settle();
-    CHECK(is_near(level_after(context), 1.0));
+    CHECK(near(level_after(context), 1.0));
 }
 
 TEST_CASE("a value that comes while a section waits for its start is there from its first frame") {
@@ -203,11 +196,11 @@ TEST_CASE("the value of a parameter goes with the music to the next section") {
     context.settle();
     // The section waits for its beat, and follows the game all the same.
     CHECK(set_danger(context, 0.5F) == RKAU_OK);
-    CHECK(is_near(context.render(rakit::test::fight_beat - 480).back(), gain_of(-10.0)));
-    CHECK(is_near(level_after(context), 0.5 * gain_of(-20.0)));
+    CHECK(near(context.render(rakit::test::fight_beat - 480).back(), gain_of(-10.0)));
+    CHECK(near(level_after(context), 0.5 * gain_of(-20.0)));
     CHECK(set_danger(context, 1.0F) == RKAU_OK);
     context.update();
-    CHECK(is_near(level_after(context), 0.5));
+    CHECK(near(level_after(context), 0.5));
 }
 
 TEST_CASE("each piece of music has its own value of a parameter") {
@@ -221,7 +214,7 @@ TEST_CASE("each piece of music has its own value of a parameter") {
     CHECK(set_danger(context, 3.0F) == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(context.play() == RKAU_OK);
     context.settle();
-    CHECK(is_near(level_after(context), gain_of(-20.0)));
+    CHECK(near(level_after(context), gain_of(-20.0)));
 }
 
 TEST_CASE("the game can set only a parameter that the piece has, in its range") {
@@ -254,7 +247,7 @@ TEST_CASE("the game can set only a parameter that the piece has, in its range") 
         CHECK(set(music, param, value) == RKAU_ERROR_INVALID_ARGUMENT);
     }
     context.update();
-    CHECK(is_near(level_after(context), gain_of(-10.0)));
+    CHECK(near(level_after(context), gain_of(-10.0)));
 }
 
 TEST_CASE("one parameter name has one kind in the events and the music") {

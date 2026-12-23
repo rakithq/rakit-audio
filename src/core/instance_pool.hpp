@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 
 namespace rakit::audio {
@@ -108,6 +109,10 @@ struct MusicPlace {
     // layer to another place.
     std::uint64_t sound_hash = 0;
     std::uint32_t sound_number = 0;
+    // Its index in its section, which finds it when a reload changes its file,
+    // or `no_layer` when it is gone.
+    static constexpr std::uint32_t no_layer = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t layer = no_layer;
 };
 
 // All that a new instance needs. An instance of the music has the event 0,
@@ -313,6 +318,11 @@ class InstancePool {
     // True while an instance of the music group `group` plays or waits for its
     // start, and does not fade out after a stop.
     [[nodiscard]] bool plays_music(std::uint32_t group) const noexcept;
+    // Whether an instance plays, for the music with the number `group`, the
+    // sound file with the hash `sound_hash` that is the number `sound_number`
+    // in its section.
+    [[nodiscard]] bool plays_layer(std::uint32_t group, std::uint64_t sound_hash,
+                                   std::uint32_t sound_number) const noexcept;
     // True while the player hears an instance of the piece of music with the id
     // `piece`: one that plays or fades out.
     [[nodiscard]] bool hears_piece(std::uint32_t piece) const noexcept;

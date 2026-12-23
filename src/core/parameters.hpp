@@ -3,8 +3,11 @@
 // (docs/adr/0012-game-parameters-curves-and-sound-sets.md).
 #pragma once
 
+#include "core/array.hpp"
+
 #include <array>
 #include <cstdint>
+#include <span>
 
 namespace rakit::audio {
 
@@ -76,6 +79,28 @@ struct EventCurve {
     std::uint32_t first_point = 0;
     std::uint32_t point_count = 0;
 };
+
+// Copies `count` curves of `from` from `first` to the end of `curves`, with
+// their points in `from_points` to the end of `points`, and moves `first` to
+// their new place. Both lists have room for them. A `Curve` is an EventCurve,
+// or a data::CurveDefinition of a loaded file.
+template <class Curve>
+void copy_curves(const Array<Curve>& from, const Array<CurvePoint>& from_points,
+                 std::uint32_t& first, std::uint32_t count, Array<EventCurve>& curves,
+                 Array<CurvePoint>& points) noexcept {
+    const std::span<const Curve> items = from.span().subspan(first, count);
+    first = static_cast<std::uint32_t>(curves.size());
+    for (const Curve& item : items) {
+        EventCurve curve{
+            .param = item.param,
+            .target = item.target,
+            .first_point = item.first_point,
+            .point_count = item.point_count,
+        };
+        copy_items(from_points, curve.first_point, curve.point_count, points);
+        curves.push_back_within_capacity(curve);
+    }
+}
 
 // The value of one game parameter of an instance or a piece of music.
 struct ParamState {

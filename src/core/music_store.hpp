@@ -159,7 +159,6 @@ class MusicStore {
     // The piece with `piece_id`, also when it is removed, or
     // Error::invalid_argument for an id that find() never gave.
     [[nodiscard]] std::expected<const Piece*, Error> piece(std::uint32_t piece_id) const noexcept;
-    [[nodiscard]] std::expected<Piece*, Error> piece(std::uint32_t piece_id) noexcept;
     // The piece with `piece_id`, an id that find() gave.
     [[nodiscard]] const Piece& found_piece(std::uint32_t piece_id) const noexcept {
         return pieces_[piece_id - 1];
@@ -210,8 +209,6 @@ class MusicStore {
     // `old` are the values before it.
     static void make_values(Piece& piece, std::span<const EventParam> params,
                             const InstanceParams& old) noexcept;
-    // Copies the curves of `layer`, a layer of the store, to `fresh`.
-    void copy_layer_curves(MusicLayer& layer, Fresh& fresh) const noexcept;
 
     struct PieceName {
         const Array<Piece>* pieces;

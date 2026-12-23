@@ -62,6 +62,9 @@ class MusicPlayer {
         // It is the `next` section of the one that plays, not a wish of the
         // game.
         bool follows = false;
+        // It waits with the values from before a reload: the update opens it
+        // again.
+        bool is_old = false;
     };
 
     // Whether `play` is one of `place` that plays or waits for its start.
@@ -98,6 +101,10 @@ class MusicPlayer {
     // Moves the parameter values of the pieces, and changes the layers of each
     // piece that changed.
     void step_layers(MusicStore& store, double seconds) const noexcept;
+    // The layer of `layers`, the layers of its section, that the instance at
+    // `place` plays, or null when it is gone. Moves `place` to it.
+    [[nodiscard]] const MusicLayer* find_layer(std::span<const MusicLayer> layers,
+                                               MusicPlace& place) const noexcept;
     // Gives `instance`, a layer of the music, the volumes of its layer in
     // `store`, and the fade out of its section. A layer that the event file does
     // not have any more keeps its volumes.

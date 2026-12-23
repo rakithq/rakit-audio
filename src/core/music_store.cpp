@@ -198,7 +198,8 @@ void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
             const std::span<const MusicLayer> old_layers = layers(section);
             section.first_layer = static_cast<std::uint32_t>(fresh.layers.size());
             for (MusicLayer layer : old_layers) {
-                copy_layer_curves(layer, fresh);
+                copy_curves(curves_, points_, layer.first_curve, layer.curve_count, fresh.curves,
+                            fresh.points);
                 fresh.layers.push_back_within_capacity(layer);
             }
             fresh.sections.push_back_within_capacity(section);
@@ -209,16 +210,6 @@ void MusicStore::put(std::uint32_t file, Fresh& fresh) noexcept {
     params_.swap(fresh.params);
     curves_.swap(fresh.curves);
     points_.swap(fresh.points);
-}
-
-void MusicStore::copy_layer_curves(MusicLayer& layer, Fresh& fresh) const noexcept {
-    const std::span<const EventCurve> old =
-        curves_.span().subspan(layer.first_curve, layer.curve_count);
-    layer.first_curve = static_cast<std::uint32_t>(fresh.curves.size());
-    for (EventCurve curve : old) {
-        copy_items(points_, curve.first_point, curve.point_count, fresh.points);
-        fresh.curves.push_back_within_capacity(curve);
-    }
 }
 
 CurveValues MusicStore::curve_values(const Piece& piece, const MusicLayer& layer) const noexcept {
@@ -273,13 +264,6 @@ std::expected<std::uint32_t, Error> MusicStore::find_section(std::uint32_t piece
 }
 
 std::expected<const Piece*, Error> MusicStore::piece(std::uint32_t piece_id) const noexcept {
-    if (piece_id == 0 || piece_id > pieces_.size()) {
-        return std::unexpected(Error::invalid_argument);
-    }
-    return &pieces_[piece_id - 1];
-}
-
-std::expected<Piece*, Error> MusicStore::piece(std::uint32_t piece_id) noexcept {
     if (piece_id == 0 || piece_id > pieces_.size()) {
         return std::unexpected(Error::invalid_argument);
     }

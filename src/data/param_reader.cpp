@@ -24,12 +24,25 @@ namespace {
 struct OwnerNames {
     std::string_view owner;
     std::string_view curves_owner;
+    std::string_view params_owner;
+    // The keys that tell the values of a parameter.
+    std::string_view value_keys;
 };
 
 OwnerNames names_of(ParamOwner owner) noexcept {
     return owner == ParamOwner::event
-               ? OwnerNames{.owner = "an event", .curves_owner = "an event"}
-               : OwnerNames{.owner = "a piece of music", .curves_owner = "a layer"};
+               ? OwnerNames{
+                     .owner = "an event",
+                     .curves_owner = "an event",
+                     .params_owner = "event",
+                     .value_keys = "'range' or 'values'",
+                 }
+               : OwnerNames{
+                     .owner = "a piece of music",
+                     .curves_owner = "a layer",
+                     .params_owner = "piece of music",
+                     .value_keys = "'range'",
+                 };
 }
 
 // Reads the `range` of a number parameter: a list of two finite numbers,
@@ -137,7 +150,8 @@ void read_param_default(const TomlValue& value, ParamDefinition& param,
     param.default_value = number;
 }
 
-// Reads one [events.EVENT.params.NAME] table into `param`.
+// Reads one table of `params`, [events.EVENT.params.NAME] or
+// [music.PIECE.params.NAME], into `param`.
 std::expected<void, Error> read_param(const TomlValue& table, ParamOwner owner,
                                       ParamDefinition& param, Array<ValueDefinition>& values,
                                       Reporter& reporter) noexcept {
@@ -169,12 +183,11 @@ std::expected<void, Error> read_param(const TomlValue& table, ParamOwner owner,
         return {};
     }
     if (range == nullptr && list == nullptr) {
-        reporter.error(table.key_position,
-                       MessageBuilder()
-                           .append("the parameter '")
-                           .append(table.key)
-                           .append(owner == ParamOwner::music ? "' needs 'range'"
-                                                              : "' needs 'range' or 'values'"));
+        reporter.error(table.key_position, MessageBuilder()
+                                               .append("the parameter '")
+                                               .append(table.key)
+                                               .append("' needs ")
+                                               .append(names_of(owner).value_keys));
         return {};
     }
     if (range != nullptr) {
@@ -288,7 +301,7 @@ std::expected<void, Error> read_curve(const TomlValue& table, ParamOwner owner,
         reporter.error(param_key->position,
                        MessageBuilder()
                            .append("'param' must be the name of a parameter of the ")
-                           .append(owner == ParamOwner::event ? "event" : "piece of music"));
+                           .append(names_of(owner).params_owner));
         return {};
     }
     const ParamDefinition* param = &params[curve.param];

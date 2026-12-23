@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,16 +25,13 @@ using rakit::test::gain_of;
 using rakit::test::load_modes;
 using rakit::test::max_difference;
 using rakit::test::MusicContext;
+using rakit::test::near;
 using rakit::test::ramp_from;
 using rakit::test::ramp_wav;
 
 namespace {
 
 constexpr float tolerance = 1e-4F;
-
-bool is_near(float value, double expected) {
-    return std::fabs(static_cast<double>(value) - expected) < static_cast<double>(tolerance);
-}
 
 // The start section of the piece "fight" with the layers `layers`.
 std::string calm(std::string_view layers, std::string_view keys = {}) {
@@ -91,19 +89,54 @@ TEST_CASE("a layer keeps its sound file when the changed file has the layers in 
     const std::string piece = fight("decoded");
     Playing playing(piece + calm("{ sound = 'one.wav' }, { sound = 'half.wav' }, "
                                  "{ sound = 'half.wav', volume_db = -96 }"));
-    CHECK(is_near(playing.level(), 1.5));
+    CHECK(near(playing.level(), 1.5));
     playing.change(piece + calm("{ sound = 'half.wav', volume_db = -6 }, "
                                 "{ sound = 'one.wav', volume_db = -20 }, "
                                 "{ sound = 'half.wav', volume_db = -12 }"));
-    CHECK(is_near(playing.level(), (0.5 * gain_of(-6.0)) + 0.1 + (0.5 * gain_of(-12.0))));
-    // A layer that is gone plays on as it was, and a new one comes later.
+    CHECK(near(playing.level(), (0.5 * gain_of(-6.0)) + 0.1 + (0.5 * gain_of(-12.0))));
+    // The first layer gets another file later, and its other values now. The last
+    // layer is gone, and plays on as it was.
+    playing.change(piece + calm("{ sound = 'tenth.wav', volume_db = -3 }, { sound = 'one.wav' }"));
+    CHECK(near(playing.level(), (0.5 * gain_of(-3.0)) + 1.0 + (0.5 * gain_of(-12.0))));
+    // The files change places back.
+    playing.change(piece + calm("{ sound = 'one.wav' }, { sound = 'half.wav' }"));
+    CHECK(near(playing.level(), 0.5 + 1.0 + (0.5 * gain_of(-12.0))));
     playing.change(piece + calm("{ sound = 'tenth.wav' }, { sound = 'one.wav' }"));
-    CHECK(is_near(playing.level(), (0.5 * gain_of(-6.0)) + 1.0 + (0.5 * gain_of(-12.0))));
     CHECK(rkau_music_stop(playing.context.get(), 0.0F) == RKAU_OK);
     playing.context.update();
     CHECK(playing.context.play() == RKAU_OK);
     playing.context.settle();
-    CHECK(is_near(playing.level(), 1.1));
+    CHECK(near(playing.level(), 1.1));
+}
+
+TEST_CASE("a layer that is gone does not take the place of a later layer") {
+    const std::string piece = fight("decoded");
+    Playing playing(piece + calm("{ sound = 'one.wav' }, { sound = 'half.wav' }"));
+    playing.change(piece + calm("{ sound = 'half.wav' }"));
+    CHECK(near(playing.level(), 1.5));
+    playing.change(piece + calm("{ sound = 'tenth.wav', volume_db = -6 }"));
+    CHECK(near(playing.level(), 1.0 + (0.5 * gain_of(-6.0))));
+}
+
+TEST_CASE("a layer that gets another file follows the game with its old file") {
+    const auto file = [](std::string_view sound, std::string_view low) {
+        return fight("decoded", danger) + calm("{ sound = 'tenth.wav' }, { sound = '" +
+                                               std::string(sound) + "', " + curve(low) + " }");
+    };
+    Playing playing(file("one.wav", "-20"));
+    CHECK(near(playing.level(), 0.1 + gain_of(-10.0)));
+    playing.change(file("half.wav", "-40"));
+    CHECK(near(playing.level(), 0.1 + gain_of(-20.0)));
+    rkau_param_id param = 0;
+    REQUIRE(rkau_param_find(playing.context.get(), "danger", 6, &param) == RKAU_OK);
+    const rkau_music_id music = find_music(playing.context.get(), "fight");
+    CHECK(rkau_music_set_param(playing.context.get(), music, param, 1.0F) == RKAU_OK);
+    playing.context.update();
+    CHECK(near(playing.level(), 0.1 + 1.0));
+    // With no piece, there is no parameter to set.
+    playing.change("");
+    CHECK(rkau_music_set_param(playing.context.get(), music, param, 0.0F) == RKAU_ERROR_NOT_FOUND);
+    CHECK(near(playing.level(), 0.1 + 1.0));
 }
 
 TEST_CASE("a value that the game set stays over a change of the event file") {
@@ -112,13 +145,13 @@ TEST_CASE("a value that the game set stays over a change of the event file") {
         return fight("decoded", "params.danger = { " + std::string(keys) + " }\n") + layers;
     };
     Playing playing(file("range = [0, 1], default = 0.5"));
-    CHECK(is_near(playing.level(), gain_of(-10.0)));
+    CHECK(near(playing.level(), gain_of(-10.0)));
     // The game did not set the value: the new default counts, with smoothing.
     playing.change(file("range = [0, 1], default = 0.8, smoothing = 0.1"));
-    CHECK(is_near(playing.level(), gain_of(-10.0)));
-    CHECK(is_near(playing.level(), gain_of(-8.0)));
+    CHECK(near(playing.level(), gain_of(-10.0)));
+    CHECK(near(playing.level(), gain_of(-8.0)));
     static_cast<void>(playing.context.render(4800));
-    CHECK(is_near(playing.level(), gain_of(-4.0)));
+    CHECK(near(playing.level(), gain_of(-4.0)));
 
     rkau_param_id param = 0;
     REQUIRE(rkau_param_find(playing.context.get(), "danger", 6, &param) == RKAU_OK);
@@ -126,17 +159,17 @@ TEST_CASE("a value that the game set stays over a change of the event file") {
                                  param, 1.0F) == RKAU_OK);
     static_cast<void>(playing.context.render(4800));
     playing.change(file("range = [0, 1], default = 0.2"));
-    CHECK(is_near(playing.level(), 1.0));
-    // It moves into a smaller range. The curve still has points outside it.
+    CHECK(near(playing.level(), 1.0));
+    // It moves into a smaller range.
     playing.change(fight("decoded", "params.danger = { range = [0, 0.5] }\n") +
                    calm("{ sound = 'one.wav', curves = [{ param = 'danger', target = 'volume_db', "
                         "points = [[0, -20], [0.5, -10]] }] }"));
-    CHECK(is_near(playing.level(), gain_of(-10.0)));
+    CHECK(near(playing.level(), gain_of(-10.0)));
     // It also stays while the piece is not in the file.
     playing.change("");
-    CHECK(is_near(playing.level(), gain_of(-10.0)));
+    CHECK(near(playing.level(), gain_of(-10.0)));
     playing.change(file("range = [0, 1]"));
-    CHECK(is_near(playing.level(), gain_of(-10.0)));
+    CHECK(near(playing.level(), gain_of(-10.0)));
 }
 
 TEST_CASE("a changed fade out counts for the section that plays") {
@@ -147,8 +180,8 @@ TEST_CASE("a changed fade out counts for the section that plays") {
     playing.context.settle();
     static_cast<void>(playing.context.render(fight_beat - 480));
     const std::vector<float> samples = playing.context.render(9600);
-    CHECK(is_near(samples[2399], 0.1 + 0.5));
-    CHECK(is_near(samples[4799], 0.1));
+    CHECK(near(samples[2399], 0.1 + 0.5));
+    CHECK(near(samples[4799], 0.1));
 }
 
 TEST_CASE("a section that waits for its start takes all of the changed file") {
@@ -157,12 +190,12 @@ TEST_CASE("a section that waits for its start takes all of the changed file") {
         Playing playing(fight(mode) + first + fight_section("battle", "one.wav"));
         CHECK(playing.context.play("battle") == RKAU_OK);
         playing.context.settle();
-        CHECK(is_near(playing.level(), 0.5));
+        CHECK(near(playing.level(), 0.5));
         playing.change(fight(mode) + first +
                        "[music.fight.sections.battle]\nbars = 1\nchange_at = 'beat'\n"
                        "layers = [{ sound = 'ramp.wav', volume_db = -6 }]\n");
         const std::vector<float> before = playing.context.render(fight_beat - 960);
-        CHECK(is_near(before.back(), 0.5));
+        CHECK(near(before.back(), 0.5));
         std::vector<float> wanted = ramp_from(0, fight_bar);
         for (float& sample : wanted) {
             sample *= static_cast<float>(gain_of(-6.0));
@@ -194,7 +227,7 @@ TEST_CASE("the tempo, the bars and the files change when the section starts agai
         playing.context.update();
         CHECK(playing.context.play() == RKAU_OK);
         playing.context.settle();
-        CHECK(is_near(playing.level(), 0.5));
+        CHECK(near(playing.level(), 0.5));
     }
 }
 
@@ -212,21 +245,21 @@ TEST_CASE("a changed end of the section that plays counts for its pass") {
         static_cast<void>(playing.context.render(fight_length - 480));
         return playing.level();
     };
-    CHECK(is_near(level_after("", ""), 0.5));
-    CHECK(is_near(level_after("", "next = 'one'"), 1.0));
-    CHECK(is_near(level_after("next = 'tenth'", "next = 'one'"), 1.0));
-    CHECK(is_near(level_after("next = 'tenth'", ""), 0.5));
-    CHECK(is_near(level_after("next = 'tenth'", "loop = false"), 0.0));
-    CHECK(is_near(level_after("loop = false", "next = 'tenth'"), 0.1));
-    CHECK(is_near(level_after("loop = false", ""), 0.5));
+    CHECK(near(level_after("", ""), 0.5));
+    CHECK(near(level_after("", "next = 'one'"), 1.0));
+    CHECK(near(level_after("next = 'tenth'", "next = 'one'"), 1.0));
+    CHECK(near(level_after("next = 'tenth'", ""), 0.5));
+    CHECK(near(level_after("next = 'tenth'", "loop = false"), 0.0));
+    CHECK(near(level_after("loop = false", "next = 'tenth'"), 0.1));
+    CHECK(near(level_after("loop = false", ""), 0.5));
 }
 
 TEST_CASE("a next section that no file could play follows when the changed file gives it one") {
     const std::string first = fight("decoded") + fight_section("calm", "half.wav", "next = 'win'");
     Playing playing(first + fight_section("win", "missing.wav"));
-    CHECK(is_near(playing.context.render(fight_length).back(), 0.5));
+    CHECK(near(playing.context.render(fight_length).back(), 0.5));
     playing.change(first + fight_section("win", "one.wav"));
-    CHECK(is_near(playing.context.render(fight_length).back(), 1.0));
+    CHECK(near(playing.context.render(fight_length).back(), 1.0));
 }
 
 TEST_CASE("a next section that starts while the changed file names another one gives way") {
@@ -249,11 +282,11 @@ TEST_CASE("a next section that starts while the changed file names another one g
     constexpr std::size_t frames = 4800;
     std::vector<float> block(frames * 2);
     CHECK(rkau_context_render(context.get(), block.data(), frames) == RKAU_OK);
-    CHECK(is_near(block.back(), 0.1));
+    CHECK(near(block.back(), 0.1));
     // The music goes back to "calm" at the next bar, and then on to "one".
     static_cast<void>(context.render(fight_bar + 4800));
-    CHECK(is_near(context.render(4800).back(), 0.5));
-    CHECK(is_near(context.render(fight_length).back(), 1.0));
+    CHECK(near(context.render(4800).back(), 0.5));
+    CHECK(near(context.render(fight_length).back(), 1.0));
 }
 
 TEST_CASE("a bus stop with the fade of the event file uses the changed fade out") {
@@ -266,7 +299,67 @@ TEST_CASE("a bus stop with the fade of the event file uses the changed fade out"
     REQUIRE(rkau_bus_find(playing.context.get(), "master", 6, &master) == RKAU_OK);
     CHECK(rkau_bus_stop_all(playing.context.get(), master, RKAU_FADE_EVENT) == RKAU_OK);
     playing.context.update();
-    CHECK(is_near(playing.context.render(2400).back(), 0.5));
+    CHECK(near(playing.context.render(2400).back(), 0.5));
+}
+
+TEST_CASE("a section that waits takes the changed file when the game asks for it again") {
+    for (const std::string_view mode : load_modes) {
+        const std::string first = fight(mode) + fight_section("calm", "half.wav", "fade_out = 0");
+        Playing playing(first + fight_section("battle", "one.wav"));
+        CHECK(playing.context.play("battle") == RKAU_OK);
+        playing.context.settle();
+        CHECK(playing.context.change("events.toml", first + fight_section("battle", "tenth.wav")) ==
+              RKAU_OK);
+        // The game asks for its section in each frame.
+        CHECK(playing.context.play("battle") == RKAU_OK);
+        playing.context.settle();
+        CHECK(near(playing.context.render(fight_bar).back(), 0.1));
+    }
+}
+
+TEST_CASE("a reload does not bring back a section that a bus stop took away") {
+    const std::string text =
+        fight("decoded") + fight_section("calm", "half.wav") + fight_section("battle", "one.wav");
+    Playing playing(text);
+    CHECK(playing.context.play("battle") == RKAU_OK);
+    playing.context.settle();
+    rkau_bus_id master = 0;
+    REQUIRE(rkau_bus_find(playing.context.get(), "master", 6, &master) == RKAU_OK);
+    CHECK(rkau_bus_stop_all(playing.context.get(), master, 0.0F) == RKAU_OK);
+    playing.change(text);
+    CHECK(near(playing.context.render(fight_length).back(), 0.0));
+}
+
+TEST_CASE("a reload right before the next section starts does not send the music back") {
+    for (const std::uint32_t max_commands : {1U, 64U}) {
+        MusicContext context([&](rkau_context_desc& desc) { desc.max_commands = max_commands; });
+        context.add("half.wav", constant_wav(0.5, fight_length));
+        context.add("one.wav", constant_wav(1.0, fight_length));
+        context.add("tenth.wav", constant_wav(0.1, fight_length));
+        const std::string text =
+            fight("decoded") + fight_section("calm", "half.wav", "next = 'win'") +
+            fight_section("win", "one.wav", "next = 'lose'") + fight_section("lose", "tenth.wav");
+        CHECK(context.load(text) == RKAU_OK);
+        CHECK(context.play() == RKAU_OK);
+        // The commands of the start can need more than one block.
+        while (context.render(480).back() == 0.0F) {
+        }
+        static_cast<void>(context.render(fight_length - 960));
+        CHECK(context.change("events.toml", text) == RKAU_OK);
+        if (max_commands == 1) {
+            // This command fills the queue in the update.
+            CHECK(rkau_context_set_mono(context.get(), 1) == RKAU_OK);
+            context.update();
+        }
+        constexpr std::size_t frames = 4800;
+        std::vector<float> block(frames * 2);
+        CHECK(rkau_context_render(context.get(), block.data(), frames) == RKAU_OK);
+        CHECK(near(block.back(), 1.0));
+        // One pass of "win", and then its own next section.
+        const std::vector<float> rest = context.render(fight_length + 480 - frames);
+        CHECK(max_difference(rest, std::vector<float>(rest.size(), 1.0F)) < tolerance);
+        CHECK(near(context.render(480).back(), 0.1));
+    }
 }
 
 TEST_CASE("a call of the game in the frame of a reload counts, and not the section that waits") {
@@ -277,7 +370,7 @@ TEST_CASE("a call of the game in the frame of a reload counts, and not the secti
     playing.context.settle();
     CHECK(playing.context.play("win") == RKAU_OK);
     playing.change(text);
-    CHECK(is_near(playing.context.render(fight_bar).back(), 0.1));
+    CHECK(near(playing.context.render(fight_bar).back(), 0.1));
 }
 
 TEST_CASE("a section that waits and that the changed file does not have does not start") {
@@ -286,7 +379,7 @@ TEST_CASE("a section that waits and that the changed file does not have does not
     CHECK(playing.context.play("battle") == RKAU_OK);
     playing.context.settle();
     playing.change(fight("decoded") + fight_section("calm", "half.wav"));
-    CHECK(is_near(playing.context.render(2 * fight_length).back(), 0.5));
+    CHECK(near(playing.context.render(2 * fight_length).back(), 0.5));
 }
 
 TEST_CASE("a section that starts while its changed file comes in takes the new values") {
@@ -319,7 +412,7 @@ TEST_CASE("a section that starts while its changed file comes in takes the new v
     CHECK(context.play() == RKAU_OK);
     context.settle();
     static_cast<void>(context.render(fight_bar));
-    CHECK(is_near(context.render(1).back(), 0.5));
+    CHECK(near(context.render(1).back(), 0.5));
 }
 
 TEST_CASE("a section of another event file waits on over a change") {
@@ -345,5 +438,5 @@ TEST_CASE("a changed event file with an error keeps the volumes and the curves o
     CHECK(playing.context.host.diagnostics.text() ==
           "error events.toml:9:69 'param' must be the name of a parameter of the piece of "
           "music\n");
-    CHECK(is_near(playing.level(), gain_of(-10.0)));
+    CHECK(near(playing.level(), gain_of(-10.0)));
 }

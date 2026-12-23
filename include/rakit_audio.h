@@ -1838,8 +1838,9 @@ RKAU_API rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id m
  * The music (rkau_music_play): the section that plays gets the new
  * `volume_db` of its piece and its layers, `params`, `curves`, `fade_out`,
  * `loop` and `next` at once. A parameter that the game set keeps its value,
- * as for an event. A layer whose `sound` is another file or is gone plays on
- * with its old volume. The other keys apply when a section starts again:
+ * as for an event. A layer whose `sound` is another file plays its old file
+ * on, with the new volume and curves. A layer that is gone plays on with its
+ * old volume, and does not follow the parameters. The other keys apply when a section starts again:
  * `bpm`, `beats_per_bar`, `bars`, `sound`, new layers, `load`, `bus` and
  * `fade_in`. A section that waits for its start gets all new values, also
  * `change_at`.
