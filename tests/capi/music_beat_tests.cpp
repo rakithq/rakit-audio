@@ -387,6 +387,26 @@ TEST_CASE("the section that waits is the next one") {
     CHECK(context.beat_at(4800.0).next_section == 0);
 }
 
+// The mixer starts the section on the last frame of a render call, so the next
+// call has its first frame.
+TEST_CASE("the next section stays the next one until the player hears it") {
+    BeatContext context;
+    add_files(context);
+    context.start(two_sections());
+    REQUIRE(rkau_context_set_output_delay(context.get(), 0.2F) == RKAU_OK);
+    context.render(fight_beat);
+    REQUIRE(context.music().play("battle") == RKAU_OK);
+    for (std::size_t frame = fight_beat; frame < fight_bar + 9600; frame += game_frame) {
+        const rkau_music_beat beat = context.beat_at(static_cast<double>(frame));
+        CHECK(beat.section == context.section("calm"));
+        CHECK(beat.next_section == context.section("battle"));
+        context.render(game_frame);
+    }
+    const rkau_music_beat changed = context.beat_at(fight_bar + 9601.0);
+    CHECK(changed.section == context.section("battle"));
+    CHECK(changed.next_section == 0);
+}
+
 TEST_CASE("the section of the key next is the next one") {
     BeatContext context;
     add_files(context);

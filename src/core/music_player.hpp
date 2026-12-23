@@ -33,7 +33,7 @@ class MusicPlayer {
                                                   std::uint32_t piece_id,
                                                   std::uint32_t section_id) noexcept;
     // The id of the section that waits for its start, or 0. `started` is the
-    // group that the mixer started last.
+    // group that came last in the output.
     [[nodiscard]] std::uint32_t waiting_section(std::uint32_t started) const noexcept;
     // Stops the music with a fade of `fade_frames` frames.
     void stop(std::uint32_t fade_frames) noexcept;

@@ -10,10 +10,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 namespace rakit::audio {
 namespace {
+
+// The words of a line and what they hold.
+constexpr std::size_t line_first_word = 0;
+constexpr std::size_t line_time_word = 1;
+constexpr std::size_t line_frame_word = 2;
+constexpr std::size_t line_offset_word = 3;
 
 // The words of a span and what they hold.
 constexpr std::size_t first_word = 0;
@@ -48,6 +55,11 @@ double frames_per_step(std::uint64_t step) noexcept {
            static_cast<double>(std::uint64_t{1} << position_fraction_bits);
 }
 
+// The number of the oldest of `made` values that a ring of `count` still has.
+constexpr std::uint64_t oldest_of(std::uint64_t made, std::uint64_t count) noexcept {
+    return made - std::min(made, count);
+}
+
 // Sets the bar, the beat and the time to it for the place `position` in a pass
 // of `section`.
 void set_beat(HeardBeat& heard, const SectionStart& section, double position) noexcept {
@@ -67,6 +79,20 @@ void set_beat(HeardBeat& heard, const SectionStart& section, double position) no
 
 } // namespace
 
+bool BeatClock::SameSide::add(double offset) noexcept {
+    ++calls;
+    sum += offset;
+    least = std::min(least, offset);
+    most = std::max(most, offset);
+    return most - least <= std::abs(average());
+}
+
+void BeatClock::SameSide::move(double frames) noexcept {
+    sum -= frames * static_cast<double>(calls);
+    least -= frames;
+    most -= frames;
+}
+
 void BeatClock::start_call(std::uint32_t frames) noexcept {
     if (!has_clock() || frames == 0) {
         return;
@@ -74,14 +100,38 @@ void BeatClock::start_call(std::uint32_t frames) noexcept {
     const std::uint64_t now = clock_.now(clock_.user_data);
     // A host can split the frames that the device needs into some calls, one
     // right after the other. Only the first of them tells the time.
-    constexpr double split_part = 1.0 / 8.0;
-    const double passed = difference(now, call_time_) / nanoseconds_per_second * sample_rate_;
-    const bool is_split = calls_ > 0 && passed < static_cast<double>(call_frames_) * split_part;
-    call_time_ = now;
+    constexpr double split_part = 1.0 / 32.0;
+    const double waited = difference(now, call_end_) / nanoseconds_per_second * sample_rate_;
+    const bool is_split =
+        lines_made_ > 0 && waited < static_cast<double>(call_frames_) * split_part;
     call_frames_ = frames;
     if (is_split) {
         return;
     }
+    // After a break of the device, the calls before it tell nothing.
+    constexpr double break_seconds = 0.05;
+    double offset = 0.0;
+    if (lines_made_ > 0) {
+        const Line& line = newest_line();
+        offset = line.offset +
+                 (difference(now, line.time) / nanoseconds_per_second * sample_rate_) -
+                 difference(next_frame_, line.frame);
+    }
+    if (lines_made_ == 0 || std::abs(offset) > break_seconds * sample_rate_) {
+        add_line(
+            {
+                .first = next_frame_,
+                .time = now,
+                .frame = next_frame_,
+                .offset = 0.0,
+            },
+            1);
+    } else {
+        move_line(now, offset);
+    }
+}
+
+void BeatClock::move_line(std::uint64_t time, double offset) noexcept {
     // The device asks for the frames a little early or late, so each call moves
     // the line only a small part of the way. The first calls move it to their
     // average. The slope is the sample rate: the clocks of real devices are
@@ -89,22 +139,50 @@ void BeatClock::start_call(std::uint32_t frames) noexcept {
     constexpr double slow_calls = 256.0;
     constexpr double slow_seconds = 2.6;
     constexpr std::uint32_t most_calls = 1U << 16U;
-    // After a break of the device, the calls before it tell nothing.
-    constexpr double break_seconds = 0.05;
-    const double line_frames = difference(next_frame_, line_.frame);
-    const double line_seconds = difference(now, line_.time) / nanoseconds_per_second;
-    const double offset = line_.offset + (line_seconds * sample_rate_) - line_frames;
-    if (calls_ == 0 || std::abs(offset) > break_seconds * sample_rate_) {
-        calls_ = 1;
-        line_.offset = 0.0;
-    } else {
-        calls_ = std::min(calls_ + 1, most_calls);
-        const double slow_part =
-            std::min(1.0 / slow_calls, line_frames / (slow_seconds * sample_rate_));
-        line_.offset = offset * (1.0 - std::max(1.0 / static_cast<double>(calls_), slow_part));
+    Line& line = newest_line();
+    if (same_side_.calls == 0 || !same_side_.add(offset)) {
+        same_side_ = {
+            .first = next_frame_,
+            .line_before = line,
+            .calls = 1,
+            .sum = offset,
+            .least = offset,
+            .most = offset,
+        };
     }
-    line_.time = now;
-    line_.frame = next_frame_;
+    line_calls_ = std::min(line_calls_ + 1, most_calls);
+    const double slow_part = std::min(1.0 / slow_calls, difference(next_frame_, line.frame) /
+                                                            (slow_seconds * sample_rate_));
+    const double moved = offset * std::max(1.0 / static_cast<double>(line_calls_), slow_part);
+    line.time = time;
+    line.frame = next_frame_;
+    line.offset = offset - moved;
+
+    same_side_.move(moved);
+
+    // The line is too slow for a short break of the device: then all calls after
+    // it are off by the same time. With calls that are early or late by chance,
+    // that many in a row practically never are.
+    constexpr std::uint32_t enough_calls = 32;
+    constexpr double least_seconds = 0.002;
+    const double average = same_side_.average();
+    if (same_side_.calls >= enough_calls && std::abs(average) > least_seconds * sample_rate_) {
+        const Line moved_line{
+            .first = same_side_.first,
+            .time = time,
+            .frame = next_frame_,
+            .offset = line.offset - average,
+        };
+        line = same_side_.line_before;
+        add_line(moved_line, same_side_.calls);
+    }
+}
+
+void BeatClock::add_line(const Line& line, std::uint32_t calls) noexcept {
+    ++lines_made_;
+    newest_line() = line;
+    line_calls_ = calls;
+    same_side_ = SameSide();
 }
 
 void BeatClock::play(const MusicTimeline& music, std::uint32_t frames,
@@ -135,28 +213,57 @@ void BeatClock::record(const MusicTimeline& music, std::uint32_t after, bool mov
 }
 
 void BeatClock::finish_call(std::uint32_t delay_frames) noexcept {
-    if (!has_clock() || spans_made_ == 0) {
+    if (!has_clock()) {
+        return;
+    }
+    call_end_ = clock_.now(clock_.user_data);
+    if (spans_made_ == 0) {
         return;
     }
     published_.begin_write();
-    published_.write(time_word, line_.time);
-    published_.write(frame_word, line_.frame);
-    published_.write(offset_word, std::bit_cast<std::uint64_t>(line_.offset -
-                                                               static_cast<double>(delay_frames)));
-    published_.write(count_word, spans_made_);
-    const std::uint64_t oldest = spans_made_ - std::min<std::uint64_t>(spans_made_, span_count);
-    for (std::uint64_t number = std::max(first_changed_, oldest); number < spans_made_; ++number) {
+    published_.write(lines_word, lines_made_);
+    published_.write(spans_word, spans_made_);
+    // The delay can change for all lines.
+    for (std::uint64_t number = oldest_of(lines_made_, line_count); number < lines_made_;
+         ++number) {
+        write_line(number, delay_frames);
+    }
+    for (std::uint64_t number = std::max(first_changed_, oldest_of(spans_made_, span_count));
+         number < spans_made_; ++number) {
         write_span(number);
     }
     published_.end_write();
     first_changed_ = spans_made_ - 1;
 }
 
+void BeatClock::write_line(std::uint64_t number, std::uint32_t delay_frames) noexcept {
+    const std::size_t index = number % line_count;
+    const Line& line = lines_.at(index);
+    const std::size_t word = lines_start + (index * line_words);
+    published_.write(word + line_first_word, line.first);
+    published_.write(word + line_time_word, line.time);
+    published_.write(word + line_frame_word, line.frame);
+    published_.write(word + line_offset_word,
+                     std::bit_cast<std::uint64_t>(line.offset - static_cast<double>(delay_frames)));
+}
+
+BeatClock::Line BeatClock::read_line(std::span<const std::uint64_t> words,
+                                     std::uint64_t number) noexcept {
+    const std::span<const std::uint64_t> line =
+        words.subspan(lines_start + ((number % line_count) * line_words), line_words);
+    return {
+        .first = line[line_first_word],
+        .time = line[line_time_word],
+        .frame = line[line_frame_word],
+        .offset = std::bit_cast<double>(line[line_offset_word]),
+    };
+}
+
 void BeatClock::write_span(std::uint64_t number) noexcept {
     const std::size_t index = number % span_count;
     const Span& span = spans_.at(index);
     const SectionStart& section = span.section;
-    const std::size_t word = line_words + (index * span_words);
+    const std::size_t word = spans_start + (index * span_words);
     published_.write(word + first_word, span.first);
     published_.write(word + anchor_word, span.anchor);
     published_.write(word + position_word, std::bit_cast<std::uint64_t>(span.position));
@@ -171,7 +278,7 @@ void BeatClock::write_span(std::uint64_t number) noexcept {
 BeatClock::Span BeatClock::read_span(std::span<const std::uint64_t> words,
                                      std::uint64_t number) noexcept {
     const std::span<const std::uint64_t> span =
-        words.subspan(line_words + ((number % span_count) * span_words), span_words);
+        words.subspan(spans_start + ((number % span_count) * span_words), span_words);
     SectionStart section;
     section.group = high_half(span[group_word]);
     section.sample_rate = low_half(span[group_word]);
@@ -189,24 +296,44 @@ BeatClock::Span BeatClock::read_span(std::span<const std::uint64_t> words,
     };
 }
 
+double BeatClock::heard_frame(std::span<const std::uint64_t> words, std::uint64_t base_frame,
+                              std::uint64_t time, double delay_seconds) const noexcept {
+    const std::uint64_t made = words[lines_word];
+    const std::uint64_t oldest = oldest_of(made, line_count);
+    double frame = 0.0;
+    double end = std::numeric_limits<double>::infinity();
+    for (std::uint64_t number = made; number > oldest; --number) {
+        const Line line = read_line(words, number - 1);
+        const double seconds =
+            (difference(time, line.time) / nanoseconds_per_second) - delay_seconds;
+        // In a break, the player waits for the first frame of the next line.
+        frame = std::min(
+            difference(line.frame, base_frame) + line.offset + (seconds * sample_rate_), end);
+        end = difference(line.first, base_frame);
+        if (frame >= end) {
+            break;
+        }
+    }
+    return frame;
+}
+
 HeardBeat BeatClock::beat_at(std::uint64_t time, double delay_seconds) const noexcept {
     std::array<std::uint64_t, word_count> words{};
     published_.read(0, words);
-    const std::uint64_t made = words[count_word];
+    const std::uint64_t made = words[spans_word];
     if (made == 0) {
         return {};
     }
-    // The frame that the player hears, counted from the one of the line.
-    const std::uint64_t line_frame = words[frame_word];
-    const double seconds =
-        (difference(time, words[time_word]) / nanoseconds_per_second) - delay_seconds;
-    const double frame = std::bit_cast<double>(words[offset_word]) + (seconds * sample_rate_);
+    // All frames count from a near one, so that they are exact as numbers with a
+    // fraction.
+    const std::uint64_t base_frame = read_line(words, words[lines_word] - 1).frame;
+    const double frame = heard_frame(words, base_frame, time, delay_seconds);
 
-    const std::uint64_t oldest = made - std::min<std::uint64_t>(made, span_count);
+    const std::uint64_t oldest = oldest_of(made, span_count);
     // The spans up to the one that the player hears.
     std::uint64_t heard_spans = made;
     while (heard_spans > oldest &&
-           difference(read_span(words, heard_spans - 1).first, line_frame) > frame) {
+           difference(read_span(words, heard_spans - 1).first, base_frame) > frame) {
         --heard_spans;
     }
     // A time before all spans that are left counts as the first of them.
@@ -230,7 +357,7 @@ HeardBeat BeatClock::beat_at(std::uint64_t time, double delay_seconds) const noe
     }
     double position = span.position;
     if (span.moves) {
-        position += (frame - difference(span.anchor, line_frame)) * frames_per_step(section.step);
+        position += (frame - difference(span.anchor, base_frame)) * frames_per_step(section.step);
     }
     // The place counts in passes from its span on, and can be before it.
     const auto pass =

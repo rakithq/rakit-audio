@@ -74,6 +74,11 @@ bool MusicPlayer::has_room(const MusicStore& store, const MusicSection& section)
 }
 
 std::uint32_t MusicPlayer::waiting_section(std::uint32_t started) const noexcept {
+    // The mixer started the section at the end of a render call: the output does
+    // not have it yet.
+    if (current_.group > started && plays(current_, current_.place)) {
+        return current_.place.section;
+    }
     if (wanted_ != Place()) {
         // The game took the section that waits back, or wants another one.
         return plays(current_, wanted_) ? 0 : wanted_.section;

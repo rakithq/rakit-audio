@@ -737,8 +737,8 @@ typedef struct rkau_context_desc {
     /**
      * @brief The clock for rkau_music_get_beat: the one that gives the times
      * of the input events of the game, for example the one from
-     * rkau_sdl3_get_clock. The library reads it once in each
-     * rkau_context_render. All zero: rkau_music_get_beat gives an error, and
+     * rkau_sdl3_get_clock. The library reads it at the start and at the end
+     * of each rkau_context_render. All zero: rkau_music_get_beat gives an error, and
      * all else works.
      */
     rkau_clock clock;
@@ -1881,8 +1881,9 @@ typedef struct rkau_music_beat {
     rkau_music_section_id section;
     /**
      * @brief The section that waits for its start, or 0: the one of the last
-     * rkau_music_play, or the `next` of the section. It is there until the
-     * player hears its first beat.
+     * rkau_music_play, or the `next` of the section, which waits from the next
+     * rkau_context_update on when the pools have room for it. It is there until
+     * the player hears its first beat.
      */
     rkau_music_section_id next_section;
     /** @brief The bar in the section, from 1. */
@@ -1912,14 +1913,15 @@ typedef struct rkau_music_beat {
  *
  * Give it the time of the input event, and not the time of now: the game reads
  * the event some milliseconds after the press. The time can be up to one second
- * old. For a picture that moves with the beat, give the time of now.
+ * old. For a picture that moves with the beat, give the time of now. A later
+ * time gives the beat as if nothing changes until then.
  *
  * The beat comes from the frames that the mixer made and from the times at
  * which the host asked for them, so it stays with the sound also when the game
- * runs slow. The library takes the average of these times: when the calls come
- * up to 10 ms early or late, the beat is less than 3 ms wrong, from about two
- * seconds after the first call on. The time to the ear of the player is the one
- * of rkau_context_set_output_delay.
+ * runs slow. The library takes the average of these times: when calls of 10 ms
+ * or more come up to 10 ms early or late by chance, the beat is less than 3 ms
+ * wrong, from about two seconds after the first call on. The time to the ear of the player is the
+ * one of rkau_context_set_output_delay.
  *
  * @param context The context.
  * @param time A time of the clock of the context, in nanoseconds.
