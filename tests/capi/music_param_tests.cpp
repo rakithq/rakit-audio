@@ -109,6 +109,30 @@ void check_unheard_piece(Order order) {
     }
 }
 
+// An effect that updates its context once in the middle of a render call, as a
+// game thread that runs at the same time as the audio thread.
+struct UpdatingEffect {
+    rkau_context* context = nullptr;
+    int updates = 0;
+
+    static rkau_result create(void* user_data, std::uint32_t /*sample_rate*/,
+                              std::uint32_t /*channel_count*/, const float* /*settings*/,
+                              const rkau_plugin_memory* /*memory*/, void** out_effect) noexcept {
+        *out_effect = user_data;
+        return RKAU_OK;
+    }
+    static void process(void* user_data, void* /*effect*/, float* /*frames*/,
+                        std::uint32_t /*frame_count*/) noexcept {
+        auto& self = *static_cast<UpdatingEffect*>(user_data);
+        if (self.context != nullptr) {
+            ++self.updates;
+            CHECK(rkau_context_update(self.context, 0.01F) == RKAU_OK);
+        }
+    }
+    static void destroy(void* /*user_data*/, void* /*effect*/,
+                        const rkau_plugin_memory* /*memory*/) noexcept {}
+};
+
 } // namespace
 
 TEST_CASE("a layer that the game turns up comes in at the place of the beat") {
@@ -220,6 +244,40 @@ TEST_CASE("a value is there at once when the player did not hear the piece yet")
          {Order::set_first, Order::set_between, Order::set_last, Order::next_frame}) {
         check_unheard_piece(order);
     }
+}
+
+TEST_CASE("a parameter moves over its smoothing time while one section follows another") {
+    MusicContext context;
+    context.add("one.wav", constant_wav(1.0, length));
+    UpdatingEffect effect;
+    const std::string_view name = "updating";
+    const rkau_effect_desc desc{
+        .struct_size = sizeof(rkau_effect_desc),
+        .name = name.data(),
+        .name_length = name.size(),
+        .settings = nullptr,
+        .setting_count = 0,
+        .user_data = &effect,
+        .create = &UpdatingEffect::create,
+        .process = &UpdatingEffect::process,
+        .set_settings = nullptr,
+        .destroy = &UpdatingEffect::destroy,
+    };
+    CHECK(rkau_effect_register(context.get(), &desc) == RKAU_OK);
+    CHECK(context.load_mix("[bus.master]\neffects = [{ type = 'updating' }]\n") == RKAU_OK);
+    context.start(fight("decoded", danger(", smoothing = 10")) +
+                  layered("calm", layer("one.wav"), "next = 'battle'") +
+                  layered("battle", layer("one.wav")));
+    static_cast<void>(context.render(length - 480));
+    CHECK(set_danger(context, 1.0F) == RKAU_OK);
+    // The first section ends in this render call.
+    effect.context = context.get();
+    std::vector<float> block(std::size_t{960} * 2);
+    CHECK(rkau_context_render(context.get(), block.data(), 960) == RKAU_OK);
+    effect.context = nullptr;
+    CHECK(effect.updates > 1);
+    CHECK(near(level_after(context), 0.0));
+    CHECK(near(level_after(context), 0.0));
 }
 
 TEST_CASE("a value that comes after the play and before the first frame is there at once") {

@@ -100,7 +100,7 @@ class MusicPlayer {
     }
     // Moves the parameter values of the pieces, and changes the layers of each
     // piece that changed.
-    void step_layers(MusicStore& store, double seconds) const noexcept;
+    void step_layers(MusicStore& store, const MusicState& state, double seconds) const noexcept;
     // The layer of `layers`, the layers of its section, that the instance at
     // `place` plays, or null when it is gone. Moves `place` to it.
     [[nodiscard]] const MusicLayer* find_layer(std::span<const MusicLayer> layers,

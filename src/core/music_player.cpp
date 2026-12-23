@@ -133,7 +133,8 @@ void MusicPlayer::reload(const MusicStore& store, const MusicState& state,
     }
 }
 
-void MusicPlayer::step_layers(MusicStore& store, double seconds) const noexcept {
+void MusicPlayer::step_layers(MusicStore& store, const MusicState& state,
+                              double seconds) const noexcept {
     bool changed = false;
     std::uint32_t piece_id = 0;
     for (Piece& piece : store.pieces()) {
@@ -141,11 +142,15 @@ void MusicPlayer::step_layers(MusicStore& store, double seconds) const noexcept 
         const std::span<const ParamState> states(piece.values.values);
         const bool moves = std::ranges::any_of(
             states.first(piece.values.count),
-            [](const ParamState& state) noexcept { return state.value != state.target; });
+            [](const ParamState& param) noexcept { return param.value != param.target; });
         if (moves) {
             // With no music, nothing tells how far the value is.
             constexpr double all = std::numeric_limits<double>::infinity();
-            step_values(piece.values, instances_->hears_piece(piece_id) ? seconds : all);
+            // In the middle of a render call, the voices of a section can end
+            // before the mixer tells that the next one started.
+            const bool is_heard = (state.plays && current_.place.piece == piece_id) ||
+                                  instances_->hears_piece(piece_id);
+            step_values(piece.values, is_heard ? seconds : all);
             piece.changed = true;
         }
         changed = changed || piece.changed;
@@ -225,7 +230,7 @@ void MusicPlayer::take_layer(const MusicStore& store, Instance& instance) const 
 void MusicPlayer::update(MusicStore& store, const MusicState& state, double seconds) noexcept {
     follow(state);
     send_leave(store);
-    step_layers(store, seconds);
+    step_layers(store, state, seconds);
     if (next_.group != 0 && !instances_->plays_music(next_.group)) {
         // No file of it can play, or its bus stopped.
         no_following_ = no_following_ || next_.follows;
@@ -284,9 +289,10 @@ void MusicPlayer::follow(const MusicState& state) noexcept {
     if (wanted_ == Place() && (next_.group == 0 || next_.follows)) {
         wanted_ = kept_;
     }
-    if (next_.follows || next_.place == current_.place) {
+    if (next_.follows ||
+        (next_.place == current_.place && instances_->plays_music(current_.group))) {
         // It comes after another section, or it is the one that started, with
-        // its values from before a reload.
+        // its values from before a reload. After a stop, it has to start.
         cancel_next();
     }
 }

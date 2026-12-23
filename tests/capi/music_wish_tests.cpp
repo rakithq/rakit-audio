@@ -728,6 +728,21 @@ TEST_CASE("the music does not go back after a stop") {
     }
 }
 
+TEST_CASE("a section that the game stops and plays again before its start plays") {
+    for (const std::uint32_t max_commands : {1U, 64U}) {
+        MusicContext context([&](rkau_context_desc& desc) { desc.max_commands = max_commands; });
+        add_files(context);
+        CHECK(context.load(sections("decoded", "beat")) == RKAU_OK);
+        CHECK(context.play() == RKAU_OK);
+        context.update();
+        CHECK(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+        CHECK(context.play() == RKAU_OK);
+        static_cast<void>(context.render(length));
+        CHECK(all_are(context.render(length), 0.25F));
+        CHECK(voice_count(context) == 1);
+    }
+}
+
 TEST_CASE("the next section follows when the game asks for the first one in each frame") {
     MusicContext context;
     add_files(context);
@@ -867,11 +882,19 @@ class RandomCalls {
         const auto frames = static_cast<std::uint32_t>(1 + next(samples_.size() / 2));
         CHECK(rkau_context_render(context_->get(), samples_.data(), frames) == RKAU_OK);
     }
-    void pause(std::uint32_t paused) const {
-        CHECK(rkau_bus_set_paused(context_->get(), bus_, paused) == RKAU_OK);
+    // The last call: plays "win", also right after a stop.
+    void play_win(bool stops_first) const {
+        pause(0);
+        if (stops_first) {
+            CHECK(rkau_music_stop(context_->get(), 0.0F) == RKAU_OK);
+        }
+        CHECK(context_->play("win") == RKAU_OK);
     }
 
   private:
+    void pause(std::uint32_t paused) const {
+        CHECK(rkau_bus_set_paused(context_->get(), bus_, paused) == RKAU_OK);
+    }
     // A number from 0 to before `count`: the generator minstd_rand.
     std::size_t next(std::size_t count) {
         state_ = state_ * 48271 % 2147483647;
@@ -909,8 +932,7 @@ TEST_CASE("the last call wins after many calls at any time") {
         for (int step = 0; step < 1200; ++step) {
             calls.step();
             if (step % 40 == 39) {
-                calls.pause(0);
-                CHECK(context.play("win") == RKAU_OK);
+                calls.play_win(step % 80 == 79);
                 // The end of the old section, and the longest fade out.
                 static_cast<void>(context.render(2 * length));
                 CHECK(voice_count(context) == 1);

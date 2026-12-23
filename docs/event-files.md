@@ -648,7 +648,8 @@ The music that plays changes too, and it stays on the beat:
 The library finds a layer that plays by its sound file. So the layers can get
 another order in the event file. When the file of a layer changes, the layer at
 the same place in the list plays its old file on, with the new volume and
-curves. A layer that is gone plays on with its old volume until the music leaves
+curves. When a section has more than one layer with the same file, only their
+order tells which is which. A layer that is gone plays on with its old volume until the music leaves
 the section, and does not follow the parameters any more.
 
 See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
