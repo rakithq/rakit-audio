@@ -63,7 +63,8 @@ constexpr std::uint64_t oldest_of(std::uint64_t made, std::uint64_t count) noexc
 // Sets the bar, the beat and the time to it for the place `position` in a pass
 // of `section`.
 void set_beat(HeardBeat& heard, const SectionStart& section, double position) noexcept {
-    const std::uint32_t beat = line_before(section, 1, static_cast<std::uint64_t>(position));
+    const std::uint32_t beat =
+        line_before(section, quarters_per_beat, static_cast<std::uint64_t>(position));
     const auto start = static_cast<double>(frame_of_beat(section, beat));
     const auto end = static_cast<double>(frame_of_beat(section, beat + 1));
     const double after = position - start;

@@ -897,6 +897,10 @@ RKAU_API rkau_result rkau_context_set_output_delay(rkau_context* context, float 
  *   new instance, from -96 to 24. The default is 0.
  * - `pitch_semitones`: a number, or a list [min, max] for a random value
  *   for each new instance, from -24 to 24. The default is 0.
+ * - `start_at`: "now" (the default), or "bar", "beat", "half_beat" or
+ *   "quarter_beat": the sound waits for the next one of the music
+ *   (rkau_music_play) and starts on its exact frame. With no music, it starts
+ *   at once.
  * - `fade_in`, `fade_out`: seconds, 0 or more. `fade_out` applies to a
  *   stop with RKAU_FADE_EVENT and to a stop by the instance limit.
  * - `loop`: true plays the picked variant again with no gap until a stop or
@@ -1074,8 +1078,9 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
 
 /**
  * @brief Plays a new instance of a sound event. The sound starts at the
- * next rkau_context_update. A stream starts at the first update after its
- * first blocks are read. A WAV stream also reads the chunks after its samples
+ * next rkau_context_update, or at the next bar or beat of the music when the
+ * event has the key `start_at`. A stream starts at the first update after its first blocks
+ * are read. A WAV stream also reads the chunks after its samples
  * first, for its markers when the context has a notification callback
  * (rkau_context_desc.max_stream_markers), and for its loop points when the
  * event loops and has none.
@@ -1319,7 +1324,7 @@ enum {
     RKAU_INSTANCE_STATE_ENDED = 0,
     /**
      * @brief The instance plays with a voice, or starts at the next
-     * rkau_context_update.
+     * rkau_context_update, or at a beat of the music (the key `start_at`).
      */
     RKAU_INSTANCE_STATE_PLAYING = 1,
     /**
@@ -1954,7 +1959,8 @@ RKAU_API rkau_result rkau_music_get_beat(const rkau_context* context, uint64_t t
  * value, inside the new range; another one moves to the new default. The
  * other keys apply from the next play: `sounds`, `sound_sets`, `pick`,
  * `load`, `loop`, `loop_start`, `loop_end`, `loop_exit`, `loop_exit_fade`,
- * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
+ * `start_at`, `fade_in`, `max_instances`, `at_limit`, and whether the event is
+ * a 3D event.
  *
  * The music (rkau_music_play): the section that plays gets the new
  * `volume_db` of its piece and its layers, `params`, `curves`, `fade_out`,

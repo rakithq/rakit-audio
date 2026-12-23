@@ -5,6 +5,7 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
+#include "core/music_settings.hpp"
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/event_reader.hpp"
@@ -35,6 +36,7 @@ using rakit::audio::LoopExit;
 using rakit::audio::ParamKind;
 using rakit::audio::PickMode;
 using rakit::audio::Severity;
+using rakit::audio::StartAt;
 using rakit::audio::data::CurveDefinition;
 using rakit::audio::data::EventDefinition;
 using rakit::audio::data::EventFileDefinition;
@@ -65,6 +67,7 @@ struct ReadResult {
     std::string loops;
     // How the loops of the events end, as "MODE SECONDS ".
     std::string loop_exits;
+    std::string start_ats;
     // The bus name of each event as "NAME@LINE:COLUMN".
     std::string buses;
     // The parameters of each event, one line each (params_text).
@@ -128,6 +131,22 @@ const char* limit_text(LimitBehavior behavior) {
         return "stop_oldest";
     case LimitBehavior::stop_quietest:
         return "stop_quietest";
+    }
+    return "?";
+}
+
+const char* start_at_text(StartAt start_at) {
+    switch (start_at) {
+    case StartAt::now:
+        return "now";
+    case StartAt::bar:
+        return "bar";
+    case StartAt::beat:
+        return "beat";
+    case StartAt::half_beat:
+        return "half_beat";
+    case StartAt::quarter_beat:
+        return "quarter_beat";
     }
     return "?";
 }
@@ -264,6 +283,7 @@ ReadResult read(std::string_view text) {
             .loads = {},
             .loops = {},
             .loop_exits = {},
+            .start_ats = {},
             .buses = {},
             .params = {},
             .curves = {},
@@ -293,6 +313,7 @@ ReadResult read(std::string_view text) {
         }
         result.loop_exits += event.settings.loop_exit == LoopExit::now ? "now " : "pass_end ";
         result.loop_exits += number_text(event.settings.loop_exit_fade_seconds) + " ";
+        result.start_ats += start_at_text(event.settings.start_at);
         result.buses += std::string(event.bus) + "@" + position_text(event.bus_position) + "\n";
         result.params += params_text(file, event);
         result.curves += curves_text(file, event);
@@ -522,6 +543,23 @@ TEST_CASE("event reader reads fades, loop, priority and the instance limit") {
           "pick=random volume=0..0 pitch=0..0 fade=0/0 loop=0 priority=0 "
           "limit=65536/stop_quietest\n");
     CHECK(settings_of("[events.a]\nat_limit = 'skip'\nloop = false\n") == default_settings);
+}
+
+TEST_CASE("event reader reads where in the music an event starts") {
+    for (const std::string text : {"now", "bar", "beat", "half_beat", "quarter_beat"}) {
+        const ReadResult result =
+            read("[events.a]\nstart_at = '" + text + "'\nsounds = ['a.wav']\n");
+        CHECK(result.status == "ok");
+        CHECK(result.start_ats == text);
+        CHECK(result.diagnostics.empty());
+    }
+    CHECK(read("[events.a]\n").start_ats == "now");
+    for (const std::string value : {"'end'", "1", "''"}) {
+        const ReadResult result =
+            read("[events.a]\nstart_at = " + value + "\nsounds = ['a.wav']\n");
+        CHECK(result.diagnostics == "error 2:12 'start_at' must be 'now', 'bar', 'beat', "
+                                    "'half_beat' or 'quarter_beat'\n");
+    }
 }
 
 TEST_CASE("event reader reads the loop points of an event") {

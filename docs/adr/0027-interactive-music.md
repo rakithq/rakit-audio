@@ -151,6 +151,18 @@ are part of the event files, and composers cut their files by these rules.
     `half_beat` or `quarter_beat` of the music. With no music, or with `now`,
     it starts at once.
 
+    The voice waits in the mixer at its first frame, as the layers of a section
+    do, and starts at the first output frame that is not before the line. This is
+    the same frame as for a new section on that line. The step from an output
+    frame to a frame of the file is rounded down when the two sample rates are
+    not the same, so this frame can be one after the exact one.
+
+    The start of a section is a line of each kind, so a sound that waits starts
+    there when the music changes. When the music stops, or its bus pauses, no line
+    comes, and the sound starts at once: a late sound is better than one that
+    never comes. Only a sound that is in a pause itself waits, for the first line
+    after its pause, because a start between two lines is not in time.
+
 ### Reload
 
 25. After a reload, volumes, curves, `fade_out` and `change_at` apply at once.

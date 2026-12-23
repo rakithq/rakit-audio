@@ -154,6 +154,7 @@ stops the first one.
 | `pick` | `random`, `random_no_repeat` or `sequence`. | `random` |
 | `volume_db` | A number, or a list `[min, max]` for a random value of each play. From -96 to 24. | 0 |
 | `pitch_semitones` | A number, or a list `[min, max]`. From -24 to 24. | 0 |
+| `start_at` | `now`, `bar`, `beat`, `half_beat` or `quarter_beat`: where in the music the sound starts. | `now` |
 | `fade_in` | Seconds, 0 or more. | 0 |
 | `fade_out` | Seconds, 0 or more. | 0 |
 | `loop` | `true` or `false`. | `false` |
@@ -192,6 +193,43 @@ An event with no variant that can play loads and plays no sound.
 A number sets the value. A list `[min, max]` gives each new play a random
 value in the range. The curves of the event add to these values, and each
 sum stays inside the limits of its key.
+
+### `start_at`
+
+A sound on the beat fits the music. With `start_at`, the game plays the event at
+any time, and the sound waits for the next bar, beat, half beat or quarter beat
+of [the music](#music). It starts on the exact frame. When the sample rate of
+the music files is not the one of the output, it can be one frame later (0.02
+milliseconds), together with a new section on the same line.
+
+<!-- example: tests/docs/data/events.toml#accent -->
+```toml
+# A sparkle of a card, always in time with the music.
+[events.card_sparkle]
+sounds = ["sounds/beep.wav"]
+start_at = "half_beat"
+```
+
+- With no music, the sound starts at once. A sound that waits also starts when
+  the music stops or ends. The music plays from the time that its files are
+  ready: a sound that the game plays together with the first section can start
+  before it.
+- The start of a section is a bar line. So a sound that waits starts there too
+  when the music goes to another section.
+- A short time is best for a sound that answers a button: at 120 beats per
+  minute, a sound with `half_beat` waits at most 0.25 seconds, and one with
+  `bar` up to 2 seconds.
+- A stop ends a sound that waits, and the player hears nothing of it. After a
+  pause of the sound, it waits for the first line after the pause.
+- When the bus of the music pauses, a sound on the same bus waits too. A sound
+  on a bus that plays, for example of a pause menu, starts at once.
+- A sound that waits counts for `max_instances`, and it takes its voice before
+  the player hears it, so that it is ready in time. For `stop_quietest` and for
+  the choice of the voices, it is as loud as at its start. So with too few
+  voices, it can take the voice of a less important or a quieter sound while it
+  waits. A sound with `fade_in` starts with no volume, so it takes no voice of
+  another sound with the same priority.
+- A sound that waits ducks no other sound.
 
 ### `fade_in`, `fade_out` and `loop`
 

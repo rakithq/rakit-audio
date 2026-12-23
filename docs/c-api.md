@@ -267,8 +267,10 @@ diagnostics callback tells where the error is.
 ## Play sounds
 
 `rkau_event_play` plays a new instance of an event, and gives its handle.
-The sound starts at the next `rkau_context_update`. Give null for the handle
-when the game does not need it.
+The sound starts at the next `rkau_context_update`, or at the next bar or beat
+of the music when the event has the key
+[`start_at`](event-files.md#start_at). Give null for the handle when the game
+does not need it.
 
 `rkau_event_set_param` sets the start value of a game parameter for the next
 plays of an event, and `rkau_instance_set_param` sets the value of one
@@ -322,7 +324,7 @@ knows it:
 
 | State | What it means |
 | --- | --- |
-| `RKAU_INSTANCE_STATE_PLAYING` | It plays with a voice, or starts at the next update. |
+| `RKAU_INSTANCE_STATE_PLAYING` | It plays with a voice, or starts at the next update or at a beat of the music ([`start_at`](event-files.md#start_at)). |
 | `RKAU_INSTANCE_STATE_VIRTUAL` | It plays with no voice: it makes no sound, but its play position moves on. In a pause of the instance or its bus, the position waits. |
 | `RKAU_INSTANCE_STATE_STOPPING` | It fades out after a stop. |
 | `RKAU_INSTANCE_STATE_ENDED` | It ended. Its handle is stale: other functions give `RKAU_ERROR_STALE_HANDLE` for it. |

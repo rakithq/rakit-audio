@@ -152,3 +152,10 @@ change_at = "end"
 fade_in = 0.5
 layers = [{ sound = "sounds/fight_bass.wav" }]
 # doc-part-end
+
+# doc-part: accent
+# A sparkle of a card, always in time with the music.
+[events.card_sparkle]
+sounds = ["sounds/beep.wav"]
+start_at = "half_beat"
+# doc-part-end
