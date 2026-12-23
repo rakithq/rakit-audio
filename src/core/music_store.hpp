@@ -190,8 +190,9 @@ class MusicStore {
     [[nodiscard]] CurveValues curve_values(const Piece& piece,
                                            const MusicLayer& layer) const noexcept;
     // Sets the target of the parameter with the index `param` of `piece`. The
-    // value moves to it in step_values(), or is there at once with `jumps`.
-    static void set_value(Piece& piece, std::uint32_t param, double value, bool jumps) noexcept;
+    // value moves to it over its smoothing time while the player hears the piece,
+    // and else it is there at the next update.
+    static void set_value(Piece& piece, std::uint32_t param, double value) noexcept;
 
     // The layers of all pieces.
     [[nodiscard]] std::span<MusicLayer> layers() noexcept { return layers_.span(); }

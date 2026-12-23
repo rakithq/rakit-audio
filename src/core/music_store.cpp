@@ -230,14 +230,10 @@ CurveValues MusicStore::curve_values(const Piece& piece, const MusicLayer& layer
         piece.values);
 }
 
-void MusicStore::set_value(Piece& piece, std::uint32_t param, double value, bool jumps) noexcept {
+void MusicStore::set_value(Piece& piece, std::uint32_t param, double value) noexcept {
     ParamState& state = std::span(piece.values.values)[param];
     state.target = value;
     state.set = true;
-    if (jumps) {
-        state.value = value;
-        piece.changed = true;
-    }
 }
 
 void MusicStore::undo(Fresh& fresh) noexcept {

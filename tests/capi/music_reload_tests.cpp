@@ -221,6 +221,65 @@ TEST_CASE("a changed end of the section that plays counts for its pass") {
     CHECK(is_near(level_after("loop = false", ""), 0.5));
 }
 
+TEST_CASE("a next section that no file could play follows when the changed file gives it one") {
+    const std::string first = fight("decoded") + fight_section("calm", "half.wav", "next = 'win'");
+    Playing playing(first + fight_section("win", "missing.wav"));
+    CHECK(is_near(playing.context.render(fight_length).back(), 0.5));
+    playing.change(first + fight_section("win", "one.wav"));
+    CHECK(is_near(playing.context.render(fight_length).back(), 1.0));
+}
+
+TEST_CASE("a next section that starts while the changed file names another one gives way") {
+    MusicContext context([](rkau_context_desc& desc) { desc.max_commands = 1; });
+    context.add("half.wav", constant_wav(0.5, fight_length));
+    context.add("one.wav", constant_wav(1.0, fight_length));
+    context.add("tenth.wav", constant_wav(0.1, fight_length));
+    const auto file = [](std::string_view next) {
+        return fight("decoded") + fight_section("calm", "half.wav", next) +
+               fight_section("one", "one.wav") +
+               fight_section("tenth", "tenth.wav", "fade_out = 0");
+    };
+    CHECK(context.load(file("next = 'tenth'")) == RKAU_OK);
+    CHECK(context.play() == RKAU_OK);
+    static_cast<void>(context.render(fight_length - 480));
+    CHECK(context.change("events.toml", file("next = 'one'")) == RKAU_OK);
+    // This command fills the queue, and "tenth" starts before the next one.
+    CHECK(rkau_context_set_mono(context.get(), 1) == RKAU_OK);
+    context.update();
+    constexpr std::size_t frames = 4800;
+    std::vector<float> block(frames * 2);
+    CHECK(rkau_context_render(context.get(), block.data(), frames) == RKAU_OK);
+    CHECK(is_near(block.back(), 0.1));
+    // The music goes back to "calm" at the next bar, and then on to "one".
+    static_cast<void>(context.render(fight_bar + 4800));
+    CHECK(is_near(context.render(4800).back(), 0.5));
+    CHECK(is_near(context.render(fight_length).back(), 1.0));
+}
+
+TEST_CASE("a bus stop with the fade of the event file uses the changed fade out") {
+    const auto file = [](std::string_view keys) {
+        return fight("decoded") + fight_section("calm", "one.wav", keys);
+    };
+    Playing playing(file("fade_out = 0"));
+    playing.change(file("fade_out = 0.1"));
+    rkau_bus_id master = 0;
+    REQUIRE(rkau_bus_find(playing.context.get(), "master", 6, &master) == RKAU_OK);
+    CHECK(rkau_bus_stop_all(playing.context.get(), master, RKAU_FADE_EVENT) == RKAU_OK);
+    playing.context.update();
+    CHECK(is_near(playing.context.render(2400).back(), 0.5));
+}
+
+TEST_CASE("a call of the game in the frame of a reload counts, and not the section that waits") {
+    const std::string text = fight("decoded") + fight_section("calm", "half.wav", "fade_out = 0") +
+                             fight_section("battle", "one.wav") + fight_section("win", "tenth.wav");
+    Playing playing(text);
+    CHECK(playing.context.play("battle") == RKAU_OK);
+    playing.context.settle();
+    CHECK(playing.context.play("win") == RKAU_OK);
+    playing.change(text);
+    CHECK(is_near(playing.context.render(fight_bar).back(), 0.1));
+}
+
 TEST_CASE("a section that waits and that the changed file does not have does not start") {
     Playing playing(fight("decoded") + fight_section("calm", "half.wav") +
                     fight_section("battle", "one.wav"));
@@ -264,16 +323,16 @@ TEST_CASE("a section that starts while its changed file comes in takes the new v
 }
 
 TEST_CASE("a section of another event file waits on over a change") {
-    Playing playing(fight("decoded") + fight_section("calm", "half.wav") +
+    Playing playing(fight("stream") + fight_section("calm", "half.wav") +
                     fight_section("battle", "one.wav"));
     CHECK(playing.context.load("", "more.toml") == RKAU_OK);
     CHECK(playing.context.play("battle") == RKAU_OK);
     playing.context.settle();
-    CHECK(playing.context.change("more.toml", "[events.a]\nsounds = ['one.wav']\n") == RKAU_OK);
-    // The change comes with no other update before the bar line.
-    std::vector<float> samples(std::size_t{fight_bar} * 2);
-    CHECK(rkau_context_render(playing.context.get(), samples.data(), fight_bar) == RKAU_OK);
-    CHECK(samples.back() > 1.0F);
+    const std::size_t opens = playing.context.host.streams.opens();
+    CHECK(playing.context.change("more.toml", "[events.a]\nsounds = ['half.wav']\n") == RKAU_OK);
+    CHECK(playing.context.render(fight_bar).back() > 1.0F);
+    // The files of the section did not open again.
+    CHECK(playing.context.host.streams.opens() == opens);
 }
 
 TEST_CASE("a changed event file with an error keeps the volumes and the curves of the music") {

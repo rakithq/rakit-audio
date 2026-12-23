@@ -1016,7 +1016,8 @@ std::expected<void, Error> Context::set_music_param(std::uint32_t music, std::ui
     if (!checked) {
         return std::unexpected(checked.error());
     }
-    music_.set_param(store, music, checked->index, checked->value);
+    // The update moves the value.
+    MusicStore::set_value(store.found_piece(music), checked->index, checked->value);
     return {};
 }
 

@@ -230,7 +230,7 @@ std::string music_piece(std::string_view mode, std::string_view volume_db) {
              "two]\nchange_at = 'end'\nfade_out = 0\n",
              "three]\nloop = false\nfade_in = 0.01\nfade_out = 0.01\n",
          }) {
-        toml += table + ".sections." + std::string(section) + layers;
+        toml.append(table).append(".sections.").append(section).append(layers);
     }
     return toml;
 }

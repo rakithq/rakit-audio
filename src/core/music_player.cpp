@@ -104,12 +104,6 @@ void MusicPlayer::stop_buses(const MusicStore& store, std::span<const bool> buse
     }
 }
 
-void MusicPlayer::set_param(MusicStore& store, std::uint32_t piece_id, std::uint32_t param,
-                            double value) const noexcept {
-    MusicStore::set_value(store.found_piece(piece_id), param, value,
-                          !instances_->hears_piece(piece_id));
-}
-
 void MusicPlayer::reload(const MusicStore& store, const MusicState& state,
                          std::uint32_t file) noexcept {
     // The section that waits can have started since the last update.
@@ -129,10 +123,8 @@ void MusicPlayer::reload(const MusicStore& store, const MusicState& state,
         wanted_ = wanted_ == Place() ? next_.place : wanted_;
         return;
     }
-    // The section can have another `next` now. When the mixer starts the old one
-    // at this time, the music goes on with it.
+    // The section can have another `next` now.
     cancel_next();
-    kept_ = Place();
 }
 
 void MusicPlayer::step_layers(MusicStore& store, double seconds) const noexcept {

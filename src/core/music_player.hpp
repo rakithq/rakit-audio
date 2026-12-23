@@ -37,11 +37,6 @@ class MusicPlayer {
     // The game stops the buses that are true in `buses`, by bus index: forgets
     // a section on them that did not start.
     void stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept;
-    // Sets the parameter with the index `param` of the piece with `piece_id`,
-    // an id that MusicStore::find() gave. The value moves over its smoothing
-    // time while the player hears the piece, and else it is there at once.
-    void set_param(MusicStore& store, std::uint32_t piece_id, std::uint32_t param,
-                   double value) const noexcept;
     // Takes the new values of the event file with the index `file`, which loaded
     // again. The section that plays gets its fade out, its end and its next
     // section now, and the volumes of its layers in update(). A section that

@@ -8,7 +8,6 @@
 #include "core/event_settings.hpp"
 #include "core/host_allocator.hpp"
 #include "core/panner.hpp"
-#include "core/parameters.hpp"
 #include "data/music_reader.hpp"
 #include "data/param_reader.hpp"
 #include "data/sound_keys.hpp"
