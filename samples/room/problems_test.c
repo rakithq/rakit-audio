@@ -74,6 +74,28 @@ static void test_sound_file_clears_its_warning(void) {
     EXPECT_PANEL(&room, "No problems");
 }
 
+/* The number of bars in events.toml can be wrong for a sound file, so a load of
+ * events.toml clears that warning of the sound file. */
+static void test_events_clear_the_warning_of_the_bars(void) {
+    static room_state room;
+    const char* warning =
+        "the stream has fewer frames than the bars of its section; the rest of the section is "
+        "silent";
+    memset(&room, 0, sizeof(room));
+    report(&room, "sounds/calm.ogg", "sounds/calm.ogg", 0, warning);
+    reload(&room, "mix.toml", 1);
+    reload(&room, "mix.toml", 1);
+    EXPECT_PANEL(&room,
+                 "Error: calm.ogg:0:1: the stream has fewer frames than the bars of its section; "
+                 "the rest of the section is silent");
+    reload(&room, "events.toml", 1);
+    EXPECT_PANEL(&room, "No problems");
+    report(&room, "sounds/calm.ogg", "sounds/calm.ogg", 0, "not a sound file");
+    reload(&room, "mix.toml", 1);
+    reload(&room, "events.toml", 1);
+    EXPECT_PANEL(&room, "Error: calm.ogg:0:1: not a sound file");
+}
+
 /* The panel shows the first problem, the count of the others, the file
  * name with no folder and the first line of the message. */
 static void test_panel_text(void) {
@@ -96,6 +118,7 @@ int main(void) {
     test_other_file_keeps_its_problem();
     test_load_with_a_problem_keeps_it();
     test_sound_file_clears_its_warning();
+    test_events_clear_the_warning_of_the_bars();
     test_panel_text();
     if (failures != 0) {
         printf("%d failures\n", failures);

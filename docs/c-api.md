@@ -508,7 +508,7 @@ The steps of such a test:
    here.
 2. Set the delay of the device, or the one from the last test.
 3. Ask the player to listen, to not look at the screen, and to press a button on
-   each beat, 16 times.
+   each beat, 8 times or more. More presses give a better value.
 4. For each press, keep the `seconds_from_beat` of its time.
 5. Add the middle one of these values to the delay. The middle value is better
    than the average, because one missed beat does not change it.
@@ -535,6 +535,9 @@ static float corrected_delay(float delay, double* presses, size_t count) {
 The correction also has the delay of the button itself, for example of a
 wireless controller, so the same value is right for the presses in the game. It
 is a little wrong for a light on the screen, which has no button.
+
+The Music tab of the [sound test room](../samples/room/README.md#the-music-tab)
+has such a test, with lights and a card that use the result.
 
 ## Notifications
 

@@ -9,11 +9,18 @@
   <div class="page">
     <div class="header">
       <h1>Sound test room</h1>
+      <div class="tabs">
+        <button class="tab" id="tab-sounds" data-class-tab-on="!music_page"
+                data-on-click="show_tab('sounds')">Sounds</button>
+        <button class="tab" id="tab-music" data-class-tab-on="music_page"
+                data-on-click="show_tab('music')">Music</button>
+        <span class="key">T</span>
+      </div>
       <p class="hint">Click a control or press its key. Tab and the arrow keys move the focus,
         Enter and Space press. Esc quits.</p>
     </div>
     <div class="main">
-      <div class="column">
+      <div class="column" data-if="!music_page">
         <div class="panel" id="music-panel">
           <h2>Music</h2>
           <p class="note">An Ogg Vorbis loop that plays as a stream.</p>
@@ -85,7 +92,7 @@
           </div>
         </div>
       </div>
-      <div class="column">
+      <div class="column" data-if="!music_page">
         <div class="panel" id="source-panel">
           <h2>3D source</h2>
           <div class="source">
@@ -124,6 +131,87 @@
           <p class="problem" data-class-bad="problem != 'No problems'">{{problem}}</p>
         </div>
       </div>
+      <div class="wide" data-if="music_page">
+        <div class="panel" id="sections-panel">
+          <h2>Interactive music</h2>
+          <div class="spread">
+            <div class="row">
+              <button class="choice" id="calm" data-class-selected="section == 'calm'"
+                      data-class-waiting="next_section == 'calm'"
+                      data-on-click="play_section('calm')">Calm</button>
+              <span class="key">C</span>
+              <button class="choice" id="battle" data-class-selected="section == 'battle'"
+                      data-class-waiting="next_section == 'battle'"
+                      data-on-click="play_section('battle')">Battle</button>
+              <span class="key">B</span>
+              <button class="choice" id="victory" data-class-selected="section == 'victory'"
+                      data-class-waiting="next_section == 'victory'"
+                      data-on-click="play_section('victory')">Victory</button>
+              <span class="key">V</span>
+              <button class="button" id="stop" data-on-click="stop_section()">Stop</button>
+              <span class="key">S</span>
+            </div>
+            <span class="next">{{next_text}}</span>
+          </div>
+          <div class="row">
+            <span class="small">Intensity</span>
+            <input type="range" id="intensity" min="0" max="100" step="10" data-value="intensity">
+            <span class="small">{{intensity}}%</span>
+            <span class="key">-</span><span class="key">=</span>
+          </div>
+        </div>
+        <div class="panel" id="beat-panel">
+          <div class="spread">
+            <h2>Beat</h2>
+            <span class="small">{{place_text}}</span>
+          </div>
+          <div class="lamps">
+            <div class="lamp-place" data-for="lamp in lamps">
+              <div class="lamp" data-class-lit="lamp.lit"
+                   style="width: {{lamp.size}}px; height: {{lamp.size}}px;
+                          line-height: {{lamp.size}}px;
+                          box-shadow: 0 0 {{lamp.glow}}px #f97316">{{lamp.number}}</div>
+            </div>
+          </div>
+        </div>
+        <div class="pair">
+          <div class="panel" id="card-panel">
+            <h2>Card</h2>
+            <div class="card-row">
+              <button class="card" id="card">
+                <span class="card-name">Strike</span>
+                <span class="gem"></span>
+                <span class="small">Press on the beat</span>
+              </button>
+              <div class="grow">
+                <p class="verdict" data-class-off="!on_beat">{{verdict}}</p>
+                <p class="small timing">{{timing_text}}</p>
+                <p class="small">Combo {{combo}}</p>
+                <div class="row"><span class="small">Press</span><span class="key">X</span></div>
+                <div class="strip">
+                  <div class="good"></div>
+                  <div class="perfect"></div>
+                  <div class="middle"></div>
+                  <div class="hit" data-for="hit in hits" data-class-last="hit.last"
+                       style="left: {{hit.place}}%"></div>
+                </div>
+                <div class="ends"><span>early</span><span>on the beat</span><span>late</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="panel" id="calibration-panel">
+            <h2>Calibration</h2>
+            <p class="note">The sound of a TV or of wireless headphones is late. Press on 8 beats, and
+              the room finds how much.</p>
+            <div class="row">
+              <button class="button" id="calibrate" data-on-click="toggle_calibration()">Start</button>
+              <span class="key">K</span>
+            </div>
+            <p class="correction">Correction <span class="big">{{correction_text}}</span></p>
+            <p class="note">The room adds it to the delay that the audio device tells.</p>
+          </div>
+        </div>
+      </div>
       <div class="debug" id="debug">
         <h2>Debug data</h2>
         <p class="line"><span class="what">Render</span> {{render_text}}</p>
@@ -153,10 +241,34 @@
         <p class="line"><span class="what">Pools</span> {{pool_text}}</p>
         <p class="line"><span class="what">Memory</span> {{memory_text}}</p>
         <p class="line"><span class="what">Counters</span> {{counter_text}}</p>
+        <p class="line bad" data-if="music_page && problem != 'No problems'">{{problem}}</p>
       </div>
     </div>
     <div class="subtitles">
       <p class="subtitle" data-if="subtitle != ''">{{subtitle}}</p>
+    </div>
+  </div>
+  <div class="cover" data-if="calibrating">
+    <div class="dialog">
+      <h2>Calibration</h2>
+      <p>Close your eyes and listen. Press the button, X or Space on each beat that you hear.</p>
+      <button class="tap" id="tap">Press on the beat</button>
+      <div class="taps">
+        <div class="tap-dot" data-for="tap in taps" data-class-done="tap.done"></div>
+      </div>
+      <p class="small" data-if="!calibrated">{{tap_count}} of 8 presses</p>
+      <p class="small found" data-if="calibrated">Done. The room uses this correction now.</p>
+      <div class="spread">
+        <p>Correction <span class="big">{{correction_text}}</span></p>
+        <div class="row">
+          <button class="button" id="reset-correction"
+                  data-on-click="reset_correction()">Set to 0</button>
+          <span class="key">Z</span>
+          <button class="button" id="close-calibration"
+                  data-on-click="toggle_calibration()">Close</button>
+          <span class="key">K</span>
+        </div>
+      </div>
     </div>
   </div>
 </body>
