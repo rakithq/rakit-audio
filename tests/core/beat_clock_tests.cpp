@@ -4,15 +4,18 @@
 #include "core/music_timeline.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "random.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 
 using rakit::audio::BeatClock;
 using rakit::audio::HeardBeat;
 using rakit::audio::MusicTimeline;
 using rakit::audio::SectionStart;
+using rakit::test::next_random;
 
 namespace {
 
@@ -77,12 +80,6 @@ class Device {
     MusicTimeline timeline_;
 };
 
-// From -0.01 to 0.01.
-double next_jitter(std::uint32_t& random) {
-    random = (random * 1664525U) + 1013904223U;
-    return ((static_cast<double>(random >> 16U) / 65535.0) - 0.5) * 0.02;
-}
-
 } // namespace
 
 TEST_CASE("the beat stays right for one hour, with calls that come early or late") {
@@ -94,13 +91,36 @@ TEST_CASE("the beat stays right for one hour, with calls that come early or late
         double most = 0.0;
         for (int call = 0; call * call_seconds < 3600.0; ++call) {
             const double time = call * call_seconds;
-            last = std::max(time + next_jitter(random), last);
+            last = std::max(time + (0.01 * next_random(random)), last);
             device.call(last, frames);
             if (time > 2.0) {
                 most = std::max(most, device.error(time, 0.05, time - 0.05));
             }
         }
         CHECK(most < 0.003);
+    }
+}
+
+// The times of some hosts are early and late in slow waves, for example when
+// their timer has other steps than the device.
+TEST_CASE("the beat stays right when the calls come early or late in slow waves") {
+    for (const std::uint32_t frames : {480U, 1024U, 2048U}) {
+        for (const double wave_seconds : {1.0, 2.0}) {
+            Device device;
+            const double call_seconds = frames / rate;
+            double last = -1.0;
+            double most = 0.0;
+            for (int call = 0; call * call_seconds < 120.0; ++call) {
+                const double time = call * call_seconds;
+                const double late = 0.01 * std::sin(2.0 * std::numbers::pi * time / wave_seconds);
+                last = std::max(time + late, last);
+                device.call(last, frames);
+                if (time > 10.0) {
+                    most = std::max(most, device.error(time, 0.05, time - 0.05));
+                }
+            }
+            CHECK(most < 0.003);
+        }
     }
 }
 
@@ -123,17 +143,24 @@ TEST_CASE("the beat is right when a device with a slow render takes its frames i
 }
 
 TEST_CASE("the beat is right again soon after a short break of the device") {
-    for (const double pause : {0.02, 0.045, -0.03}) {
-        Device device;
-        for (int call = 0; call < 400; ++call) {
-            device.call(call * 0.01, 480);
+    for (const double jitter : {0.0, 0.005, 0.01}) {
+        for (const double pause : {0.01, 0.015, 0.02, 0.045, 0.06, -0.03}) {
+            // A small break in a large jitter needs more time.
+            if (pause * 1.5 < jitter) {
+                continue;
+            }
+            Device device;
+            std::uint32_t random = 12345;
+            // The device plays all frames from the call 400 on later, or takes
+            // some of them at once and then plays earlier.
+            double last = -1.0;
+            for (int call = 0; call < 500; ++call) {
+                const double late = (jitter * next_random(random)) + (call < 400 ? 0.0 : pause);
+                last = std::max((call * 0.01) + late, last);
+                device.call(last, 480);
+            }
+            CHECK(device.error(4.99 + pause, 0.05, 4.94) < 0.001 + (jitter * 0.2));
         }
-        // The device plays all frames from here on later, or takes some of them
-        // at once and then plays earlier.
-        for (int call = 400; call < 464; ++call) {
-            device.call(std::max((call * 0.01) + pause, 3.99), 480);
-        }
-        CHECK(device.error(4.63 + pause, 0.05, 4.58) < 0.001);
     }
 }
 
@@ -151,5 +178,55 @@ TEST_CASE("the frames from before a break of the device keep their beat") {
         // In the break, the music waits.
         CHECK(device.error(4.0 + (pause / 2.0), 0.0, 4.0) < 0.001);
         CHECK(device.error(4.2 + pause, 0.0, 4.2) < 0.001);
+    }
+}
+
+// The device has enough frames for the time of the late call, so the sound has
+// no break.
+TEST_CASE("one late call does not move the beat") {
+    for (const double late : {0.02, 0.055, 0.2}) {
+        Device device;
+        double most = 0.0;
+        for (int call = 0; call < 500; ++call) {
+            const double time = call * 0.01;
+            // The calls after it come at once, until they are on time again.
+            device.call(call >= 400 ? std::max(time, 4.0 + late) : time, 480);
+            if (call > 10) {
+                most = std::max(most, device.error(time, 0.05, time - 0.05));
+            }
+        }
+        CHECK(most < 0.002);
+    }
+}
+
+// Each render needs more time than its frames play, so all sound comes later and
+// later.
+TEST_CASE("the beat stays near the sound when the render is too slow") {
+    Device device;
+    double most = 0.0;
+    double time = 0.0;
+    for (int call = 0; call < 500; ++call) {
+        const double render_seconds = call < 200 ? 0.001 : 0.012;
+        device.call(time, 480, render_seconds);
+        if (call > 10) {
+            most = std::max(most, device.error(time, 0.05, (call * 0.01) - 0.05));
+        }
+        time += std::max(render_seconds, 0.01);
+    }
+    CHECK(most < 0.06);
+}
+
+TEST_CASE("the beat follows a device whose clock is a little slow or fast") {
+    for (const double drift : {-0.0003, 0.0003}) {
+        Device device;
+        double most = 0.0;
+        for (int call = 0; call < 60000; ++call) {
+            const double time = call * 0.01 * (1.0 + drift);
+            device.call(time, 480);
+            if (call > 10) {
+                most = std::max(most, device.error(time, 0.05, (call * 0.01) - 0.05));
+            }
+        }
+        CHECK(most < 0.002);
     }
 }

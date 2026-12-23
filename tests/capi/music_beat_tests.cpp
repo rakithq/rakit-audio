@@ -3,6 +3,7 @@
 #include "music_support.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "random.hpp"
 #include "reload_support.hpp"
 #include "test_host.hpp"
 
@@ -25,6 +26,7 @@ using rakit::test::fight_section;
 using rakit::test::find_music;
 using rakit::test::find_section;
 using rakit::test::MusicContext;
+using rakit::test::next_random;
 
 namespace {
 
@@ -255,13 +257,12 @@ TEST_CASE("the beat stays right when the render calls come early or late") {
     double most = 0.0;
     constexpr int calls = 6000;
     for (int call = 0; call < calls; ++call) {
-        random = (random * 1664525U) + 1013904223U;
-        const double late = ((static_cast<double>(random >> 16U) / 65535.0) - 0.5) * 0.02;
+        const double late = 0.01 * next_random(random);
         const double time = std::max((context.frame() / rate) + late, last);
         context.render_call(game_frame, time - (context.frame() / rate));
         last = time;
         if (call >= 200) {
-            // 3 ms after a beat, the beat is right when this is 3 ms.
+            // The place 2400 frames after a beat is 50 ms after it.
             const double frame = context.frame();
             const double beats = std::floor(frame / static_cast<double>(fight_beat));
             const rkau_music_beat heard =
@@ -385,6 +386,34 @@ TEST_CASE("the section that waits is the next one") {
     CHECK(context.beat_at(4800.0).next_section == 0);
     context.music().update();
     CHECK(context.beat_at(4800.0).next_section == 0);
+}
+
+// The context keeps the last 32 places where the music changed.
+TEST_CASE("the player hears the right section while the music changes often") {
+    BeatContext context;
+    add_files(context);
+    constexpr std::string_view keys = "change_at = 'now'\nfade_out = 0";
+    context.start(fight("decoded") + fight_section("calm", "calm.wav", keys) +
+                  fight_section("battle", "battle.wav", keys));
+    REQUIRE(rkau_context_set_output_delay(context.get(), 1.0F) == RKAU_OK);
+    // A change after each 20 ms, from the first 20 ms on.
+    constexpr std::size_t changes = 40;
+    constexpr std::size_t step = 2UL * game_frame;
+    context.render(step);
+    for (std::size_t change = 1; change <= changes; ++change) {
+        REQUIRE(context.music().play(change % 2 == 0 ? "calm" : "battle") == RKAU_OK);
+        context.music().update();
+        context.render(step);
+    }
+    const auto heard_after = [&](std::size_t change) {
+        const std::size_t frame = (change * step) + (step / 2) + 48000;
+        return context.beat_at(static_cast<double>(frame)).section;
+    };
+    for (std::size_t change = changes - 31; change <= changes; ++change) {
+        CHECK(heard_after(change) == context.section(change % 2 == 0 ? "calm" : "battle"));
+    }
+    // A place before them counts as the oldest one.
+    CHECK(heard_after(2) == context.section("battle"));
 }
 
 // The mixer starts the section on the last frame of a render call, so the next

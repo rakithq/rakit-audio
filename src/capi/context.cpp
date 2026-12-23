@@ -37,8 +37,9 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
            RKAU_VERSION_GET_MINOR(host_version) == RKAU_VERSION_MINOR;
 }
 
-// The size of rkau_context_desc before its newest field. The library accepts
-// each size from this one to sizeof(rkau_context_desc).
+// The size of rkau_context_desc in the first release, which ended before
+// `clock`. It never changes: the library accepts each size from this one to
+// sizeof(rkau_context_desc).
 constexpr std::size_t context_desc_first_size = offsetof(rkau_context_desc, clock);
 
 // Copies the fields of a host description that its struct_size covers into a

@@ -1919,8 +1919,9 @@ typedef struct rkau_music_beat {
  * The beat comes from the frames that the mixer made and from the times at
  * which the host asked for them, so it stays with the sound also when the game
  * runs slow. The library takes the average of these times: when calls of 10 ms
- * or more come up to 10 ms early or late by chance, the beat is less than 3 ms
- * wrong, from about two seconds after the first call on. The time to the ear of the player is the
+ * or more come up to 10 ms early or late, spread evenly, the beat is less than
+ * 3 ms wrong, from about two seconds after the first call or a break of the
+ * device on. The time to the ear of the player is the
  * one of rkau_context_set_output_delay.
  *
  * @param context The context.

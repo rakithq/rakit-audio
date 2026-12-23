@@ -110,24 +110,20 @@ class BeatClock {
     static constexpr std::size_t spans_start = lines_start + (line_count * line_words);
     static constexpr std::size_t word_count = spans_start + (span_count * span_words);
 
-    // Render calls in a row that are off the line by about the same time: all
-    // later than it tells, or all earlier.
-    struct SameSide {
-        // The output frame of the first of them, and the line before it.
+    // Render calls in a row that are off the line to the same side, more than
+    // chance tells: the device can have had a break before the first of them.
+    struct Shift {
+        // The output frame of the first of them, and the line as it was then.
         std::uint64_t first = 0;
-        Line line_before;
+        Line old_line;
         std::uint32_t calls = 0;
-        // Their distances from the line, in frames.
+        // The sum of their distances from the line, in frames.
         double sum = 0.0;
-        double least = 0.0;
-        double most = 0.0;
-
-        [[nodiscard]] double average() const noexcept { return sum / static_cast<double>(calls); }
-        // The next call, `offset` frames later than the line tells. False when it
-        // does not belong to the ones before.
-        [[nodiscard]] bool add(double offset) noexcept;
-        // The line moved by `frames` frames.
-        void move(double frames) noexcept;
+        // How sure the break is: grows with each call that is far from the line,
+        // and falls with each one that is near it.
+        double score = 0.0;
+        // distance_ before the first of them.
+        double usual_distance = 0.0;
     };
 
     [[nodiscard]] Line& newest_line() noexcept { return lines_.at((lines_made_ - 1) % line_count); }
@@ -135,6 +131,10 @@ class BeatClock {
     // Moves the line for a call at `time` for the next output frame, which is
     // `offset` frames later than the line tells.
     void move_line(std::uint64_t time, double offset) noexcept;
+    // Counts this call for a break of the device. True when the device had one.
+    [[nodiscard]] bool finds_shift(double offset) noexcept;
+    // The frames that play from `start` to `end` of the clock.
+    [[nodiscard]] double frames_between(std::uint64_t start, std::uint64_t end) const noexcept;
     void add_line(const Line& line, std::uint32_t calls) noexcept;
     // Goes on with the newest span `after` frames after the next output frame, or
     // starts a new one there.
@@ -162,8 +162,20 @@ class BeatClock {
     std::array<Line, line_count> lines_{};
     std::uint64_t lines_made_ = 0;
     std::uint32_t line_calls_ = 0;
-    SameSide same_side_;
-    // The end of the last render call, and its frames.
+    Shift shift_;
+    // The last call that finds_shift() counted: its output frame, and its
+    // distance from the line in frames.
+    std::uint64_t checked_frame_ = 0;
+    double checked_offset_ = 0.0;
+    // The usual difference between two of these calls, in frames: how early or
+    // late they come by chance.
+    double jitter_ = 0.0;
+    // The usual distance of these calls from the line, in frames. It is large
+    // too when they are early and late in slow waves, with a small jitter.
+    double distance_ = 0.0;
+    std::uint32_t checked_calls_ = 0;
+    // The start and the end of the last render call, and its frames.
+    std::uint64_t call_start_ = 0;
     std::uint64_t call_end_ = 0;
     std::uint32_t call_frames_ = 0;
     // The last spans, in a ring, and the count of all spans.

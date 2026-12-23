@@ -473,15 +473,16 @@ other fields keep the place. With no clock, only this function gives an error.
 
 The audio device asks for its frames a little early or late. The library takes
 the average of these times, so the beat moves smoothly. When calls of
-`rkau_context_render` for 10 ms or more come up to 10 ms early or late by
-chance, the beat is less than 3 ms wrong, from about two seconds after the first
+`rkau_context_render` for 10 ms or more come up to 10 ms early or late, spread
+evenly, the beat is less than 3 ms wrong, from about two seconds after the first
 call on. With smaller calls, one late call makes the ones after it late too. So
 the average is later, by up to 7 ms for calls of 64 frames. This is an even
 delay, and the test of the player below finds it.
 
-After a break of the device of more than 50 ms, the library starts a new average
-at once. It finds a shorter break after 32 calls. The frames from before the
-break keep their beat.
+After a break of the device, all sound comes later. The library starts a new
+average after two calls when the break is longer than 50 ms, and after 16 calls or
+more when it is shorter. The frames from before the last three breaks keep their
+beat.
 
 The music has no beat before it starts: a press a little before its first beat
 has `is_playing` 0.
