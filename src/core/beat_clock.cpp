@@ -121,9 +121,10 @@ double BeatClock::frames_between(std::uint64_t start, std::uint64_t end) const n
 void BeatClock::take_far_call(std::uint64_t time, double offset) noexcept {
     // After one late call, the device can have enough frames for its time. Then
     // the next calls come faster, and get near the line again: that is no break.
-    const double half_call = static_cast<double>(call_frames_) / 2.0;
+    constexpr double part = 0.25;
+    const double call_part = part * static_cast<double>(call_frames_);
     const bool stays = is_far_ && (offset < 0.0) == (far_offset_ < 0.0) &&
-                       std::abs(offset) > std::abs(far_offset_) - half_call;
+                       std::abs(offset) > std::abs(far_offset_) - call_part;
     if (!is_far_) {
         far_frame_ = next_frame_;
     }
@@ -227,11 +228,14 @@ bool BeatClock::finds_shift(double offset) noexcept {
         return false;
     }
     // The distances from the old line tell nothing about chance. But a line that
-    // goes back and forth follows a slow wave, and must not do that again.
-    const bool goes_back = shift_.sum * last_shift_ < 0.0;
+    // goes back soon follows a slow wave, and must not do that again.
+    constexpr double soon_seconds = 5.0;
+    const bool goes_back = shift_.sum * last_shift_ < 0.0 &&
+                           difference(next_frame_, last_shift_frame_) < soon_seconds * sample_rate_;
     jitter_ = shift_.jitter;
     distance_ = goes_back ? average : shift_.distance;
     last_shift_ = shift_.sum;
+    last_shift_frame_ = next_frame_;
     return true;
 }
 

@@ -182,6 +182,25 @@ TEST_CASE("a break of the device does not hide the next one") {
     }
 }
 
+// The device can also take its frames sooner than before: the opposite of a break.
+TEST_CASE("a break of the device is found also after the device got faster again") {
+    for (const double last : {0.02, 0.04}) {
+        Device device;
+        double pause = 0.0;
+        for (int call = 0; call < 1450; ++call) {
+            if (call == 100) {
+                pause += 0.02;
+            } else if (call == 800) {
+                pause -= 0.02;
+            } else if (call == 1400) {
+                pause += last;
+            }
+            device.call((call * 0.01) + pause, 480);
+        }
+        CHECK(device.error(14.49 + pause, 0.05, 14.44) < 0.001);
+    }
+}
+
 TEST_CASE("the frames from before a break of the device keep their beat") {
     for (const double pause : {0.045, 0.1, 0.5}) {
         Device device;
@@ -220,20 +239,22 @@ TEST_CASE("one late call does not move the beat") {
 // The device needs a little time between the calls after the late one.
 TEST_CASE("the beat stays while a device makes a late call good") {
     for (const double late : {0.1, 0.3}) {
-        Device device;
-        double time = 0.0;
-        double most = 0.0;
-        for (int call = 0; call < 500; ++call) {
-            time = std::max(call * 0.01, time + 0.0004);
-            if (call == 400) {
-                time += late;
+        for (const double catch_up_seconds : {0.0004, 0.0025, 0.005}) {
+            Device device;
+            double time = 0.0;
+            double most = 0.0;
+            for (int call = 0; call < 600; ++call) {
+                time = std::max(call * 0.01, time + catch_up_seconds);
+                if (call == 400) {
+                    time += late;
+                }
+                device.call(time, 480);
+                if (call > 50) {
+                    most = std::max(most, device.error(time, 0.4, time - 0.4));
+                }
             }
-            device.call(time, 480);
-            if (call > 50) {
-                most = std::max(most, device.error(time, 0.4, time - 0.4));
-            }
+            CHECK(most < 0.003);
         }
-        CHECK(most < 0.003);
     }
 }
 

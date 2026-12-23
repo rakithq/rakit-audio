@@ -170,6 +170,7 @@ class BeatClock {
     // How far the last shift moved the line, as the sum of its calls: less than 0
     // when it came earlier, and 0 with no shift.
     double last_shift_ = 0.0;
+    std::uint64_t last_shift_frame_ = 0;
     // The last call was too far from the line for chance. Then the output frame
     // of the first such call in a row, and the distance of the last one in
     // frames.
