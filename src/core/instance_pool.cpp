@@ -309,6 +309,10 @@ void InstancePool::take_music_state(const MusicState& state) noexcept {
         waiting_changed_ = false;
     }
     for (Instance& instance : instances_) {
+        if (is_live(instance) && is_music(instance) &&
+            instance.start.music.group == started_group_) {
+            instance.start.music.started = true;
+        }
         if (!is_live(instance) || !is_music(instance) || instance.stop_requested ||
             instance.stop_fade.sent || is_opening(instance) || is_waiting(instance)) {
             continue;
@@ -348,10 +352,15 @@ bool InstancePool::plays_layer(std::uint32_t group, std::uint64_t sound_hash,
 }
 
 bool InstancePool::hears_piece(std::uint32_t piece) const noexcept {
-    return std::ranges::any_of(instances_, [&](const Instance& instance) noexcept {
-        return is_live(instance) && is_music(instance) && instance.start.music.piece == piece &&
-               !is_opening(instance) && !is_waiting(instance);
-    });
+    for (std::size_t index = 0; index < instances_.size(); ++index) {
+        const Instance& instance = instances_[index];
+        const MusicPlace& place = instance.start.music;
+        if (is_live(instance) && place.piece == piece && place.started &&
+            voices_[index].finished.load(std::memory_order_acquire) != instance.start_number) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void InstancePool::stop_music(std::uint32_t group, std::uint32_t fade_frames) noexcept {

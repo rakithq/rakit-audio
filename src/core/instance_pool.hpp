@@ -113,6 +113,8 @@ struct MusicPlace {
     // or `no_layer` when it is gone.
     static constexpr std::uint32_t no_layer = std::numeric_limits<std::uint32_t>::max();
     std::uint32_t layer = no_layer;
+    // The mixer started the group: the player heard it.
+    bool started = false;
 };
 
 // All that a new instance needs. An instance of the music has the event 0,
@@ -324,7 +326,8 @@ class InstancePool {
     [[nodiscard]] bool plays_layer(std::uint32_t group, std::uint64_t sound_hash,
                                    std::uint32_t sound_number) const noexcept;
     // True while the player hears an instance of the piece of music with the id
-    // `piece`: one that plays or fades out.
+    // `piece`: one that plays or fades out, and whose voice did not end since
+    // the last update.
     [[nodiscard]] bool hears_piece(std::uint32_t piece) const noexcept;
     // Stops the music group `group`, or all music for 0, with a fade of
     // `fade_frames`. A layer that fades out already keeps its fade when that

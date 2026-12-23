@@ -8,6 +8,7 @@
 #include "reload_support.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -66,6 +67,46 @@ std::string layered(std::string_view name, std::string_view layers, std::string_
 // The last of the next 480 frames, after a mixer ramp of less than 10 ms.
 float level_after(MusicContext& context) {
     return context.render(480).back();
+}
+
+// When the game sets the value: before a stop, between the stop and the next
+// play, after that play, or one frame after the stop.
+enum class Order : std::uint8_t { set_first, set_between, set_last, next_frame };
+
+// Sets the value of a piece that only waited for its start, stops the music and
+// plays the piece.
+void check_unheard_piece(Order order) {
+    MusicContext context;
+    context.add("one.wav", constant_wav(1.0, length));
+    context.add("silence.wav", constant_wav(0.0, length));
+    CHECK(context.load("[music.quiet]\nbpm = 240\nbeats_per_bar = 2\nload = 'decoded'\n"
+                       "[music.quiet.sections.calm]\nbars = 2\nfade_out = 0\n"
+                       "layers = [{ sound = 'silence.wav' }]\n" +
+                       fight("decoded", danger(", smoothing = 10, default = 1")) +
+                       layered("calm", layer("one.wav", "-96"), "change_at = 'end'")) == RKAU_OK);
+    CHECK(rkau_music_play(context.get(), find_music(context.get(), "quiet"), 0) == RKAU_OK);
+    context.settle();
+    static_cast<void>(context.render(480));
+    // It waits for the end of the quiet piece.
+    CHECK(context.play() == RKAU_OK);
+    static_cast<void>(context.late_frame());
+    if (order == Order::set_first) {
+        CHECK(set_danger(context, 0.0F) == RKAU_OK);
+    }
+    CHECK(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+    if (order == Order::next_frame) {
+        static_cast<void>(context.late_frame());
+    }
+    if (order == Order::set_between || order == Order::next_frame) {
+        CHECK(set_danger(context, 0.0F) == RKAU_OK);
+    }
+    CHECK(context.play() == RKAU_OK);
+    if (order == Order::set_last) {
+        CHECK(set_danger(context, 0.0F) == RKAU_OK);
+    }
+    for (int frame = 0; frame < 10; ++frame) {
+        CHECK(near(context.late_frame().back(), 0.0));
+    }
 }
 
 } // namespace
@@ -151,6 +192,34 @@ TEST_CASE("a parameter of the music is there at once while no music plays") {
     CHECK(context.play() == RKAU_OK);
     context.settle();
     CHECK(near(level_after(context), 1.0));
+}
+
+TEST_CASE("a value that comes right after the end of the music is there at once") {
+    for (const std::string_view keys : {"", "loop = false"}) {
+        MusicContext context;
+        context.add("one.wav", constant_wav(1.0, length));
+        context.start(fight("decoded", danger(", smoothing = 10, default = 1")) +
+                      layered("calm", layer("one.wav", "-96"), keys));
+        CHECK(near(level_after(context), 1.0));
+        if (keys.empty()) {
+            CHECK(rkau_music_stop(context.get(), 0.0F) == RKAU_OK);
+        }
+        // The last update comes before the frame with the end.
+        while (context.late_frame().back() != 0.0F) {
+        }
+        CHECK(set_danger(context, 0.0F) == RKAU_OK);
+        CHECK(context.play() == RKAU_OK);
+        for (int frame = 0; frame < 10; ++frame) {
+            CHECK(near(context.late_frame().back(), 0.0));
+        }
+    }
+}
+
+TEST_CASE("a value is there at once when the player did not hear the piece yet") {
+    for (const Order order :
+         {Order::set_first, Order::set_between, Order::set_last, Order::next_frame}) {
+        check_unheard_piece(order);
+    }
 }
 
 TEST_CASE("a value that comes after the play and before the first frame is there at once") {
