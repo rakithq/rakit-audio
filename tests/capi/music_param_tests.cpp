@@ -172,6 +172,25 @@ TEST_CASE("a value that comes after the play and before the first frame is there
     CHECK(is_near(level_after(context), 1.0));
 }
 
+TEST_CASE("a value that comes while a section waits for its start is there from its first frame") {
+    for (const std::string_view mode : load_modes) {
+        MusicContext context;
+        context.add("one.wav", constant_wav(1.0, length));
+        context.add("silence.wav", constant_wav(0.0, length));
+        context.start(fight(mode, danger(", default = 1")) +
+                      layered("calm", "{ sound = 'silence.wav' }") +
+                      layered("battle", layer("one.wav", "-20"), "change_at = 'beat'"));
+        static_cast<void>(context.render(480));
+        CHECK(context.play("battle") == RKAU_OK);
+        context.settle();
+        static_cast<void>(context.render(480));
+        CHECK(set_danger(context, 0.0F) == RKAU_OK);
+        CHECK(context.render(rakit::test::fight_beat - 960).back() == 0.0F);
+        const std::vector<float> samples = context.render(480);
+        CHECK(max_difference(samples, std::vector<float>(480, 0.1F)) < tolerance);
+    }
+}
+
 TEST_CASE("the value of a parameter goes with the music to the next section") {
     MusicContext context;
     context.add("one.wav", constant_wav(1.0, length));
