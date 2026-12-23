@@ -55,9 +55,6 @@ double frames_per_step(std::uint64_t step) noexcept {
            static_cast<double>(std::uint64_t{1} << position_fraction_bits);
 }
 
-// A call that is this far from the line is not early or late by chance.
-constexpr double far_seconds = 0.05;
-
 // The number of the oldest of `made` values that a ring of `count` still has.
 constexpr std::uint64_t oldest_of(std::uint64_t made, std::uint64_t count) noexcept {
     return made - std::min(made, count);
@@ -105,15 +102,60 @@ void BeatClock::start_call(std::uint32_t frames) noexcept {
         return;
     }
     const Line& line = newest_line();
-    move_line(now,
-              line.offset + frames_between(line.time, now) - difference(next_frame_, line.frame));
+    const double offset =
+        line.offset + frames_between(line.time, now) - difference(next_frame_, line.frame);
+    // A call that is this far from the line is not early or late by chance.
+    constexpr double far_seconds = 0.05;
+    if (std::abs(offset) > far_seconds * sample_rate_) {
+        take_far_call(now, offset);
+    } else {
+        is_far_ = false;
+        move_line(now, offset);
+    }
 }
 
 double BeatClock::frames_between(std::uint64_t start, std::uint64_t end) const noexcept {
     return difference(end, start) / nanoseconds_per_second * sample_rate_;
 }
 
+void BeatClock::take_far_call(std::uint64_t time, double offset) noexcept {
+    // After one late call, the device can have enough frames for its time. Then
+    // the next calls come faster, and get near the line again: that is no break.
+    const double half_call = static_cast<double>(call_frames_) / 2.0;
+    const bool stays = is_far_ && (offset < 0.0) == (far_offset_ < 0.0) &&
+                       std::abs(offset) > std::abs(far_offset_) - half_call;
+    if (!is_far_) {
+        far_frame_ = next_frame_;
+    }
+    is_far_ = true;
+    if (!stays) {
+        far_offset_ = offset;
+        return;
+    }
+    // The new line goes through the middle of the last two calls.
+    constexpr std::uint32_t line_calls = 2;
+    add_line(
+        {
+            .first = far_frame_,
+            .time = time,
+            .frame = next_frame_,
+            .offset = (offset - far_offset_) / line_calls,
+        },
+        line_calls);
+}
+
 void BeatClock::move_line(std::uint64_t time, double offset) noexcept {
+    if (finds_shift(offset)) {
+        const Line shifted{
+            .first = shift_.first,
+            .time = time,
+            .frame = next_frame_,
+            .offset = offset - (shift_.sum / static_cast<double>(shift_.calls)),
+        };
+        newest_line() = shift_.old_line;
+        add_line(shifted, shift_.calls);
+        return;
+    }
     // The device asks for the frames a little early or late, so each call moves
     // the line only a small part of the way. The first calls move it to their
     // average. The slope is the sample rate: the clocks of real devices are
@@ -121,25 +163,11 @@ void BeatClock::move_line(std::uint64_t time, double offset) noexcept {
     constexpr double slow_calls = 128.0;
     constexpr double slow_seconds = 2.6;
     constexpr std::uint32_t most_calls = 1U << 16U;
-    const bool is_shift = finds_shift(offset);
     Line& line = newest_line();
     line_calls_ = std::min(line_calls_ + 1, most_calls);
     const double slow_part = std::min(1.0 / slow_calls, difference(next_frame_, line.frame) /
                                                             (slow_seconds * sample_rate_));
-    const double far = far_seconds * sample_rate_;
-    const double moved =
-        std::clamp(offset, -far, far) * std::max(1.0 / static_cast<double>(line_calls_), slow_part);
-    if (is_shift) {
-        const Line shifted{
-            .first = shift_.first,
-            .time = time,
-            .frame = next_frame_,
-            .offset = offset - (shift_.sum / static_cast<double>(shift_.calls)),
-        };
-        line = shift_.old_line;
-        add_line(shifted, shift_.calls);
-        return;
-    }
+    const double moved = offset * std::max(1.0 / static_cast<double>(line_calls_), slow_part);
     line.time = time;
     line.frame = next_frame_;
     line.offset = offset - moved;
@@ -147,9 +175,9 @@ void BeatClock::move_line(std::uint64_t time, double offset) noexcept {
     checked_offset_ -= moved;
 }
 
-// After a break of the device, the line needs seconds for the new times. So this
-// finds the call after the break: a sum of the distances from the line, less
-// what chance adds to it, stays near 0 without a break and grows after one.
+// After a short break of the device, the line needs seconds for the new times.
+// So this finds the call after the break: a sum of the distances from the line,
+// less what chance adds to it, stays near 0 without a break and grows after one.
 bool BeatClock::finds_shift(double offset) noexcept {
     // One late call makes small calls after it late too, so only one of them
     // counts.
@@ -158,10 +186,9 @@ bool BeatClock::finds_shift(double offset) noexcept {
         return false;
     }
     constexpr std::uint32_t jitter_calls = 64;
-    constexpr std::uint32_t distance_calls = 256;
-    const double usual_distance = distance_;
-    const std::uint64_t last_frame = checked_frame_;
-    const double last_offset = checked_offset_;
+    constexpr std::uint32_t distance_calls = 1024;
+    const double last_jitter = jitter_;
+    const double last_distance = distance_;
     checked_calls_ = std::min(checked_calls_ + 1, distance_calls);
     jitter_ += (std::abs(offset - checked_offset_) - jitter_) /
                static_cast<double>(std::min(checked_calls_, jitter_calls));
@@ -188,22 +215,24 @@ bool BeatClock::finds_shift(double offset) noexcept {
         }
         shift_.first = next_frame_;
         shift_.old_line = newest_line();
-        shift_.usual_distance = usual_distance;
+        shift_.jitter = last_jitter;
+        shift_.distance = last_distance;
         shift_.score = std::min(std::abs(offset) - by_chance, most_score);
     }
     ++shift_.calls;
     shift_.sum += offset;
-    // Two calls that are far away are enough: only they tell the new line.
-    const double far = far_seconds * sample_rate_;
-    if (std::min(offset, last_offset) > far || std::max(offset, last_offset) < -far) {
-        shift_.first = last_frame;
-        shift_.calls = 2;
-        shift_.sum = last_offset + offset;
-        return true;
-    }
     const double average = std::abs(shift_.sum) / static_cast<double>(shift_.calls);
-    return shift_.calls >= enough_calls && shift_.score > sure_part * jitter_ &&
-           average > far_part * shift_.usual_distance;
+    if (shift_.calls < enough_calls || shift_.score <= sure_part * jitter_ ||
+        average <= far_part * shift_.distance) {
+        return false;
+    }
+    // The distances from the old line tell nothing about chance. But a line that
+    // goes back and forth follows a slow wave, and must not do that again.
+    const bool goes_back = shift_.sum * last_shift_ < 0.0;
+    jitter_ = shift_.jitter;
+    distance_ = goes_back ? average : shift_.distance;
+    last_shift_ = shift_.sum;
+    return true;
 }
 
 void BeatClock::add_line(const Line& line, std::uint32_t calls) noexcept {
@@ -211,6 +240,7 @@ void BeatClock::add_line(const Line& line, std::uint32_t calls) noexcept {
     newest_line() = line;
     line_calls_ = calls;
     shift_ = Shift();
+    is_far_ = false;
     checked_frame_ = line.frame;
     checked_offset_ = line.offset;
 }

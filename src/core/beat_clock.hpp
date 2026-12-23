@@ -122,8 +122,9 @@ class BeatClock {
         // How sure the break is: grows with each call that is far from the line,
         // and falls with each one that is near it.
         double score = 0.0;
-        // distance_ before the first of them.
-        double usual_distance = 0.0;
+        // jitter_ and distance_ before the first of them.
+        double jitter = 0.0;
+        double distance = 0.0;
     };
 
     [[nodiscard]] Line& newest_line() noexcept { return lines_.at((lines_made_ - 1) % line_count); }
@@ -131,6 +132,9 @@ class BeatClock {
     // Moves the line for a call at `time` for the next output frame, which is
     // `offset` frames later than the line tells.
     void move_line(std::uint64_t time, double offset) noexcept;
+    // Takes a call that is too far from the line for chance: a new line starts
+    // when the calls stay there.
+    void take_far_call(std::uint64_t time, double offset) noexcept;
     // Counts this call for a break of the device. True when the device had one.
     [[nodiscard]] bool finds_shift(double offset) noexcept;
     // The frames that play from `start` to `end` of the clock.
@@ -163,6 +167,15 @@ class BeatClock {
     std::uint64_t lines_made_ = 0;
     std::uint32_t line_calls_ = 0;
     Shift shift_;
+    // How far the last shift moved the line, as the sum of its calls: less than 0
+    // when it came earlier, and 0 with no shift.
+    double last_shift_ = 0.0;
+    // The last call was too far from the line for chance. Then the output frame
+    // of the first such call in a row, and the distance of the last one in
+    // frames.
+    bool is_far_ = false;
+    std::uint64_t far_frame_ = 0;
+    double far_offset_ = 0.0;
     // The last call that finds_shift() counted: its output frame, and its
     // distance from the line in frames.
     std::uint64_t checked_frame_ = 0;

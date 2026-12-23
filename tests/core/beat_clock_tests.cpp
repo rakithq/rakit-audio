@@ -164,6 +164,24 @@ TEST_CASE("the beat is right again soon after a short break of the device") {
     }
 }
 
+TEST_CASE("a break of the device does not hide the next one") {
+    for (const double first : {0.03, 1.0, 10.0}) {
+        for (const double second : {0.02, 0.045, 0.1}) {
+            Device device;
+            double pause = 0.0;
+            for (int call = 0; call < 250; ++call) {
+                if (call == 100) {
+                    pause += first;
+                } else if (call == 200) {
+                    pause += second;
+                }
+                device.call((call * 0.01) + pause, 480);
+            }
+            CHECK(device.error(2.49 + pause, 0.05, 2.44) < 0.001);
+        }
+    }
+}
+
 TEST_CASE("the frames from before a break of the device keep their beat") {
     for (const double pause : {0.045, 0.1, 0.5}) {
         Device device;
@@ -199,21 +217,47 @@ TEST_CASE("one late call does not move the beat") {
     }
 }
 
+// The device needs a little time between the calls after the late one.
+TEST_CASE("the beat stays while a device makes a late call good") {
+    for (const double late : {0.1, 0.3}) {
+        Device device;
+        double time = 0.0;
+        double most = 0.0;
+        for (int call = 0; call < 500; ++call) {
+            time = std::max(call * 0.01, time + 0.0004);
+            if (call == 400) {
+                time += late;
+            }
+            device.call(time, 480);
+            if (call > 50) {
+                most = std::max(most, device.error(time, 0.4, time - 0.4));
+            }
+        }
+        CHECK(most < 0.003);
+    }
+}
+
 // Each render needs more time than its frames play, so all sound comes later and
 // later.
 TEST_CASE("the beat stays near the sound when the render is too slow") {
-    Device device;
-    double most = 0.0;
-    double time = 0.0;
-    for (int call = 0; call < 500; ++call) {
-        const double render_seconds = call < 200 ? 0.001 : 0.012;
-        device.call(time, 480, render_seconds);
-        if (call > 10) {
-            most = std::max(most, device.error(time, 0.05, (call * 0.01) - 0.05));
+    for (const double render_seconds : {0.0105, 0.012, 0.015}) {
+        Device device;
+        double most = 0.0;
+        double most_after = 0.0;
+        double time = 0.0;
+        for (int call = 0; call < 800; ++call) {
+            const bool is_slow = call >= 200 && call < 600;
+            device.call(time, 480, is_slow ? render_seconds : 0.001);
+            if (call > 10) {
+                const double error = device.error(time, 0.05, (call * 0.01) - 0.05);
+                most = std::max(most, error);
+                most_after = std::max(most_after, call >= 650 ? error : 0.0);
+            }
+            time += is_slow ? render_seconds : 0.01;
         }
-        time += std::max(render_seconds, 0.01);
+        CHECK(most < 0.06);
+        CHECK(most_after < 0.002);
     }
-    CHECK(most < 0.06);
 }
 
 TEST_CASE("the beat follows a device whose clock is a little slow or fast") {

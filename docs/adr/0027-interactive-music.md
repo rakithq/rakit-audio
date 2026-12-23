@@ -129,8 +129,9 @@ are part of the event files, and composers cut their files by these rules.
     After a break of the device, the calls are away from the line to one side.
     A new line starts after two calls that are more than 50 ms away, or after 16
     calls or more that are further away than chance tells. One late call is no
-    break: the device had enough frames for that time. The last four lines
-    stay, so the frames from before a break keep their beat.
+    break when the calls after it come faster and get near the line again: the
+    device had enough frames for that time. The last four lines stay, so the
+    frames from before a break keep their beat.
 
     The answer also has the section that waits for its start, so that a game
     can show the change before the player hears it.

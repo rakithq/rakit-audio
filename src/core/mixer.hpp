@@ -208,8 +208,9 @@ class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps and of the voice value
     // ramps, 1 or more, and `mono_ramp_frames` the one of the change to the
-    // mono output, 1 or more. `clock` can have no function. `markers` is null when the voices give
-    // no marker notifications. The mixer uses `loops` for its whole life.
+    // mono output, 1 or more. `clock` can have no function. `markers` is null
+    // when the voices give no marker notifications. The mixer uses `loops` for
+    // its whole life.
     Mixer(const MixLoops& loops, std::span<VoiceSlot> voices, CommandQueue& commands,
           MarkerQueue* markers, std::uint32_t channel_count, std::uint32_t sample_rate,
           std::uint32_t ramp_frames, std::uint32_t mono_ramp_frames,
