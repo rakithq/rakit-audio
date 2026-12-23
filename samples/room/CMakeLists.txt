@@ -107,6 +107,9 @@ if(RAKIT_AUDIO_BUILD_TESTS)
     target_include_directories(room_music_tab_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
     target_link_libraries(room_music_tab_test PRIVATE
         rakit::audio rakit::audio_desktop rakit::ui)
+    # fopen is standard C; MSVC wants fopen_s, which is not.
+    target_compile_definitions(room_music_tab_test PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
     set_target_properties(room_music_tab_test PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME room_music_tab COMMAND room_music_tab_test "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
