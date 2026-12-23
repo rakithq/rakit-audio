@@ -3,6 +3,70 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0003-semantic-versioning.md.
 
+## 0.4.0 (2026-12-23)
+
+The music of a game can now follow the game. A sound designer writes a piece
+of music in the event file, with a tempo, sections and layers, and the game
+tells which section it wants:
+
+```toml
+[music.fight]
+bpm = 120
+params.danger = { range = [0, 1], smoothing = 2 }
+
+[music.fight.sections.calm]
+bars = 4
+layers = [{ sound = "calm_pads.ogg" }]
+
+[music.fight.sections.battle]
+bars = 4
+change_at = "bar"
+
+[[music.fight.sections.battle.layers]]
+sound = "battle_bass.ogg"
+
+[[music.fight.sections.battle.layers]]
+sound = "battle_drums.ogg"
+curves = [{ param = "danger", target = "volume_db", points = [[0.2, -96], [1, 0]] }]
+```
+
+- **Sections:** the music goes to another section exactly on the next bar, on
+  the next beat, at the end of the old section, or at once. All layers of a
+  section start on the same frame.
+- **Layers:** the volume of a layer follows a parameter of the game, for
+  example how hard the fight is.
+- **The beat:** `rkau_music_get_beat` tells which beat the player hears at the
+  time of a button press. The game can set the delay of the output, for
+  example of wireless headphones, and the guide has a test that finds it.
+- **Accent sounds:** an event with the key `start_at` waits for the next bar,
+  beat, half beat or quarter beat of the music.
+- **Hot reload:** the music changes when you save the event file.
+
+The guides are in
+[docs/event-files.md](https://github.com/rakithq/rakit-audio/blob/v0.4.0/docs/event-files.md#music)
+and [docs/c-api.md](https://github.com/rakithq/rakit-audio/blob/v0.4.0/docs/c-api.md#music).
+The [sound test room](https://github.com/rakithq/rakit-audio/tree/v0.4.0/samples/room)
+has a new Music tab, where you can hear and play all of this.
+
+A game that does not use the new parts needs no change in its code. Before
+1.0, a program works only with the minor version that it was compiled with, so
+compile the game again with the new header. If you compile the source files
+with your own build system, add the new files in `src/capi`, `src/core` and
+`src/data`.
+
+One small change is in all sounds. A value such as the volume can change
+between the play and the first frame of a sound. The sound now starts with the
+new value. Before, it moved there from the old value in its first 5 ms.
+
+### Features
+
+- **audio:** add interactive music to the sound test room ([#54](https://github.com/rakithq/rakit-audio/pull/54))
+- **audio:** start a sound on the next bar or beat of the music ([#53](https://github.com/rakithq/rakit-audio/pull/53))
+- **audio:** give the beat of the music that the player hears ([#52](https://github.com/rakithq/rakit-audio/pull/52))
+- **audio:** let the layers of the music follow the game ([#51](https://github.com/rakithq/rakit-audio/pull/51))
+- **audio:** change the section of the music on the bar or the beat ([#50](https://github.com/rakithq/rakit-audio/pull/50))
+- **audio:** play a piece of music in sections of layers ([#49](https://github.com/rakithq/rakit-audio/pull/49))
+
 ## 0.3.0 (2026-12-22)
 
 The mixer and the Ogg Vorbis decoder are faster. They now use the SIMD
