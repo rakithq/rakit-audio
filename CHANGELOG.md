@@ -3,7 +3,7 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0003-semantic-versioning.md.
 
-## 0.4.0 (2026-12-23)
+## 0.4.0 (2026-12-24)
 
 The music of a game can now follow the game. A sound designer writes a piece
 of music in the event file, with a tempo, sections and layers, and the game
