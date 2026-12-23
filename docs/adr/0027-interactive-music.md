@@ -131,9 +131,12 @@ are part of the event files, and composers cut their files by these rules.
     calls or more that are further away than chance tells. One late call is no
     break when the calls after it get near the line again, each in half the time
     that its frames play or less: the device had enough frames for that time.
-    Calls that come later and then sooner again in five seconds are a slow wave,
-    so after that, smaller changes start no new line for some seconds. The last
-    four lines stay, so the frames from before a break keep their beat.
+    Calls that come later and then sooner again in five seconds are a slow wave.
+    After it, a change that is not more than 50 ms and not more than about two
+    times the wave starts no new line. The line then needs some seconds for it,
+    or up to 20 seconds with calls of 4096 frames. This limit goes away slowly
+    over the next 1024 calls. The last four lines stay, so the frames from before
+    a break keep their beat.
 
     The answer also has the section that waits for its start, so that a game
     can show the change before the player hears it.
