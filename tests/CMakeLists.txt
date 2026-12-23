@@ -163,7 +163,9 @@ rakit_add_test(rakit_audio_capi_tests
         capi/mono_tests.cpp
         capi/music_change_tests.cpp
         capi/music_next_tests.cpp
+        capi/music_param_tests.cpp
         capi/music_play_tests.cpp
+        capi/music_reload_tests.cpp
         capi/music_share_tests.cpp
         capi/music_tests.cpp
         capi/music_wish_tests.cpp

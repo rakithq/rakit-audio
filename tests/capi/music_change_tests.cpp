@@ -19,6 +19,7 @@
 #include <vector>
 
 using rakit::test::constant_wav;
+using rakit::test::debug_voices;
 using rakit::test::fight;
 using rakit::test::fight_section;
 using rakit::test::load_key;
@@ -254,6 +255,9 @@ TEST_CASE("the ending of a layer that is shorter than its section is silent") {
             wanted[frame] *= 2.0F;
         }
         CHECK(max_difference(context.render(length + ending_frames), wanted) < tolerance);
+        // The voices of both layers ended.
+        context.update();
+        CHECK(debug_voices(context).size() == 1);
     }
 }
 

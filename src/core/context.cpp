@@ -24,6 +24,7 @@
 #include "core/music_store.hpp"
 #include "core/name_index.hpp"
 #include "core/panner.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
@@ -293,42 +294,6 @@ class PoolMaker {
     bool kept_ = false;
 };
 
-// How far the value of `param` moves in one second: the full range over the
-// smoothing time, or 0 (the value jumps) for no smoothing and for a speed
-// that a double cannot hold.
-double smoothing_speed(const EventParam& param) noexcept {
-    if (param.smoothing_seconds <= 0.0) {
-        return 0.0;
-    }
-    const double speed = (param.max - param.min) / param.smoothing_seconds;
-    return std::isfinite(speed) ? speed : 0.0;
-}
-
-// The state of `param` in an instance after a reload of its event. `old` are
-// the states before it. The value that the game set stays, inside the new
-// range. A value that it did not set moves to the new default.
-ParamState reloaded_param(const EventParam& param, std::span<const ParamState> old,
-                          bool started) noexcept {
-    ParamState state{
-        .name_index = param.name_index,
-        .kind = param.kind,
-        .set = false,
-        .value = param.default_value,
-        .target = param.default_value,
-        .speed = smoothing_speed(param),
-    };
-    const auto found = std::ranges::find(old, param.name_index, &ParamState::name_index);
-    if (param.kind == ParamKind::number && found != old.end() && found->kind == param.kind) {
-        state.set = found->set;
-        if (found->set) {
-            state.target = std::clamp(found->target, param.min, param.max);
-        }
-        // Before the start, a change applies at once.
-        state.value = started ? found->value : state.target;
-    }
-    return state;
-}
-
 } // namespace
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
@@ -546,6 +511,7 @@ void Context::use_events(std::uint32_t file) noexcept {
             take_values(instance, event);
         }
     });
+    music_.reload(events_.music(), mixer_.music_state(), file);
     warn_missing_buses(file);
 }
 
@@ -797,12 +763,12 @@ Context::find_param_value(std::uint32_t param, std::string_view name) const noex
     return value + 1;
 }
 
-std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, std::uint32_t param,
-                                                                 double value) noexcept {
+std::expected<Context::ParamValue, Error> Context::checked_param(std::span<const EventParam> params,
+                                                                 std::uint32_t param,
+                                                                 double value) const noexcept {
     if (param == 0 || param > events_.param_names().param_count()) {
         return std::unexpected(Error::invalid_argument);
     }
-    const std::span<EventParam> params = events_.params(event);
     std::uint32_t index = 0;
     while (index < params.size() && params[index].name_index != param - 1) {
         ++index;
@@ -839,7 +805,8 @@ std::expected<void, Error> Context::set_event_param(std::uint32_t event, std::ui
     if (!found) {
         return std::unexpected(found.error());
     }
-    const std::expected<ParamValue, Error> checked = checked_param(**found, param, value);
+    const std::expected<ParamValue, Error> checked =
+        checked_param(events_.params(**found), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -859,7 +826,7 @@ std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, s
         return std::unexpected(event.error());
     }
     const std::expected<ParamValue, Error> checked =
-        checked_param(events_.found_event(*event), param, value);
+        checked_param(events_.params(events_.found_event(*event)), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -904,7 +871,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
     const std::span<const float> bus_gains = mix_.find_bus_gains();
-    music_.update(events_.music(), mixer_.music_state());
+    music_.update(events_.music(), mixer_.music_state(), delta_seconds);
     instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
@@ -1031,6 +998,26 @@ std::expected<void, Error> Context::stop_music(float fade_seconds) noexcept {
         return std::unexpected(Error::invalid_argument);
     }
     music_.stop(stop->fade_frames);
+    return {};
+}
+
+std::expected<void, Error> Context::set_music_param(std::uint32_t music, std::uint32_t param,
+                                                    double value) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    MusicStore& store = events_.music();
+    const std::expected<const Piece*, Error> piece = store.piece(music);
+    if (!piece) {
+        return std::unexpected(piece.error());
+    }
+    const std::expected<ParamValue, Error> checked =
+        checked_param(store.params(**piece), param, value);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    // The update moves the value.
+    MusicStore::set_value(store.found_piece(music), checked->index, checked->value);
     return {};
 }
 

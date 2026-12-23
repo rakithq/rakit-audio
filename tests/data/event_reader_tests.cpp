@@ -8,6 +8,7 @@
 #include "core/panner.hpp"
 #include "core/parameters.hpp"
 #include "data/event_reader.hpp"
+#include "data/param_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "rakit_audio.h"

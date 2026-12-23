@@ -8,6 +8,7 @@
 #include "core/music_settings.hpp"
 #include "core/music_timeline.hpp"
 #include "core/panner.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/prepare.hpp"
@@ -239,6 +240,15 @@ void InstancePool::set_music_start(std::uint32_t group, ChangeAt change_at) noex
     }
 }
 
+void InstancePool::set_music_leave(std::uint32_t group, std::uint32_t fade_out_frames,
+                                   bool plays_once) noexcept {
+    changed_ = SectionStart{
+        .group = group,
+        .fade_out_frames = fade_out_frames,
+        .plays_once = plays_once,
+    };
+}
+
 bool InstancePool::send_music_changes() noexcept {
     Command command;
     if (cancelled_group_ != 0) {
@@ -256,6 +266,14 @@ bool InstancePool::send_music_changes() noexcept {
             return false;
         }
         waiting_changed_ = false;
+    }
+    if (changed_.group != 0) {
+        command.type = CommandType::change_group;
+        command.section = changed_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        changed_ = SectionStart();
     }
     return true;
 }
@@ -291,6 +309,10 @@ void InstancePool::take_music_state(const MusicState& state) noexcept {
         waiting_changed_ = false;
     }
     for (Instance& instance : instances_) {
+        if (is_live(instance) && is_music(instance) &&
+            instance.start.music.group == started_group_) {
+            instance.start.music.started = true;
+        }
         if (!is_live(instance) || !is_music(instance) || instance.stop_requested ||
             instance.stop_fade.sent || is_opening(instance) || is_waiting(instance)) {
             continue;
@@ -318,6 +340,26 @@ bool InstancePool::plays_music(std::uint32_t group) const noexcept {
         return instance.phase == InstancePhase::playing && is_music(instance) &&
                instance.start.music.group == group;
     });
+}
+
+bool InstancePool::plays_layer(std::uint32_t group, std::uint32_t layer) const noexcept {
+    return std::ranges::any_of(instances_, [&](const Instance& instance) noexcept {
+        const MusicPlace& place = instance.start.music;
+        return is_live(instance) && is_music(instance) && place.group == group &&
+               place.layer == layer;
+    });
+}
+
+bool InstancePool::hears_piece(std::uint32_t piece) const noexcept {
+    for (std::size_t index = 0; index < instances_.size(); ++index) {
+        const Instance& instance = instances_[index];
+        const MusicPlace& place = instance.start.music;
+        if (is_live(instance) && place.piece == piece && place.started &&
+            voices_[index].finished.load(std::memory_order_acquire) != instance.start_number) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void InstancePool::stop_music(std::uint32_t group, std::uint32_t fade_frames) noexcept {
@@ -527,20 +569,7 @@ void InstancePool::step_params(double seconds, const CurveSource& curves) noexce
         if (!is_live(instance) || !instance.start_sent) {
             continue;
         }
-        bool moved = false;
-        for (ParamState& state : std::span(instance.params.values).first(instance.params.count)) {
-            if (state.value == state.target) {
-                continue;
-            }
-            moved = true;
-            const double step = state.speed * seconds;
-            if (state.speed == 0.0 || std::abs(state.target - state.value) <= step) {
-                state.value = state.target;
-            } else {
-                state.value += state.target > state.value ? step : -step;
-            }
-        }
-        if (moved) {
+        if (step_values(instance.params, seconds)) {
             set_curve(
                 static_cast<std::uint32_t>(index),
                 curves.evaluate(curves.user_data, instance.start.rules.event, instance.params));

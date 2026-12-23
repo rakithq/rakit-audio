@@ -37,9 +37,15 @@ class MusicPlayer {
     // The game stops the buses that are true in `buses`, by bus index: forgets
     // a section on them that did not start.
     void stop_buses(const MusicStore& store, std::span<const bool> buses) noexcept;
+    // Takes the new values of the event file with the index `file`, which loaded
+    // again. The section that plays gets its fade out, its end and its next
+    // section now, and the volumes of its layers in update(). A section that
+    // waits for its start opens again.
+    void reload(const MusicStore& store, const MusicState& state, std::uint32_t file) noexcept;
     // Follows the music in the mixer, before the update of the instances, and
-    // opens the section that comes next.
-    void update(const MusicStore& store, const MusicState& state) noexcept;
+    // opens the section that comes next. Moves the parameter values of the
+    // pieces over `seconds`, and gives the layers their new volumes.
+    void update(MusicStore& store, const MusicState& state, double seconds) noexcept;
 
   private:
     // A section, by the ids of its piece and its name, or no section.
@@ -56,6 +62,9 @@ class MusicPlayer {
         // It is the `next` section of the one that plays, not a wish of the
         // game.
         bool follows = false;
+        // It waits with the values from before a reload: the update opens it
+        // again.
+        bool is_old = false;
     };
 
     // Whether `play` is one of `place` that plays or waits for its start.
@@ -72,6 +81,9 @@ class MusicPlayer {
                                 const MusicSection& section) const noexcept;
     // Takes the state of the music in the mixer, and the section that started.
     void follow(const MusicState& state) noexcept;
+    // Gives the mixer the fade out and the end of the section that plays, when
+    // they can be new.
+    void send_leave(const MusicStore& store) noexcept;
     // Makes the instances of `place`, which wait for their start. With
     // `follows`, they start at the end of the section that plays.
     [[nodiscard]] std::expected<void, Error> open(const MusicStore& store, const Place& place,
@@ -82,6 +94,20 @@ class MusicPlayer {
     // Opens the `next` section of the one that plays, early enough for its
     // start.
     void open_following(const MusicStore& store) noexcept;
+    // Whether the music leaves `section` for silence after one pass.
+    [[nodiscard]] static bool plays_once(const MusicSection& section) noexcept {
+        return !section.loop && section.next == 0;
+    }
+    // Moves the parameter values of the pieces, and changes the layers of each
+    // piece that changed.
+    void step_layers(MusicStore& store, const MusicState& state, double seconds) const noexcept;
+    // Gives the instances of the pieces of the event file with the index `file`
+    // the index of their layer after a reload.
+    void move_layers(const MusicStore& store, std::uint32_t file) const noexcept;
+    // Gives `instance`, a layer of the music, the volumes of its layer in
+    // `store`, and the fade out of its section. A layer that the event file does
+    // not have any more keeps its volumes.
+    void take_layer(const MusicStore& store, Instance& instance) const noexcept;
     // Makes the instances of the layers of `section`.
     [[nodiscard]] std::expected<void, Error> start_layers(const MusicStore& store,
                                                           const Piece& piece,
@@ -102,6 +128,9 @@ class MusicPlayer {
     // The section that played when the game took another one back. That one can
     // start at the same time: then the music goes back.
     Place kept_;
+    // The mixer does not have the values of the event file for the end of the
+    // section that plays.
+    bool leave_changed_ = false;
     std::uint32_t last_group_ = 0;
 };
 

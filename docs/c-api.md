@@ -244,10 +244,12 @@ the mix first. Then find each name once:
     rkau_param_id surface = 0;
     rkau_param_id speed = 0;
     rkau_param_id rpm = 0;
+    rkau_param_id danger = 0;
     uint32_t grass = 0;
     FIND(rkau_param_find, context, "surface", &surface);
     FIND(rkau_param_find, context, "speed", &speed);
     FIND(rkau_param_find, context, "rpm", &rpm);
+    FIND(rkau_param_find, context, "danger", &danger);
     check(rkau_param_find_value(context, surface, "grass", 5, &grass), "grass");
     rkau_bus_id master = 0;
     rkau_bus_id game = 0;
@@ -379,8 +381,8 @@ after the resume. The call does nothing for a sound with no loop.
 A [piece of music](event-files.md#music) has sections, for example "calm" and
 "battle", and each section has layers that play together
 ([adr/0027-interactive-music.md](adr/0027-interactive-music.md)).
-`rkau_music_play` plays one section, and `rkau_music_stop` fades the music
-out:
+`rkau_music_play` plays one section, `rkau_music_set_param` sets a value that
+its layers follow, and `rkau_music_stop` fades the music out:
 
 <!-- example: tests/docs/guide.c#music -->
 ```c
@@ -389,6 +391,9 @@ out:
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
     /* The first enemy attacks. The music changes at the next bar line: */
     check(rkau_music_play(context, fight, battle), "battle music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight gets harder, and the drums come in: */
+    check(rkau_music_set_param(context, fight, danger, 0.8f), "danger");
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
     /* The fight is over: */
     check(rkau_music_stop(context, 2.0f), "stop fight music");
@@ -410,6 +415,13 @@ the section that it wants now. A call for the section that plays takes back a
 change that did not come yet, and does nothing else. Ask only one time for a
 section that plays once (`loop = false` or `next`), such as a victory section:
 after its end, a call starts it again.
+
+`rkau_music_set_param` sets a game parameter of a piece
+([layers that follow the game](event-files.md#layers-that-follow-the-game)).
+The value belongs to the piece and not to a play: it stays when the music goes
+to another section, stops or starts again. While the player hears the piece,
+the value moves over its `smoothing` time, and else it is there at once. So a
+game can set the danger before the fight starts, and in each frame after it.
 
 The layers use instances, voices, streams and decoders of the pools of the
 context. They always keep their voices, and `rkau_music_play` gives

@@ -264,10 +264,12 @@ int main(int argc, char** argv) {
     rkau_param_id surface = 0;
     rkau_param_id speed = 0;
     rkau_param_id rpm = 0;
+    rkau_param_id danger = 0;
     uint32_t grass = 0;
     FIND(rkau_param_find, context, "surface", &surface);
     FIND(rkau_param_find, context, "speed", &speed);
     FIND(rkau_param_find, context, "rpm", &rpm);
+    FIND(rkau_param_find, context, "danger", &danger);
     check(rkau_param_find_value(context, surface, "grass", 5, &grass), "grass");
     rkau_bus_id master = 0;
     rkau_bus_id game = 0;
@@ -394,6 +396,9 @@ int main(int argc, char** argv) {
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
     /* The first enemy attacks. The music changes at the next bar line: */
     check(rkau_music_play(context, fight, battle), "battle music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight gets harder, and the drums come in: */
+    check(rkau_music_set_param(context, fight, danger, 0.8f), "danger");
     check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
     /* The fight is over: */
     check(rkau_music_stop(context, 2.0f), "stop fight music");

@@ -47,7 +47,7 @@ A group of variants that one value of a game parameter selects.
 _Avoid_: Switch, bank
 
 **Game parameter**:
-A named value that the game sets on an event instance, either a number in a range or one of a list of names.
+A named value that the game sets on an event instance or a piece of music, either a number in a range or one of a list of names.
 _Avoid_: RTPC, variable, property
 
 **Curve**:
@@ -253,6 +253,7 @@ _Avoid_: CPU percent, DSP usage
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
 - An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
 - A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
+- A **Piece of music** can have **Game parameters**, and each **Layer** can follow them with **Curves**
 - A **Piece of music** has one or more **Sections**, and a **Section** has one to eight **Layers**; each **Layer** that plays has one **Voice**
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
 - A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**

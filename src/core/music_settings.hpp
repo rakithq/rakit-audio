@@ -12,6 +12,8 @@ namespace rakit::audio {
 
 constexpr std::uint32_t max_music_sections = 32;
 constexpr std::uint32_t max_section_layers = 8;
+// In place of the index of a layer in its section: no layer.
+constexpr std::uint32_t no_layer = 0xFFFFFFFFU;
 constexpr double min_bpm = 20.0;
 constexpr double max_bpm = 400.0;
 constexpr std::uint32_t default_beats_per_bar = 4;

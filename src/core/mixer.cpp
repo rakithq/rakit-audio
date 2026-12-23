@@ -484,6 +484,11 @@ void Mixer::apply(const Command& command) noexcept {
         start_group(command.section);
         return;
     }
+    if (command.type == CommandType::change_group) {
+        music_.set_leave(command.section.group, command.section.fade_out_frames,
+                         command.section.plays_once);
+        return;
+    }
     if (command.type == CommandType::cancel_group) {
         cancel_music(command.group);
         return;
@@ -630,7 +635,8 @@ void Mixer::set_values(VoiceSlot& slot, const VoiceStart& values) const noexcept
         voice.bus = values.bus;
         return;
     }
-    if (voice.moves || voice.bus != values.bus ||
+    // A voice that did not play yet starts with the values, with no ramp.
+    if (!voice.played || voice.moves || voice.bus != values.bus ||
         !voice.filter.has_filters(static_cast<double>(values.low_pass_hz),
                                   static_cast<double>(values.high_pass_hz))) {
         voice.step = values.step;

@@ -7,6 +7,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/music_settings.hpp"
+#include "data/param_reader.hpp"
 #include "data/reader_support.hpp"
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
@@ -22,6 +23,10 @@ namespace rakit::audio::data {
 struct LayerDefinition {
     SoundDefinition sound;
     double volume_db = 0.0;
+    // The curves: `curve_count` items of MusicDefinitions::curves from
+    // `first_curve`, on the parameters of the piece.
+    std::uint32_t first_curve = 0;
+    std::uint32_t curve_count = 0;
 };
 
 // One section of a piece of music. The text points into the TOML document.
@@ -62,16 +67,22 @@ struct PieceDefinition {
     // The name of the bus, or empty for the master bus, and where the name is.
     std::string_view bus;
     SourcePosition bus_position{};
+    // The parameters: `param_count` items of MusicDefinitions::params from
+    // `first_param`, in file order.
+    std::uint32_t first_param = 0;
+    std::uint32_t param_count = 0;
     // The sections: `section_count` items of MusicDefinitions::sections from
     // `first_section`, in file order. The first one is the start section.
     std::uint32_t first_section = 0;
     std::uint32_t section_count = 0;
 };
 
-// The pieces of music of an event file, with all their sections and layers.
-struct MusicDefinitions {
+// The pieces of music of an event file, with all their sections, layers,
+// parameters and curves.
+struct MusicDefinitions : ParamDefinitions {
     MusicDefinitions(const HostAllocator& allocator, rkau_memory_tag tag) noexcept
-        : pieces(allocator, tag), sections(allocator, tag), layers(allocator, tag) {}
+        : ParamDefinitions(allocator, tag), pieces(allocator, tag), sections(allocator, tag),
+          layers(allocator, tag) {}
 
     Array<PieceDefinition> pieces;
     Array<SectionDefinition> sections;

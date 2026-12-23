@@ -22,6 +22,7 @@
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
+#include "data/param_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
@@ -106,16 +107,6 @@ void link_data(Sound& sound) noexcept {
 std::size_t folder_length(std::string_view path) noexcept {
     const std::size_t separator = path.find_last_of("/\\");
     return separator == std::string_view::npos ? 0 : separator + 1;
-}
-
-// Copies `count` items of `from` from `first` to the end of `target`, which
-// has room for them, and moves `first` to their new place.
-template <class T>
-void copy_items(const Array<T>& from, std::uint32_t& first, std::uint32_t count,
-                Array<T>& target) noexcept {
-    const std::span<const T> items = from.span().subspan(first, count);
-    first = static_cast<std::uint32_t>(target.size());
-    target.append_within_capacity(items);
 }
 
 // The index of `number` in `values`, or the size of `values`.
@@ -328,7 +319,8 @@ std::expected<void, Error> EventStore::reserve_for(const data::EventFileDefiniti
     check(fresh.lists.missing.reserve(sound_count));
     check(events_.reserve_more(event_count));
     check(event_names_.reserve(events_.size() + event_count, events_.size()));
-    check(param_names_.reserve_more(definitions.params.size(), value_count));
+    check(param_names_.reserve_more(definitions.params.size() + definitions.music.params.size(),
+                                    value_count));
     check(sounds_.reserve_more(sound_count));
     check(sound_paths_.reserve(sounds_.size() + sound_count, sounds_.size()));
     // For drop_sounds().
@@ -348,7 +340,7 @@ std::expected<void, Error> EventStore::make_events(std::uint32_t file,
         // The caller releases the names of the events in the list.
         fresh.events.push_back_within_capacity(*event);
         if (const std::expected<void, Error> loaded = load_event(
-                definition, definitions, fresh.events[fresh.events.size() - 1], fresh.lists, sink);
+                definition, definitions, fresh.events[fresh.events.size() - 1], fresh, sink);
             !loaded) {
             return loaded;
         }
@@ -364,8 +356,15 @@ std::expected<void, Error> EventStore::make_music(std::uint32_t file,
         !made) {
         return made;
     }
+    std::span<Piece> pieces = fresh.music.pieces.span();
     std::span<MusicSection> sections = fresh.music.sections.span();
     for (const data::PieceDefinition& piece : definitions.pieces.span()) {
+        if (const std::expected<void, Error> added =
+                add_music_params(definitions, piece, pieces.front(), fresh, sink);
+            !added) {
+            return added;
+        }
+        pieces = pieces.subspan(1);
         const std::span<const MusicSection> piece_sections = sections.first(piece.section_count);
         for (const data::SectionDefinition& definition :
              definitions.sections.span().subspan(piece.first_section, piece.section_count)) {
@@ -375,7 +374,7 @@ std::expected<void, Error> EventStore::make_music(std::uint32_t file,
             for (const data::LayerDefinition& layer : definitions.layers.span().subspan(
                      definition.first_layer, definition.layer_count)) {
                 if (const std::expected<void, Error> added =
-                        add_layer(file, piece.load, layer, section, fresh, sink);
+                        add_layer(file, piece.load, definitions, layer, section, fresh, sink);
                     !added) {
                     return added;
                 }
@@ -420,6 +419,23 @@ void EventStore::report_stream_needs(const data::PieceDefinition& piece,
 
 namespace {
 
+// The parameter of `definition`, whose name has the index `name_index`, with
+// no values yet.
+EventParam make_param(const data::ParamDefinition& definition, std::uint32_t name_index) noexcept {
+    return EventParam{
+        .name_index = name_index,
+        .kind = definition.kind,
+        .min = definition.min,
+        .max = definition.max,
+        .smoothing_seconds = definition.smoothing_seconds,
+        .default_value = definition.default_value,
+        .start_value = definition.default_value,
+        .set = false,
+        .first_value = 0,
+        .value_count = 0,
+    };
+}
+
 // True when `sound` cannot play with `layers`, the layers of its section: the
 // first one that is not empty tells the sample rate.
 bool has_other_rate(const Sound& sound, std::span<const MusicLayer> layers) noexcept {
@@ -432,6 +448,7 @@ bool has_other_rate(const Sound& sound, std::span<const MusicLayer> layers) noex
 } // namespace
 
 std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadMode mode,
+                                                 const data::MusicDefinitions& definitions,
                                                  const data::LayerDefinition& definition,
                                                  MusicSection& section, Fresh& fresh,
                                                  const DiagnosticSink& sink) noexcept {
@@ -461,8 +478,15 @@ std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadM
         // The frames of its file after the last bar.
         return added;
     }
-    fresh.music.layers.push_back_within_capacity(
-        MusicLayer{.sound = sound, .volume_db = definition.volume_db});
+    MusicLayer layer{
+        .sound = sound,
+        .volume_db = definition.volume_db,
+        .first_curve = definition.first_curve,
+        .curve_count = definition.curve_count,
+    };
+    copy_curves(definitions.curves, definitions.points, layer.first_curve, layer.curve_count,
+                fresh.music.curves, fresh.music.points);
+    fresh.music.layers.push_back_within_capacity(layer);
     ++section.layer_count;
     return {};
 }
@@ -536,10 +560,11 @@ EventStore::make_event(std::uint32_t file, const data::EventDefinition& definiti
 
 std::expected<void, Error> EventStore::load_event(const data::EventDefinition& definition,
                                                   const data::EventFileDefinition& definitions,
-                                                  Event& event, EventLists& lists,
+                                                  Event& event, Fresh& fresh,
                                                   const DiagnosticSink& sink) noexcept {
+    EventLists& lists = fresh.lists;
     if (const std::expected<void, Error> added =
-            add_params(definition, definitions, event, lists, sink);
+            add_params(definition, definitions, event, fresh, sink);
         !added) {
         return added;
     }
@@ -568,65 +593,71 @@ std::expected<void, Error> EventStore::load_event(const data::EventDefinition& d
 }
 
 bool EventStore::is_param_used(std::uint32_t name, std::uint32_t file,
-                               const EventLists& lists) const noexcept {
+                               const Fresh& fresh) const noexcept {
     const auto has_name = [name](const EventParam& param) noexcept {
         return param.name_index == name;
     };
-    return std::ranges::any_of(lists.params.span(), has_name) ||
-           std::ranges::any_of(events_.span(), [&](const Event& event) noexcept {
-               return !event.removed && event.file != file &&
-                      std::ranges::any_of(
-                          lists_.params.span().subspan(event.first_param, event.param_count),
-                          has_name);
+    return std::ranges::any_of(fresh.lists.params.span(), has_name) ||
+           std::ranges::any_of(fresh.music.params.span(), has_name) ||
+           std::ranges::any_of(
+               events_.span(),
+               [&](const Event& event) noexcept {
+                   return !event.removed && event.file != file &&
+                          std::ranges::any_of(
+                              lists_.params.span().subspan(event.first_param, event.param_count),
+                              has_name);
+               }) ||
+           std::ranges::any_of(music_.pieces(), [&](const Piece& piece) noexcept {
+               return !piece.removed && piece.file != file &&
+                      std::ranges::any_of(music_.params(piece), has_name);
            });
+}
+
+std::expected<std::uint32_t, Error>
+EventStore::add_param_name(const data::ParamDefinition& param, std::uint32_t file,
+                           const Fresh& fresh, const DiagnosticSink& sink) noexcept {
+    const std::expected<std::uint32_t, Error> name = param_names_.add(param.name, param.kind);
+    if (name || name.error() != Error::invalid_file) {
+        return name;
+    }
+    // The name has the other kind. Only the content of the file before the
+    // reload can have it, and then the name can change.
+    const std::uint32_t found = param_names_.find(param.name);
+    if (!is_param_used(found, file, fresh)) {
+        param_names_.change_kind(found, param.kind);
+        return found;
+    }
+    sink.report(Severity::error, param.position,
+                MessageBuilder()
+                    .append("the parameter '")
+                    .append(param.name)
+                    .append(param.kind == ParamKind::number
+                                ? "' has values in another event"
+                                : "' has a range in another event or piece of music")
+                    .append("; one parameter name has one kind in all event files")
+                    .view());
+    return name;
 }
 
 std::expected<void, Error> EventStore::add_params(const data::EventDefinition& definition,
                                                   const data::EventFileDefinition& definitions,
-                                                  Event& event, EventLists& lists,
+                                                  Event& event, Fresh& fresh,
                                                   const DiagnosticSink& sink) noexcept {
+    EventLists& lists = fresh.lists;
     event.first_param = static_cast<std::uint32_t>(lists.params.size());
-    for (std::uint32_t index = 0; index < definition.param_count; ++index) {
-        const data::ParamDefinition& param = definitions.params[definition.first_param + index];
-        std::expected<std::uint32_t, Error> name = param_names_.add(param.name, param.kind);
-        if (!name && name.error() == Error::invalid_file) {
-            // The name has the other kind. Only the events before the reload
-            // can have it, and then the name can change.
-            const std::uint32_t found = param_names_.find(param.name);
-            if (!is_param_used(found, event.file, lists)) {
-                param_names_.change_kind(found, param.kind);
-                name = found;
-            }
-        }
+    for (const data::ParamDefinition& param :
+         definitions.params.span().subspan(definition.first_param, definition.param_count)) {
+        const std::expected<std::uint32_t, Error> name =
+            add_param_name(param, event.file, fresh, sink);
         if (!name) {
-            if (name.error() == Error::invalid_file) {
-                sink.report(Severity::error, param.position,
-                            MessageBuilder()
-                                .append("the parameter '")
-                                .append(param.name)
-                                .append(param.kind == ParamKind::number
-                                            ? "' has values in another event"
-                                            : "' has a range in another event")
-                                .append("; one parameter name has one kind in all events")
-                                .view());
-            }
             return std::unexpected(name.error());
         }
-        EventParam added{
-            .name_index = *name,
-            .kind = param.kind,
-            .min = param.min,
-            .max = param.max,
-            .smoothing_seconds = param.smoothing_seconds,
-            .default_value = param.default_value,
-            .start_value = param.default_value,
-            .set = false,
-            .first_value = static_cast<std::uint32_t>(lists.value_numbers.size()),
-            .value_count = 0,
-        };
-        for (std::uint32_t value = 0; value < param.value_count; ++value) {
+        EventParam added = make_param(param, *name);
+        added.first_value = static_cast<std::uint32_t>(lists.value_numbers.size());
+        for (const data::ValueDefinition& value :
+             definitions.values.span().subspan(param.first_value, param.value_count)) {
             const std::expected<std::uint32_t, Error> number =
-                param_names_.add_value(*name, definitions.values[param.first_value + value].name);
+                param_names_.add_value(*name, value.name);
             if (!number) {
                 return std::unexpected(number.error());
             }
@@ -636,19 +667,10 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
         lists.params.push_back_within_capacity(added);
         ++event.param_count;
     }
-    event.first_curve = static_cast<std::uint32_t>(lists.curves.size());
-    for (std::uint32_t index = 0; index < definition.curve_count; ++index) {
-        const data::CurveDefinition& curve = definitions.curves[definition.first_curve + index];
-        EventCurve added{
-            .param = curve.param,
-            .target = curve.target,
-            .first_point = curve.first_point,
-            .point_count = curve.point_count,
-        };
-        copy_items(definitions.points, added.first_point, added.point_count, lists.points);
-        lists.curves.push_back_within_capacity(added);
-        ++event.curve_count;
-    }
+    event.first_curve = definition.first_curve;
+    event.curve_count = definition.curve_count;
+    copy_curves(definitions.curves, definitions.points, event.first_curve, event.curve_count,
+                lists.curves, lists.points);
     copy_items(definitions.points, event.spatial.first_point, event.spatial.point_count,
                lists.points);
     if (definition.set_count > 0) {
@@ -659,6 +681,24 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
         for (std::uint32_t value = 0; value < value_count; ++value) {
             lists.sets.push_back_within_capacity(SoundSet());
         }
+    }
+    return {};
+}
+
+std::expected<void, Error> EventStore::add_music_params(const data::MusicDefinitions& definitions,
+                                                        const data::PieceDefinition& definition,
+                                                        Piece& piece, Fresh& fresh,
+                                                        const DiagnosticSink& sink) noexcept {
+    piece.first_param = static_cast<std::uint32_t>(fresh.music.params.size());
+    for (const data::ParamDefinition& param :
+         definitions.params.span().subspan(definition.first_param, definition.param_count)) {
+        const std::expected<std::uint32_t, Error> name =
+            add_param_name(param, piece.file, fresh, sink);
+        if (!name) {
+            return std::unexpected(name.error());
+        }
+        fresh.music.params.push_back_within_capacity(make_param(param, *name));
+        ++piece.param_count;
     }
     return {};
 }
@@ -730,11 +770,8 @@ Event EventStore::copy_event(const Event& event, const EventLists& from,
         copy_items(from.value_numbers, param.first_value, param.value_count, target.value_numbers);
         target.params.push_back_within_capacity(param);
     }
-    copy.first_curve = static_cast<std::uint32_t>(target.curves.size());
-    for (EventCurve curve : from.curves.span().subspan(event.first_curve, event.curve_count)) {
-        copy_items(from.points, curve.first_point, curve.point_count, target.points);
-        target.curves.push_back_within_capacity(curve);
-    }
+    copy_curves(from.curves, from.points, copy.first_curve, copy.curve_count, target.curves,
+                target.points);
     copy_items(from.points, copy.spatial.first_point, copy.spatial.point_count, target.points);
     if (event.set_param != Event::no_param) {
         const std::uint32_t set_count =
@@ -858,10 +895,15 @@ bool EventStore::misses_sound(std::uint32_t file, std::string_view path) const n
 }
 
 bool EventStore::has_param(std::uint32_t param) const noexcept {
-    return std::ranges::any_of(events_.span(), [&](const Event& event) noexcept {
-        return !event.removed &&
-               std::ranges::contains(params(event), param, &EventParam::name_index);
-    });
+    return std::ranges::any_of(events_.span(),
+                               [&](const Event& event) noexcept {
+                                   return !event.removed &&
+                                          std::ranges::contains(params(event), param,
+                                                                &EventParam::name_index);
+                               }) ||
+           std::ranges::any_of(music_.pieces(), [&](const Piece& piece) noexcept {
+               return std::ranges::contains(music_.params(piece), param, &EventParam::name_index);
+           });
 }
 
 bool EventStore::has_param_value(std::uint32_t param, std::uint32_t value) const noexcept {

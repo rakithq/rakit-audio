@@ -23,6 +23,7 @@
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
+#include "data/param_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "rakit_audio.h"
 
@@ -122,29 +123,6 @@ struct SoundSet {
     // The last variant that played, and the next one of a sequence.
     std::uint32_t last_variant = no_variant;
     std::uint32_t next_variant = 0;
-};
-
-// One game parameter of an event.
-struct EventParam {
-    // The index of the name of the parameter in ParamNames: the parameter
-    // id minus 1.
-    std::uint32_t name_index = 0;
-    ParamKind kind = ParamKind::number;
-    double min = 0.0;
-    double max = 0.0;
-    double smoothing_seconds = 0.0;
-    // The value of the event file, and the value that each play copies: the
-    // default, or the value of rkau_event_set_param. For a named parameter,
-    // the index of the value in its values.
-    double default_value = 0.0;
-    double start_value = 0.0;
-    // The start value is from rkau_event_set_param.
-    bool set = false;
-    // The value numbers (ParamNames) of a named parameter, in file order:
-    // `value_count` items of the value list of the store from
-    // `first_value`.
-    std::uint32_t first_value = 0;
-    std::uint32_t value_count = 0;
 };
 
 struct Event {
@@ -276,8 +254,9 @@ class EventStore {
     // `path`, which could not load.
     [[nodiscard]] bool misses_sound(std::uint32_t file, std::string_view path) const noexcept;
 
-    // Whether an event that is not removed has the parameter `param` (an
-    // index in param_names()), and the value with the number `value` of it.
+    // Whether an event or a piece of music that is not removed has the
+    // parameter `param` (an index in param_names()), and whether such an event
+    // has the value with the number `value` of it.
     [[nodiscard]] bool has_param(std::uint32_t param) const noexcept;
     [[nodiscard]] bool has_param_value(std::uint32_t param, std::uint32_t value) const noexcept;
 
@@ -424,9 +403,10 @@ class EventStore {
                                                         Fresh& fresh,
                                                         const DiagnosticSink& sink) noexcept;
     // Loads the sound of `definition`, a layer of `section`, the last section
-    // that has layers in `fresh`, and adds the layer. A sound that cannot play
+    // that has layers in `fresh`, and adds the layer with its curves. A sound that cannot play
     // in the section is left out, with a warning.
     [[nodiscard]] std::expected<void, Error> add_layer(std::uint32_t file, data::LoadMode mode,
+                                                       const data::MusicDefinitions& definitions,
                                                        const data::LayerDefinition& definition,
                                                        MusicSection& section, Fresh& fresh,
                                                        const DiagnosticSink& sink) noexcept;
@@ -446,19 +426,30 @@ class EventStore {
     // `event` and loads its sounds.
     [[nodiscard]] std::expected<void, Error>
     load_event(const data::EventDefinition& definition,
-               const data::EventFileDefinition& definitions, Event& event, EventLists& lists,
+               const data::EventFileDefinition& definitions, Event& event, Fresh& fresh,
                const DiagnosticSink& sink) noexcept;
-    // Adds the parameters and curves of `definition` to `event`, with the
-    // names of its parameters. Gives Error::invalid_file, with an error to
-    // `sink`, for a parameter name that has the other kind in another event.
+    // The index in ParamNames of the name of `param`, a parameter of the file
+    // with the index `file`, which is added when it is new. Gives
+    // Error::invalid_file, with an error to `sink`, for a name that has the
+    // other kind in another event or piece of music.
+    [[nodiscard]] std::expected<std::uint32_t, Error>
+    add_param_name(const data::ParamDefinition& param, std::uint32_t file, const Fresh& fresh,
+                   const DiagnosticSink& sink) noexcept;
+    // Adds the parameters and curves of `definition` to `event`. Gives the
+    // errors of add_param_name().
     [[nodiscard]] std::expected<void, Error>
     add_params(const data::EventDefinition& definition,
-               const data::EventFileDefinition& definitions, Event& event, EventLists& lists,
+               const data::EventFileDefinition& definitions, Event& event, Fresh& fresh,
                const DiagnosticSink& sink) noexcept;
-    // True when an event of another file than `file`, or one of `lists`,
-    // has the parameter with the index `name` in ParamNames.
+    // The same for the parameters of `definition`, a piece of music.
+    [[nodiscard]] std::expected<void, Error>
+    add_music_params(const data::MusicDefinitions& definitions,
+                     const data::PieceDefinition& definition, Piece& piece, Fresh& fresh,
+                     const DiagnosticSink& sink) noexcept;
+    // True when an event or a piece of music of another file than `file`, or
+    // one of `fresh`, has the parameter with the index `name` in ParamNames.
     [[nodiscard]] bool is_param_used(std::uint32_t name, std::uint32_t file,
-                                     const EventLists& lists) const noexcept;
+                                     const Fresh& fresh) const noexcept;
     // Loads the variants of `paths` into `set`.
     [[nodiscard]] std::expected<void, Error> load_set(std::uint32_t file, data::LoadMode mode,
                                                       const EventSettings& settings,

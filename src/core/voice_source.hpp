@@ -154,7 +154,8 @@ struct SourceStart {
 // tell its length.
 [[nodiscard]] inline bool has_ending(const SourceStart& source) noexcept {
     if (source.kind != SourceKind::stream) {
-        return source.loop_end > 0;
+        // A sound that is shorter than its loop has no part after it.
+        return source.loop_end > 0 && !source.pads;
     }
     const StreamEnding* const kept = source.stream->ending;
     return source.stream->ending_goes_on || (kept != nullptr && kept->frames > 0);

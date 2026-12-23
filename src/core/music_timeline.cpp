@@ -17,6 +17,14 @@ bool MusicTimeline::cancel(std::uint32_t group) noexcept {
     return true;
 }
 
+void MusicTimeline::set_leave(std::uint32_t group, std::uint32_t fade_out_frames,
+                              bool plays_once) noexcept {
+    if (group != 0 && playing_.group == group) {
+        playing_.fade_out_frames = fade_out_frames;
+        playing_.plays_once = plays_once;
+    }
+}
+
 std::uint64_t MusicTimeline::frame_of_beat(std::uint32_t beat) const noexcept {
     // The same rounding as for the passes of the voices.
     return section_frames(seconds_of_bars(1, beat, playing_.bpm), playing_.sample_rate);

@@ -338,7 +338,8 @@ events play on the master bus.
 The game parameters of the event, each a table `[events.NAME.params.PARAM]`.
 The game finds a parameter by its name with `rkau_param_find`, and sets it
 for the next plays (`rkau_event_set_param`) or for one instance
-(`rkau_instance_set_param`). One parameter name has one kind in all events.
+(`rkau_instance_set_param`). One parameter name has one kind in all event
+files.
 
 A number parameter has these keys:
 
@@ -426,6 +427,11 @@ beats_per_bar = 4
 volume_db = -3
 bus = "music"
 
+# How large the danger is. A change of the full range takes 2 seconds.
+[music.fight.params.danger]
+range = [0, 1]
+smoothing = 2
+
 [music.fight.sections.calm]
 bars = 2
 layers = [
@@ -434,10 +440,19 @@ layers = [
 
 [music.fight.sections.battle]
 bars = 2
-layers = [
-    { sound = "sounds/fight_strings.wav" },
-    { sound = "sounds/fight_bass.wav", volume_db = -2 },
-    { sound = "sounds/fight_drums.wav" },
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/fight_strings.wav"
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/fight_bass.wav"
+volume_db = -2
+
+# The drums come in with the danger.
+[[music.fight.sections.battle.layers]]
+sound = "sounds/fight_drums.wav"
+curves = [
+    { param = "danger", target = "volume_db", points = [[0.2, -96], [0.4, -12], [1, 0]] },
 ]
 ```
 
@@ -460,6 +475,7 @@ event can have the same name.
 | `volume_db` | A number from -96 to 24. | 0 |
 | `load` | `compressed`, `decoded` or `stream`. | `stream` |
 | `bus` | The name of a bus of the mix file. | `master` |
+| `params` | A table of number parameters, at most 8. | None. |
 | `sections` | A table of sections, from 1 to 32. The first one is the start section. | It must be there. |
 
 ### The keys of a section
@@ -476,12 +492,32 @@ event can have the same name.
 | `loop` | `false`: the section plays once. `true` is an error in a section with `next`. | `true` |
 | `next` | The name of the section of the piece that follows this one, which then plays once. | None. |
 
-A layer is a table with `sound`, the path of its sound file, and
-`volume_db`, a number from -96 to 24 (0 when it is not there).
+A layer is a table with these keys:
+
+- `sound`: the path of its sound file. Required.
+- `volume_db`: a number from -96 to 24. The default is 0.
+- `curves`: a list of at most 16 curves, which change its volume.
 
 A section must take 0.25 seconds or more. Its length is `bars` x
 `beats_per_bar` x 60 / `bpm` seconds, rounded down to a whole frame of its
 sound files.
+
+### Layers that follow the game
+
+A piece can have game parameters, for example how large the danger is, and
+the curves of a layer change its volume with them. So the drums come in when
+the fight gets harder. The keys of `[music.NAME.params.PARAM]` are the ones of
+a number parameter of an event ([`params`](#params)): `range`, `default` and
+`smoothing`. A parameter of a piece cannot have `values`. A curve has the keys
+of a [curve of an event](#curves), and its `target` can only be `volume_db`.
+
+The game sets a parameter of a piece with `rkau_music_set_param`. All sections
+of the piece use the same value. It stays when the music goes to another
+section or stops.
+
+A layer plays on when it is silent. So it stays on the beat, and it comes in at
+the right place of the section. It also keeps its voice, and its stream or
+decoder.
 
 ### Changes between sections
 
@@ -598,5 +634,25 @@ After `rkau_file_changed` for a changed event file, the instances that play
 get the new `volume_db`, `pitch_semitones`, `params`, `curves`, `bus`,
 `priority`, `fade_out` and `spatial` values at once. The other keys apply
 from the next play. A sound file that changed applies at the next play of
-its events. See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
+its events.
+
+The music that plays changes too, and it stays on the beat:
+
+- At once: the `volume_db` of the piece and of its layers, `params`, `curves`,
+  `fade_out`, `loop` and `next`. A section that waits for its start gets all
+  new values, also `change_at` and `fade_in`.
+- When a section starts again: the files, new layers, `bpm`, `beats_per_bar`,
+  `bars`, `load`, `bus` and `fade_in`. A pass of the same section is not a new
+  start.
+
+The library finds each layer of the old list in the new list by its sound file,
+so the layers can get another order in the event file. A layer whose file is not
+in the new list is the layer at the same place: it plays its old file on, with
+the new volume and curves. When that place has another layer of the old list,
+the layer is gone. A layer that is gone plays on with its old volume until the
+music leaves the section, and does not follow the parameters any more. It is
+back when a later list has a new layer with its file. A layer whose sound file
+does not load does not count in these lists.
+
+See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
 [C API guide](c-api.md#hot-reload).

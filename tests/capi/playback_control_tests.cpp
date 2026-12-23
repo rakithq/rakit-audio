@@ -747,6 +747,7 @@ TEST_CASE("stops, instance pause, loop end and music from a stream callback give
         rkau_result loop_ended = RKAU_OK;
         rkau_result music_played = RKAU_OK;
         rkau_result music_stopped = RKAU_OK;
+        rkau_result music_param_set = RKAU_OK;
         rkau_result volume_set = RKAU_ERROR_INVALID_ARGUMENT;
 
         static rkau_result open(void* user_data, const char* path, std::size_t path_length,
@@ -758,6 +759,7 @@ TEST_CASE("stops, instance pause, loop end and music from a stream callback give
                 self.loop_ended = rkau_instance_end_loop(self.context, self.instance);
                 self.music_played = rkau_music_play(self.context, 1, 0);
                 self.music_stopped = rkau_music_stop(self.context, 0.0F);
+                self.music_param_set = rkau_music_set_param(self.context, 1, 1, 0.5F);
                 self.volume_set = rkau_bus_set_volume(self.context, 1, 0.5F);
             }
             return self.inner.open(self.inner.user_data, path, path_length, out_stream, out_size);
@@ -774,7 +776,8 @@ TEST_CASE("stops, instance pause, loop end and music from a stream callback give
     };
     TestHost host;
     host.files.add("events.toml", "[events.talk]\nsounds = ['talk.wav']\nload = 'stream'\n"
-                                  "[music.fight]\nbpm = 120\n[music.fight.sections.calm]\n"
+                                  "[music.fight]\nbpm = 120\nparams.danger = { range = [0, 1] "
+                                  "}\n[music.fight.sections.calm]\n"
                                   "bars = 1\nlayers = [{ sound = 'talk.wav' }]\n");
     host.streams.add("talk.wav", constant_wav(0.5, 48000));
     StoppingStreams streams{.inner = host.streams.interface()};
@@ -800,6 +803,7 @@ TEST_CASE("stops, instance pause, loop end and music from a stream callback give
     CHECK(streams.loop_ended == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.music_played == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.music_stopped == RKAU_ERROR_INVALID_ARGUMENT);
+    CHECK(streams.music_param_set == RKAU_ERROR_INVALID_ARGUMENT);
     CHECK(streams.volume_set == RKAU_OK);
     streams.context = nullptr;
     rkau_instance_state state = RKAU_INSTANCE_STATE_ENDED;

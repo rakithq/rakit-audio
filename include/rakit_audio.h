@@ -900,8 +900,8 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  * change at the next update). A named parameter has `values` = a list of 1 to 32 different names
  * and `default` (one of them; the default is the first). The game finds a parameter with
  * rkau_param_find and sets it with rkau_event_set_param and rkau_instance_set_param. One parameter
- * name has one kind in all events: a parameter with a range whose name has values in an earlier
- *   event (or the other way) is an error.
+ * name has one kind in all event files: a parameter with a range whose name has values in an
+ * earlier event (or the other way) is an error.
  * - `curves`: a list of at most 16 tables [[events.NAME.curves]], each with
  *   `param` (a number parameter of the event), `target` ("volume_db",
  *   "pitch_semitones", "low_pass_hz" or "high_pass_hz") and `points` (1 to
@@ -954,20 +954,21 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  * - `volume_db`: from -96 to 24, the default is 0.
  * - `load`: as for an event, but the default is "stream".
  * - `bus`: as for an event.
+ * - `params`: at most 8 number parameters, as for an event, for
+ *   rkau_music_set_param.
  * - `sections`: 1 to 32 tables [music.NAME.sections.SECTION]. The first one
  *   is the start section. Its keys: `bars` (a whole number from 1 to 1024,
  *   which must be there), `layers` (a list of 1 to 8 tables, each with
- *   `sound`, the path of its sound file, and `volume_db` from -96 to 24, the
- *   default is 0), and `bpm` and `beats_per_bar`, whose defaults are the
- *   values of the piece. A section takes 0.25 seconds or more. These keys
- *   tell how the music goes to a section and leaves it: `change_at` (when it
- *   can start: "bar", the default, or "beat", at the next one of the section
- *   that plays, "end", at the end of that section, or "now"), `fade_in`
- *   (seconds, the default is 0), `fade_out` (seconds, when the music leaves
- *   the section before its end, the default is 0.4), `loop` (with false the
- *   section plays once and the music ends, the default is true) and `next`
- *   (the name of the section of the piece that follows after one pass; `loop`
- *   cannot be true then).
+ *   `sound`, the path of its sound file, `volume_db` from -96 to 24, the
+ *   default is 0, and `curves`, at most 16, as for an event but on the
+ *   parameters of the piece and only with the target "volume_db"), and `bpm` and `beats_per_bar`,
+ * whose defaults are the values of the piece. A section takes 0.25 seconds or more. These keys tell
+ * how the music goes to a section and leaves it: `change_at` (when it can start: "bar", the
+ * default, or "beat", at the next one of the section that plays, "end", at the end of that section,
+ * or "now"), `fade_in` (seconds, the default is 0), `fade_out` (seconds, when the music leaves the
+ * section before its end, the default is 0.4), `loop` (with false the section plays once and the
+ * music ends, the default is true) and `next` (the name of the section of the piece that follows
+ * after one pass; `loop` cannot be true then).
  *
  * A section repeats after `bars` * `beats_per_bar` * 60 / `bpm` seconds,
  * rounded down to a whole frame of its sound files. The part of a file after
@@ -1097,9 +1098,9 @@ RKAU_API rkau_result rkau_event_play_at(rkau_context* context, rkau_event_id eve
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief Names a game parameter of the events of a context. One id is for
- * all events that have a parameter with the same name. 0 is never a
- * parameter id.
+ * @brief Names a game parameter of the events and the music of a context. One
+ * id is for all events and pieces of music that have a parameter with the same
+ * name. 0 is never a parameter id.
  */
 typedef uint32_t rkau_param_id;
 
@@ -1113,7 +1114,7 @@ typedef uint32_t rkau_param_id;
  * @param name_length The length of `name` in bytes.
  * @param out_param Gets the id of the parameter, or 0 on failure.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND
- * (no loaded event has a parameter with this name).
+ * (no loaded event or piece of music has a parameter with this name).
  */
 RKAU_API rkau_result rkau_param_find(rkau_context* context, const char* name, size_t name_length,
                                      rkau_param_id* out_param);
@@ -1787,6 +1788,31 @@ RKAU_API rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
  */
 RKAU_API rkau_result rkau_music_stop(rkau_context* context, float fade_seconds);
 
+/**
+ * @brief Sets the value of a game parameter of a piece of music (`params` in
+ * rkau_event_file_load), for example how large the danger is. The curves of
+ * the layers change their volumes with it, so that a layer comes in and goes
+ * out while all layers stay on the beat.
+ *
+ * The value belongs to the piece: it stays when the music goes to another
+ * section, when it stops and when it starts again. While the player hears the
+ * piece, the value moves to the new one at the speed of the `smoothing` of the
+ * parameter, in each rkau_context_update. Else it is there at once. A game can
+ * call this in each frame.
+ *
+ * @param context The context.
+ * @param music An id from rkau_music_find.
+ * @param param An id from rkau_param_find.
+ * @param value A number in the range of the parameter (the float nearest to
+ * an end of the range counts as that end).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that a find
+ * never gave, a value outside the range, NaN, and a call from a stream
+ * callback) or RKAU_ERROR_NOT_FOUND (the piece has no such parameter, or a
+ * reload removed the piece). On failure, nothing changes.
+ */
+RKAU_API rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id music,
+                                          rkau_param_id param, float value);
+
 /* ------------------------------------------------------------------------
  * Hot reload
  * ------------------------------------------------------------------------ */
@@ -1809,9 +1835,15 @@ RKAU_API rkau_result rkau_music_stop(rkau_context* context, float fade_seconds);
  * `load`, `loop`, `loop_start`, `loop_end`, `loop_exit`, `loop_exit_fade`,
  * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
  *
- * The pieces of music of an event file change at the next start of a section:
- * the music that plays goes on with the old values, and so does a section
- * that waits for its start.
+ * The music (rkau_music_play): the section that plays gets the new
+ * `volume_db` of its piece and its layers, `params`, `curves`, `fade_out`,
+ * `loop` and `next` at once. A parameter that the game set keeps its value,
+ * as for an event. A layer whose `sound` is another file plays its old file
+ * on, with the new volume and curves. A layer that is gone plays on with its
+ * old volume, and does not follow the parameters. The other keys apply when a section starts again:
+ * `bpm`, `beats_per_bar`, `bars`, `sound`, new layers, `load`, `bus` and
+ * `fade_in`. A section that waits for its start gets all new values, also
+ * `change_at`.
  *
  * The mix file (rkau_mix_load): all of it can change, and it applies to all
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active

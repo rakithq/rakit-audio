@@ -101,6 +101,9 @@ enum class CommandType : std::uint8_t {
     // End the voices of `group` when they still wait for their start. When they
     // play, the command does nothing.
     cancel_group,
+    // Take the fade out and the `plays_once` of `section` for its group, when
+    // that one plays.
+    change_group,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -115,7 +118,8 @@ struct Command {
     VoiceStart start;
     // Start: the group that the voice waits for, or 0. Cancel group: the group.
     std::uint32_t group = 0;
-    // Start group: the section of music that the voices play.
+    // Start group: the section of music that the voices play. Change group: the
+    // group and its new values.
     SectionStart section{};
     // Stop and end loop: the frames of the fade out. Set bus ducking and set
     // bus value: the frames of the ramp.
