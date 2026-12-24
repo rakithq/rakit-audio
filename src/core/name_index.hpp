@@ -13,11 +13,10 @@
 
 namespace rakit::audio {
 
-// The slot of a name in a hash table with `mask` + 1 slots: FNV-1a, then
-// `seed`, then the SplitMix64 finalizer, so that similar names spread over
-// all slots. The seed lets one table hold the names of many owners.
-[[nodiscard]] inline std::size_t name_slot(std::string_view name, std::size_t mask,
-                                           std::uint64_t seed = 0) noexcept {
+// The hash of a name: FNV-1a, then `seed`, then the SplitMix64 finalizer, so
+// that similar names have very different hashes.
+[[nodiscard]] inline std::uint64_t hash_name(std::string_view name,
+                                             std::uint64_t seed = 0) noexcept {
     constexpr std::uint64_t fnv_offset = 0xCBF29CE484222325U;
     constexpr std::uint64_t fnv_prime = 0x100000001B3U;
     constexpr std::uint64_t mix_1 = 0xBF58476D1CE4E5B9U;
@@ -32,8 +31,14 @@ namespace rakit::audio {
     hash ^= seed;
     hash = (hash ^ (hash >> shift_1)) * mix_1;
     hash = (hash ^ (hash >> shift_2)) * mix_2;
-    hash ^= hash >> shift_3;
-    return static_cast<std::size_t>(hash) & mask;
+    return hash ^ (hash >> shift_3);
+}
+
+// The slot of a name in a hash table with `mask` + 1 slots. The seed lets one
+// table hold the names of many owners.
+[[nodiscard]] inline std::size_t name_slot(std::string_view name, std::size_t mask,
+                                           std::uint64_t seed = 0) noexcept {
+    return static_cast<std::size_t>(hash_name(name, seed)) & mask;
 }
 
 // An index from names to the positions of a list, so that a search costs

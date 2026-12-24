@@ -10,6 +10,7 @@
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -53,6 +54,11 @@ static void SDLCALL render_more(void* user_data, SDL_AudioStream* stream, int ad
         }
         frames -= count;
     }
+}
+
+static uint64_t ticks_now(void* user_data) {
+    (void)user_data;
+    return SDL_GetTicksNS();
 }
 
 rkau_result rkau_sdl3_get_default_format(uint32_t* out_sample_rate, uint32_t* out_channel_count) {
@@ -133,5 +139,36 @@ rkau_result rkau_sdl3_device_close(rkau_sdl3_device* device) {
     }
     free(device->buffer);
     free(device);
+    return RKAU_OK;
+}
+
+rkau_result rkau_sdl3_get_clock(rkau_clock* out_clock) {
+    if (out_clock == NULL) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    out_clock->user_data = NULL;
+    out_clock->now = ticks_now;
+    return RKAU_OK;
+}
+
+rkau_result rkau_sdl3_device_get_delay(const rkau_sdl3_device* device, float* out_seconds) {
+    if (out_seconds == NULL) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    *out_seconds = 0.0f;
+    if (device == NULL || SDL_WasInit(SDL_INIT_AUDIO) == 0) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    SDL_AudioSpec spec;
+    SDL_zero(spec);
+    int buffer_frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(device->stream), &spec,
+                                  &buffer_frames) ||
+        spec.freq <= 0) {
+        return RKAU_SDL3_ERROR_DEVICE;
+    }
+    /* The device plays the buffer before, while SDL3 asks for the next one. */
+    const float seconds = (float)buffer_frames / (float)spec.freq;
+    *out_seconds = SDL_clamp(seconds, 0.0f, RKAU_MAX_OUTPUT_DELAY);
     return RKAU_OK;
 }

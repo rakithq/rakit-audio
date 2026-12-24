@@ -12,9 +12,11 @@
 #include "rakit_audio_desktop.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* doc-part: check */
@@ -130,6 +132,34 @@ static void set_mono_output(rkau_context* context, bool mono) {
 }
 /* doc-part-end */
 
+/* doc-part: beat */
+/* True when the player pressed a button on the beat: at most 80 ms before or
+ * after it. `press_time` is the time of the input event. */
+static bool is_on_beat(const rkau_context* context, uint64_t press_time) {
+    rkau_music_beat beat;
+    memset(&beat, 0, sizeof(beat));
+    beat.struct_size = sizeof(beat);
+    check(rkau_music_get_beat(context, press_time, &beat), "rkau_music_get_beat");
+    return beat.is_playing != 0 && fabs(beat.seconds_from_beat) <= 0.08;
+}
+/* doc-part-end */
+
+/* doc-part: calibration */
+static int compare_seconds(const void* first, const void* second) {
+    const double a = *(const double*)first;
+    const double b = *(const double*)second;
+    return (a > b) - (a < b);
+}
+
+/* Gives the output delay after the test: `delay` is the one during the test,
+ * and `presses` has the seconds_from_beat of each press. */
+static float corrected_delay(float delay, double* presses, size_t count) {
+    qsort(presses, count, sizeof(presses[0]), compare_seconds);
+    const float corrected = delay + (float)presses[count / 2];
+    return fminf(fmaxf(corrected, 0.0f), RKAU_MAX_OUTPUT_DELAY);
+}
+/* doc-part-end */
+
 /* doc-part: debug */
 static void print_debug(const rkau_context* context, rkau_bus_id master) {
     rkau_debug_render_times times;
@@ -233,6 +263,7 @@ int main(int argc, char** argv) {
     desc.streams.close = stream_close;
     desc.max_voices = 32;
     desc.random_seed = 7;
+    check(rkau_desktop_clock_get(&desc.clock), "rkau_desktop_clock_get");
 
     rkau_context* context = NULL;
     check(rkau_context_create(&desc, &context), "rkau_context_create");
@@ -257,13 +288,19 @@ int main(int argc, char** argv) {
     FIND(rkau_event_find, context, "alarm", &alarm);
     FIND(rkau_event_find, context, "music", &music);
     FIND(rkau_event_find, context, "line", &line);
+    rkau_music_id fight = 0;
+    rkau_music_section_id battle = 0;
+    FIND(rkau_music_find, context, "fight", &fight);
+    check(rkau_music_find_section(context, fight, "battle", 6, &battle), "battle");
     rkau_param_id surface = 0;
     rkau_param_id speed = 0;
     rkau_param_id rpm = 0;
+    rkau_param_id danger = 0;
     uint32_t grass = 0;
     FIND(rkau_param_find, context, "surface", &surface);
     FIND(rkau_param_find, context, "speed", &speed);
     FIND(rkau_param_find, context, "rpm", &rpm);
+    FIND(rkau_param_find, context, "danger", &danger);
     check(rkau_param_find_value(context, surface, "grass", 5, &grass), "grass");
     rkau_bus_id master = 0;
     rkau_bus_id game = 0;
@@ -382,6 +419,29 @@ int main(int argc, char** argv) {
     double music_position = 0.0;
     check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
     check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+    /* doc-part-end */
+
+    /* doc-part: music */
+    /* The fight has its own music, which starts with its section "calm". */
+    check(rkau_music_play(context, fight, 0), "fight music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The first enemy attacks. The music changes at the next bar line: */
+    check(rkau_music_play(context, fight, battle), "battle music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight gets harder, and the drums come in: */
+    check(rkau_music_set_param(context, fight, danger, 0.8f), "danger");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight is over: */
+    check(rkau_music_stop(context, 2.0f), "stop fight music");
+    /* doc-part-end */
+    double presses[] = {0.05, 0.03, 0.04};
+    check(rkau_context_set_output_delay(context, corrected_delay(0.01f, presses, 3)),
+          "rkau_context_set_output_delay");
+    if (is_on_beat(context, desc.clock.now(desc.clock.user_data))) {
+        printf("on the beat\n");
+    }
+
+    /* doc-part: position-back */
     /* After the fight: */
     check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
     /* doc-part-end */

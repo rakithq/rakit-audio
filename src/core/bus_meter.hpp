@@ -3,6 +3,7 @@
 
 #include "core/debug_data.hpp"
 #include "core/effects.hpp"
+#include "core/published_words.hpp"
 #include "data/mix_reader.hpp"
 
 #include <algorithm>

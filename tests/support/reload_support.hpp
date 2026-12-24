@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,8 +30,15 @@ inline rkau_result change_file(MixContext& context, const std::string& path,
 
 // A float mono WAV file of `frames` frames with the value `value`: the output
 // is then the gain of the sound times the value.
-inline std::string constant_wav(double value, std::size_t frames) {
-    return make_wav(WavSpec{.encoding = WavEncoding::float32}, std::vector<double>(frames, value));
+inline std::string constant_wav(double value, std::size_t frames,
+                                std::uint32_t sample_rate = 48000) {
+    return make_wav(
+        WavSpec{
+            .encoding = WavEncoding::float32,
+            .channel_count = 1,
+            .sample_rate = sample_rate,
+        },
+        std::vector<double>(frames, value));
 }
 
 // The left sample at the end of a game frame: an update, then 10 ms of
@@ -43,6 +51,9 @@ inline double level_after_frame(const MixContext& context) {
 // Whether a level or a sample has the expected value.
 inline bool near(double actual, double expected) {
     return std::abs(actual - expected) <= 1e-4;
+}
+inline bool near(float actual, double expected) {
+    return near(static_cast<double>(actual), expected);
 }
 
 inline double gain_of(double decibels) {

@@ -2,6 +2,7 @@
 
 #include "codec/wav.hpp"
 #include "codec/wav_markers.hpp"
+#include "core/beat_clock.hpp"
 #include "core/bus_graph.hpp"
 #include "core/command_queue.hpp"
 #include "core/debug_data.hpp"
@@ -9,8 +10,11 @@
 #include "core/markers.hpp"
 #include "core/mix_loops.hpp"
 #include "core/mono_mix.hpp"
+#include "core/music_settings.hpp"
+#include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/voice_source.hpp"
+#include "rakit_audio.h"
 
 #include <array>
 #include <atomic>
@@ -69,6 +73,13 @@ struct Voice {
     // first frame: it waits there for the resume, also while the bus ramps
     // out.
     bool waits = false;
+    // The voice waits for the start of its group, or for its line of the music.
+    bool held = false;
+    StartAt start_at = StartAt::now;
+    // The group of voices that start together and stay together, or 0: the
+    // layers of a section of music. A late stream block does not hold back
+    // the position of such a voice.
+    std::uint32_t group = 0;
     // The game paused this voice itself, apart from its bus.
     bool paused = false;
     bool loop = false;
@@ -76,6 +87,9 @@ struct Voice {
     // end_loop command told.
     bool leaves_loop = false;
     bool exits_now = false;
+    // The next section of the music starts at the end of this pass, and the
+    // sound has no ending (SoundFrames::holds_end).
+    bool holds_end = false;
     bool active = false;
     Presence presence = Presence::real;
     // A stream block was late in the last block of the mix.
@@ -177,6 +191,9 @@ struct VoiceSlot {
     // the voice became virtual. After it, the voice no longer uses its
     // reader memory, so the game thread can give it to another voice.
     std::atomic<std::uint32_t> left{0};
+    // The audio thread sets it to the start number of a voice that waited for a
+    // line of the music (VoiceStart::start_at) when the voice starts.
+    std::atomic<std::uint32_t> released{0};
     // The step of the voice while it is virtual. The game thread writes it
     // with no command, so that the pitch of many virtual voices can change
     // at each update without filling the queue.
@@ -196,15 +213,17 @@ class Mixer {
   public:
     // `ramp_frames` is the length of the bus ramps and of the voice value
     // ramps, 1 or more, and `mono_ramp_frames` the one of the change to the
-    // mono output, 1 or more. `markers` is null when the voices give no marker
-    // notifications. The mixer uses `loops` for its whole life.
+    // mono output, 1 or more. `clock` can have no function. `markers` is null
+    // when the voices give no marker notifications. The mixer uses `loops` for
+    // its whole life.
     Mixer(const MixLoops& loops, std::span<VoiceSlot> voices, CommandQueue& commands,
           MarkerQueue* markers, std::uint32_t channel_count, std::uint32_t sample_rate,
-          std::uint32_t ramp_frames, std::uint32_t mono_ramp_frames) noexcept
+          std::uint32_t ramp_frames, std::uint32_t mono_ramp_frames,
+          const rkau_clock& clock) noexcept
         : loops_(&loops), voices_(voices), commands_(&commands), markers_(markers),
           channel_count_(channel_count), sample_rate_(sample_rate), ramp_frames_(ramp_frames),
           output_level_(ramp_frames), mono_(mono_ramp_frames),
-          timer_(sample_rate, debug_window_frames(sample_rate)),
+          timer_(sample_rate, debug_window_frames(sample_rate)), beat_clock_(clock, sample_rate),
           default_graph_(std::span(&default_master_, 1), {}, nullptr, channel_count, ramp_frames),
           graph_(&default_graph_) {}
     ~Mixer() = default;
@@ -213,6 +232,17 @@ class Mixer {
     Mixer& operator=(const Mixer&) = delete;
     Mixer(Mixer&&) = delete;
     Mixer& operator=(Mixer&&) = delete;
+
+    // The host asks for `frame_count` frames, 1 or more: the next blocks.
+    void start_call(std::uint32_t frame_count) noexcept {
+        timer_.start();
+        beat_clock_.start_call(frame_count);
+    }
+    // The last block of the call is done.
+    void finish_call(std::uint32_t frame_count) noexcept {
+        beat_clock_.finish_call(graph_->delay_frames());
+        timer_.finish(frame_count);
+    }
 
     // Applies the commands that came, then mixes all voices through the
     // buses into `block`, which has `frame_count` frames of silence, at most
@@ -231,10 +261,19 @@ class Mixer {
         return dropped_markers_.load(std::memory_order_relaxed);
     }
 
-    // The render times. The audio thread measures each render call with it,
-    // and the game thread reads them.
-    [[nodiscard]] RenderTimer& timer() noexcept { return timer_; }
+    // The state of the music after the last block. Any thread can read it.
+    [[nodiscard]] MusicState music_state() const noexcept {
+        const std::uint64_t state = music_state_.load(std::memory_order_acquire);
+        return {
+            .started = static_cast<std::uint32_t>(state >> music_state_shift),
+            .plays = (state & music_plays) != 0,
+            .followed_end = (state & music_followed_end) != 0,
+        };
+    }
+
+    // The render times and the beat, for the game thread.
     [[nodiscard]] const RenderTimer& timer() const noexcept { return timer_; }
+    [[nodiscard]] const BeatClock& beat_clock() const noexcept { return beat_clock_; }
 
     // The bus graphs that the mixer took from set_bus_graph commands, since
     // the context was made. Any thread can read it. The mixer does not use the
@@ -384,9 +423,56 @@ class Mixer {
     // after its input is silent, so a fade before it would end with a click.
     // The frames have `stride` samples, 1 or 2.
     void filter_work(Voice& voice, const VoiceTarget& target, std::size_t stride) noexcept;
-    // Counts an underrun once for each time that a stream voice has no data,
-    // and moves its fades over the `silent_frames` that it does not play.
-    void underrun(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
+    // A part of a block that no change of the music cuts.
+    struct MusicPart {
+        std::uint32_t frames = 0;
+        // The frames that the music plays in it: fewer while its bus pauses.
+        std::uint32_t music_frames = 0;
+        // The music changes after it, and leaves its section at the end.
+        bool changes = false;
+        bool at_end = false;
+    };
+    // Makes a change of the music that comes now, and gives the next part of a
+    // block that has `frame_count` more frames.
+    [[nodiscard]] MusicPart next_part(std::uint32_t frame_count) noexcept;
+    // Lets each voice go that waits for a line of the music that comes now. Gives
+    // the frames up to the line that comes next, when it comes in less than
+    // `music_frames` frames, and else this number. The music plays
+    // `music_frames` frames.
+    std::uint32_t start_accents(std::uint32_t music_frames) noexcept;
+    // Mixes the voices through the buses into `block`.
+    void render_part(float* block, std::uint32_t frame_count) noexcept;
+    // Tells the game thread what the music does now.
+    void publish_music() noexcept;
+    // Goes from the section that plays to the one that waits, or ends the
+    // music.
+    void change_music(bool at_end) noexcept;
+    // An active voice of the music group `group`, or null.
+    [[nodiscard]] const Voice* voice_of(std::uint32_t group) const noexcept;
+    // Lets the group of `section` wait for its start. A group that waits
+    // already takes the new values of `section`.
+    void start_group(const SectionStart& section) noexcept;
+    // Takes the music group `group` back when it waits for its start, and ends
+    // its voices.
+    void cancel_music(std::uint32_t group) noexcept;
+    // Lets a voice of the music play from `position` on, a 32.32 fixed-point
+    // number of frames of its sound.
+    static void release(Voice& voice, std::uint64_t position) noexcept;
+    // Does for the frames in source_buffer_ what SoundFrames::holds_end does.
+    void hold_end(const Voice& voice, std::uint32_t frames) noexcept;
+    // Fades a voice out, and then ends it. With `keeps_shorter`, a fade out that
+    // ends first goes on.
+    void stop_voice(VoiceSlot& slot, std::uint32_t fade_frames, bool keeps_shorter) noexcept;
+    // Counts an underrun once for each time that a stream voice has no data.
+    void underrun(Voice& voice) noexcept;
+    // True when a voice of a group, whose stream had a long delay, made
+    // `reads` reads in this block of `frames` frames that only move it on. The
+    // limit keeps the render call short.
+    [[nodiscard]] static bool moved_enough(const Voice& voice, std::uint32_t reads,
+                                           std::uint32_t frames) noexcept;
+    // Moves the fades of a voice over the `silent_frames` that it does not
+    // play, and the play position of a voice of a group.
+    void skip_frames(VoiceSlot& slot, std::uint32_t silent_frames) noexcept;
     // Ends a voice that decodes while it plays, at the end of its source.
     void end_source(VoiceSlot& slot) noexcept;
     // Ends the voice, after its markers.
@@ -413,8 +499,18 @@ class Mixer {
     // The frames of the voice that decodes now.
     SourceBuffer source_buffer_;
     RenderTimer timer_;
+    BeatClock beat_clock_;
     // The meter of the bus levels, or null when they are off.
     BusMeter* meter_ = nullptr;
+    // The sections of the music, and their state for the game thread
+    // (MusicState) in one number.
+    MusicTimeline music_;
+    static constexpr unsigned music_state_shift = 32;
+    static constexpr std::uint64_t music_plays = 1;
+    static constexpr std::uint64_t music_followed_end = 2;
+    std::uint32_t started_group_ = 0;
+    bool followed_end_ = false;
+    std::atomic<std::uint64_t> music_state_{0};
     std::atomic<std::uint64_t> underruns_{0};
     std::atomic<std::uint64_t> dropped_markers_{0};
     // The buses before a mix loads: only the master bus, with no effects.

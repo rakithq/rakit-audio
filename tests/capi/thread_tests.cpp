@@ -215,6 +215,118 @@ std::size_t play_and_set_params(rkau_context* context, rkau_event_id event,
     return unexpected_results;
 }
 
+// A piece of music with the name and the load mode `mode`. Its sections have
+// two layers and 12000 frames: "one" goes on to "two", and "three" plays once.
+// The second layer follows the parameter "danger" up to `volume_db`.
+std::string music_piece(std::string_view mode, std::string_view volume_db) {
+    const std::string table = "[music." + std::string(mode);
+    std::string toml = table + "]\nbpm = 240\nbeats_per_bar = 1\nload = '" + std::string(mode);
+    toml += "'\nparams.danger = { range = [0, 1], smoothing = 0.05 }\n";
+    std::string layers = "bars = 1\nlayers = [{ sound = 'music.ogg' }, { sound = 'music.ogg', ";
+    layers.append("curves = [{ param = 'danger', target = 'volume_db', points = [[0, -96], [1, ");
+    layers.append(volume_db).append("]] }] }]\n");
+    for (const std::string_view section : {
+             "one]\nnext = 'two'\nchange_at = 'now'\n",
+             "two]\nchange_at = 'end'\nfade_out = 0\n",
+             "three]\nloop = false\nfade_in = 0.01\nfade_out = 0.01\n",
+         }) {
+        toml.append(table).append(".sections.").append(section).append(layers);
+    }
+    return toml;
+}
+
+// An event file with an event and a piece for each load mode.
+std::string music_file(std::string_view volume_db) {
+    return "[events.beep]\nsounds = ['music.ogg']\nstart_at = 'half_beat'\n" +
+           music_piece("stream", volume_db) + music_piece("compressed", volume_db) +
+           music_piece("decoded", volume_db);
+}
+
+std::uint64_t steady_nanoseconds(void* /*user_data*/) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+// Reads the beat, and gives true when its values come from one render call: each
+// section of music_piece() has one beat.
+bool has_whole_beat(const rkau_context* context) {
+    rkau_music_beat beat{};
+    beat.struct_size = sizeof(beat);
+    if (rkau_music_get_beat(context, steady_nanoseconds(nullptr), &beat) != RKAU_OK) {
+        return false;
+    }
+    if (beat.section == 0) {
+        return beat.bpm == 0.0;
+    }
+    return beat.bpm == 240.0 && beat.bar == 1 && beat.beat == 1 && beat.beats_per_bar == 1;
+}
+
+// The game thread of the music stress test: plays the pieces in turns, moves
+// their parameter, loads their file again with other volumes, stops the music,
+// reads the beat, and plays `event` next to it, until the audio thread rendered
+// enough blocks. Gives the count of results that are not allowed.
+std::size_t play_and_stop_music(TestHost& host, rkau_context* context,
+                                const std::vector<rkau_music_id>& pieces, rkau_event_id event,
+                                const std::atomic<std::size_t>& blocks) {
+    std::size_t unexpected_results = 0;
+    rkau_param_id danger = 0;
+    const auto count = [&unexpected_results](rkau_result result) {
+        if (result != RKAU_OK && result != RKAU_ERROR_POOL_FULL) {
+            ++unexpected_results;
+        }
+    };
+    count(rkau_param_find(context, "danger", 6, &danger));
+    for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
+         ++step) {
+        if (step % 4 == 0) {
+            const rkau_music_id piece = pieces[(step / 12) % pieces.size()];
+            const std::string_view name = std::array{"one", "two", "three"}.at((step / 4) % 3);
+            rkau_music_section_id section = 0;
+            count(rkau_music_find_section(context, piece, name.data(), name.size(), &section));
+            count(rkau_music_play(context, piece, section));
+            count(
+                rkau_music_set_param(context, piece, danger, static_cast<float>(step % 3) * 0.5F));
+        }
+        if (step % 50 == 0) {
+            host.files.add("events.toml", music_file(step % 100 == 0 ? "-6" : "0"));
+            count(rkau_file_changed(context, "events.toml", 11));
+        }
+        if (step % 45 == 0) {
+            count(rkau_music_stop(context, static_cast<float>(step % 3) * 0.002F));
+        }
+        if (step % 7 == 0) {
+            count(rkau_event_play(context, event, nullptr));
+        }
+        if (step % 31 == 0) {
+            count(rkau_bus_set_paused(context, 1, step % 2 == 0 ? 1 : 0));
+        }
+        count(rkau_context_update(context, 1.0F / 60.0F));
+        unexpected_results += has_whole_beat(context) ? 0U : 1U;
+        if (step % 16 == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    }
+    count(rkau_bus_set_paused(context, 1, 0));
+    count(rkau_bus_stop_all(context, 1, 0.0F));
+    return unexpected_results;
+}
+
+// Updates until no instance plays any more, while the audio thread still
+// renders. Gives false when that did not happen in time.
+bool wait_for_no_instance(rkau_context* context) {
+    // Up to 30 seconds, for a slow sanitizer job on a busy machine.
+    for (int round = 0; round < 30000; ++round) {
+        rkau_context_update(context, 0.0F);
+        std::uint32_t count = 0;
+        if (rkau_debug_get_voices(context, nullptr, 0, &count) == RKAU_OK && count == 0) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
 // Updates until the host completed its last stream reads and the context
 // could be destroyed. Gives false when that did not happen in time.
 bool destroy_when_reads_are_done(rkau_context* context) {
@@ -325,6 +437,57 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     stop.store(true, std::memory_order_release);
     audio.join();
     // The host completes its last reads, then the context can go.
+    const bool destroyed = destroy_when_reads_are_done(context);
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
+    CHECK(destroyed);
+    CHECK(host.streams.total_reads() > 0);
+    CHECK(host.streams.open_streams() == 0);
+    CHECK(host.streams.errors() == 0);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("thread stress: music starts, changes and stops while a third thread completes reads") {
+    TestHost host;
+    const std::string sweep = rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg");
+    REQUIRE(!sweep.empty());
+    host.files.add("events.toml", music_file("0"));
+    host.files.add("music.ogg", sweep);
+    host.streams.add("music.ogg", sweep);
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
+    rkau_context_desc desc = host.context_desc();
+    // Room for two sections, and a queue that is often full.
+    desc.max_streams = 6;
+    desc.max_voices = 7;
+    desc.max_instances = 12;
+    desc.max_decoders = 4;
+    desc.max_commands = 4;
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    desc.clock = rkau_clock{.user_data = nullptr, .now = &steady_nanoseconds};
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+    REQUIRE(rkau_event_file_load(context, "events.toml", 11) == RKAU_OK);
+    std::vector<rkau_music_id> pieces;
+    for (const std::string_view name : {"stream", "compressed", "decoded"}) {
+        rkau_music_id music = 0;
+        CHECK(rkau_music_find(context, name.data(), name.size(), &music) == RKAU_OK);
+        pieces.push_back(music);
+    }
+    const std::vector<rkau_event_id> events = find_events(context, {"beep"});
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    const std::size_t unexpected_results =
+        play_and_stop_music(host, context, pieces, events[0], blocks);
+    const bool all_ended = wait_for_no_instance(context);
+    stop.store(true, std::memory_order_release);
+    audio.join();
     const bool destroyed = destroy_when_reads_are_done(context);
 
     CHECK(unexpected_results == 0);
@@ -1013,12 +1176,6 @@ TEST_CASE("thread stress: game parameters move curves and filters while renderin
 }
 
 namespace {
-
-std::uint64_t steady_nanoseconds(void* /*user_data*/) {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch())
-                                          .count());
-}
 
 // Reads all debug data of `context` on the game thread. Gives the count of
 // results that are not allowed.

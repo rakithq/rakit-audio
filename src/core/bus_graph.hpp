@@ -235,10 +235,15 @@ class BusGraph {
     // replaces, has too, and moves from its values to the ones of this graph.
     void take_state(const BusGraph& old) noexcept;
 
+    // The frames that the output comes later than the voices: the look-ahead of
+    // the limiter.
+    [[nodiscard]] std::uint32_t delay_frames() const noexcept {
+        return limiter_ != nullptr ? limiter_->delay_frames() : 0;
+    }
     // The frames that this graph gives its sound later than `old`: the
     // look-ahead of a new limiter, which is silence at first.
     [[nodiscard]] std::uint32_t added_delay(const BusGraph& old) const noexcept {
-        return limiter_ != nullptr && old.limiter_ == nullptr ? limiter_->delay_frames() : 0;
+        return old.limiter_ == nullptr ? delay_frames() : 0;
     }
 
     // Starts a block of `frame_count` frames: `out` is the output, with
@@ -253,6 +258,13 @@ class BusGraph {
     // target(), for a voice that adds no sound.
     [[nodiscard]] std::uint32_t voice_frames(std::uint32_t bus) const noexcept {
         return buses_[bus < buses_.size() ? bus : 0].block_target.frames;
+    }
+
+    // The same for the next block, of `frame_count` frames.
+    [[nodiscard]] std::uint32_t next_voice_frames(std::uint32_t bus,
+                                                  std::uint32_t frame_count) const noexcept {
+        const std::uint32_t index = bus < buses_.size() ? bus : 0;
+        return is_paused(index) ? std::min(frame_count, buses_[index].pause_level) : frame_count;
     }
 
     // Ends the block: filters each bus, plays it through its reverb, applies

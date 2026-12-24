@@ -1,4 +1,5 @@
 #include "core/context.hpp"
+#include "core/beat_clock.hpp"
 
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
@@ -20,7 +21,11 @@
 #include "core/mix_loops.hpp"
 #include "core/mixer.hpp"
 #include "core/mono_mix.hpp"
+#include "core/music_player.hpp"
+#include "core/music_store.hpp"
+#include "core/name_index.hpp"
 #include "core/panner.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/source_pool.hpp"
@@ -290,42 +295,6 @@ class PoolMaker {
     bool kept_ = false;
 };
 
-// How far the value of `param` moves in one second: the full range over the
-// smoothing time, or 0 (the value jumps) for no smoothing and for a speed
-// that a double cannot hold.
-double smoothing_speed(const EventParam& param) noexcept {
-    if (param.smoothing_seconds <= 0.0) {
-        return 0.0;
-    }
-    const double speed = (param.max - param.min) / param.smoothing_seconds;
-    return std::isfinite(speed) ? speed : 0.0;
-}
-
-// The state of `param` in an instance after a reload of its event. `old` are
-// the states before it. The value that the game set stays, inside the new
-// range. A value that it did not set moves to the new default.
-ParamState reloaded_param(const EventParam& param, std::span<const ParamState> old,
-                          bool started) noexcept {
-    ParamState state{
-        .name_index = param.name_index,
-        .kind = param.kind,
-        .set = false,
-        .value = param.default_value,
-        .target = param.default_value,
-        .speed = smoothing_speed(param),
-    };
-    const auto found = std::ranges::find(old, param.name_index, &ParamState::name_index);
-    if (param.kind == ParamKind::number && found != old.end() && found->kind == param.kind) {
-        state.set = found->set;
-        if (found->set) {
-            state.target = std::clamp(found->target, param.min, param.max);
-        }
-        // Before the start, a change applies at once.
-        state.value = started ? found->value : state.target;
-    }
-    return state;
-}
-
 } // namespace
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
@@ -356,7 +325,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       mix_(allocator, settings.sample_rate, settings.channel_count, plugins_),
       mixer_(best_mix_loops(), pools.voices, commands_, pools.markers.empty() ? nullptr : &markers_,
              settings.channel_count, settings.sample_rate, mix_.ramp_frames(),
-             ramp_frames_of(mono_ramp_seconds, settings.sample_rate)),
+             ramp_frames_of(mono_ramp_seconds, settings.sample_rate), settings.clock),
       streams_(settings.streams),
       sources_(
           SourceMemory{
@@ -372,6 +341,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
       instances_(pools.instances, pools.voices, pools.ranks,
                  VoiceLimits{.voices = settings.max_voices, .decoders = settings.max_decoders},
                  commands_, sources_, mix_.paused_buses(), settings.sample_rate),
+      music_(instances_, sources_, settings.sample_rate),
       events_(allocator,
               SoundSettings{
                   .files = settings.files,
@@ -381,6 +351,7 @@ Context::Context(const HostAllocator& allocator, const ContextSettings& settings
                   .plugin_slot_size = reader_slot_size(settings),
                   .stream_ring_size =
                       std::size_t{settings.stream_ring_blocks} * settings.stream_block_size,
+                  .max_streams = settings.max_streams,
               }),
       random_(settings.random_seed) {
     measure_pools();
@@ -445,7 +416,7 @@ std::expected<void, Error> Context::load_mix(std::string_view path) noexcept {
     const std::expected<void, Error> loaded =
         mix_.load(path, settings_.files, DiagnosticSink(&Context::report, this));
     if (loaded) {
-        find_event_buses(EventStore::no_file);
+        find_buses(EventStore::no_file);
         warn_missing_buses(EventStore::no_file);
     }
     diagnostics_file_ = {};
@@ -492,12 +463,17 @@ std::expected<void, Error> Context::reload_mix() noexcept {
     if (!reloaded) {
         return reloaded;
     }
-    find_event_buses(EventStore::no_file);
+    find_buses(EventStore::no_file);
     instances_.change_instances([this](Instance& instance) noexcept {
-        const Event& event = events_.found_event(instance.start.rules.event);
         VoicePlan& plan = instance.start.voice;
-        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
         instance.sent_bus = Instance::unknown_bus;
+        if (!has_event(instance)) {
+            const Piece* const piece = piece_with_bus(instance);
+            plan.bus = piece != nullptr ? piece->bus : mix_.moved_bus(plan.bus);
+            return;
+        }
+        const Event& event = events_.found_event(instance.start.rules.event);
+        plan.bus = event.removed ? mix_.moved_bus(plan.bus) : event.bus;
     });
     // After the change of the instances, so that a diagnostic callback that
     // reads the voice list sees the buses of the new mix.
@@ -515,14 +491,28 @@ std::expected<void, Error> Context::reload_event_file(std::uint32_t file) noexce
     return reloaded;
 }
 
+const Piece* Context::piece_with_bus(const Instance& instance) const noexcept {
+    const MusicPlace& place = instance.start.music;
+    const Piece& piece = events_.music().found_piece(place.piece);
+    const bool same_bus = !piece.removed && hash_name(piece.bus_name.view()) == place.bus_name_hash;
+    return same_bus ? &piece : nullptr;
+}
+
 void Context::use_events(std::uint32_t file) noexcept {
-    find_event_buses(file);
+    find_buses(file);
     instances_.change_instances([&](Instance& instance) noexcept {
+        if (!has_event(instance)) {
+            if (const Piece* const piece = piece_with_bus(instance); piece != nullptr) {
+                instance.start.voice.bus = piece->bus;
+            }
+            return;
+        }
         const Event& event = events_.found_event(instance.start.rules.event);
         if (event.file == file && !event.removed) {
             take_values(instance, event);
         }
     });
+    music_.reload(events_.music(), mixer_.music_state(), file);
     warn_missing_buses(file);
 }
 
@@ -548,21 +538,26 @@ void Context::take_values(Instance& instance, const Event& event) noexcept {
 
 namespace {
 
-// The name of the bus of `event`: master when the event names none.
-std::string_view bus_name_of(const Event& event) noexcept {
-    return event.bus_name.size == 0 ? data::master_bus_name : event.bus_name.view();
+// The name of the bus of an event or a piece of music: master when it names
+// none.
+template <class Owner> std::string_view bus_name_of(const Owner& owner) noexcept {
+    return owner.bus_name.size == 0 ? data::master_bus_name : owner.bus_name.view();
 }
 
 } // namespace
 
-void Context::find_event_buses(std::uint32_t file) noexcept {
-    for (Event& event : events_.events()) {
-        if (event.removed || (file != EventStore::no_file && event.file != file)) {
-            continue;
+void Context::find_buses(std::uint32_t file) noexcept {
+    const auto find_all = [&](auto owners) noexcept {
+        for (auto& owner : owners) {
+            if (owner.removed || (file != EventStore::no_file && owner.file != file)) {
+                continue;
+            }
+            const std::uint32_t bus = mix_.bus_index(bus_name_of(owner));
+            owner.bus = bus == Mix::no_bus ? 0 : bus;
         }
-        const std::uint32_t bus = mix_.bus_index(bus_name_of(event));
-        event.bus = bus == Mix::no_bus ? 0 : bus;
-    }
+    };
+    find_all(events_.events());
+    find_all(events_.music().pieces());
 }
 
 void Context::warn_missing_buses(std::uint32_t file) noexcept {
@@ -570,29 +565,36 @@ void Context::warn_missing_buses(std::uint32_t file) noexcept {
         return;
     }
     const std::string_view load_file = diagnostics_file_;
-    for (const Event& event : events_.events()) {
-        if (event.removed || (file != EventStore::no_file && event.file != file)) {
-            continue;
+    const auto warn = [&](auto owners, std::string_view what, std::string_view player) noexcept {
+        for (const auto& owner : owners) {
+            if (owner.removed || (file != EventStore::no_file && owner.file != file)) {
+                continue;
+            }
+            const std::string_view name = bus_name_of(owner);
+            if (mix_.bus_index(name) != Mix::no_bus) {
+                continue;
+            }
+            // The warning is about the event file, also during a mix load.
+            diagnostics_file_ = events_.file_path(owner.file);
+            report(this, Diagnostic{
+                             .severity = Severity::warning,
+                             .position = owner.bus_position,
+                             .message = MessageBuilder()
+                                            .append("the bus '")
+                                            .append(name)
+                                            .append("' of the ")
+                                            .append(what)
+                                            .append(" '")
+                                            .append(owner.name.view())
+                                            .append("' is not in the mix; the ")
+                                            .append(player)
+                                            .append(" plays on the master bus")
+                                            .view(),
+                         });
         }
-        const std::string_view name = bus_name_of(event);
-        if (mix_.bus_index(name) != Mix::no_bus) {
-            continue;
-        }
-        // The warning is about the event file, also during a mix load.
-        diagnostics_file_ = events_.file_path(event);
-        report(this, Diagnostic{
-                         .severity = Severity::warning,
-                         .position = event.bus_position,
-                         .message = MessageBuilder()
-                                        .append("the bus '")
-                                        .append(name)
-                                        .append("' of the event '")
-                                        .append(event.name.view())
-                                        .append("' is not in the mix; the event plays on "
-                                                "the master bus")
-                                        .view(),
-                     });
-    }
+    };
+    warn(events_.events(), "event", "event");
+    warn(events_.music().pieces(), "piece of music", "music");
     diagnostics_file_ = load_file;
 }
 
@@ -636,6 +638,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
         .voice = VoicePlan(),
         .fade_out_frames = seconds_to_frames(event_settings.fade_out_seconds),
         .curve = CurveValues(),
+        .music = MusicPlace(),
     };
     // Each play copies the start values of the parameters of its event.
     InstanceParams params;
@@ -677,6 +680,7 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
                     .points = event_settings.loop_points,
                 },
             .loop_exit = event_settings.loop_exit,
+            .start_at = event_settings.start_at,
             .loop_exit_fade_seconds = event_settings.loop_exit_fade_seconds,
             .bus = found_event.bus,
             // A new 3D instance is at 0,0,0 until set_instance_place().
@@ -761,12 +765,12 @@ Context::find_param_value(std::uint32_t param, std::string_view name) const noex
     return value + 1;
 }
 
-std::expected<Context::ParamValue, Error> Context::checked_param(Event& event, std::uint32_t param,
-                                                                 double value) noexcept {
+std::expected<Context::ParamValue, Error> Context::checked_param(std::span<const EventParam> params,
+                                                                 std::uint32_t param,
+                                                                 double value) const noexcept {
     if (param == 0 || param > events_.param_names().param_count()) {
         return std::unexpected(Error::invalid_argument);
     }
-    const std::span<EventParam> params = events_.params(event);
     std::uint32_t index = 0;
     while (index < params.size() && params[index].name_index != param - 1) {
         ++index;
@@ -803,7 +807,8 @@ std::expected<void, Error> Context::set_event_param(std::uint32_t event, std::ui
     if (!found) {
         return std::unexpected(found.error());
     }
-    const std::expected<ParamValue, Error> checked = checked_param(**found, param, value);
+    const std::expected<ParamValue, Error> checked =
+        checked_param(events_.params(**found), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -823,7 +828,7 @@ std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, s
         return std::unexpected(event.error());
     }
     const std::expected<ParamValue, Error> checked =
-        checked_param(events_.found_event(*event), param, value);
+        checked_param(events_.params(events_.found_event(*event)), param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -868,6 +873,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     instances_.update_places(listener_changed_, spatial_source());
     listener_changed_ = false;
     const std::span<const float> bus_gains = mix_.find_bus_gains();
+    music_.update(events_.music(), mixer_.music_state(), delta_seconds);
     instances_.update(game_time_, buses_sent, bus_gains);
     if (mix_.has_ducking()) {
         // After the starts and the stops of this update, so that the ducking
@@ -888,7 +894,8 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     notify_markers();
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
-        if (callback.notify == nullptr) {
+        // The game does not know the layers of the music.
+        if (callback.notify == nullptr || event == 0) {
             return;
         }
         const rkau_notification notification{
@@ -976,6 +983,58 @@ std::expected<void, Error> Context::stop_instance(std::uint64_t instance,
     });
 }
 
+std::expected<void, Error> Context::play_music(std::uint32_t music,
+                                               std::uint32_t section) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<void, Error> played =
+        music_.play(events_.music(), mixer_.music_state(), music, section);
+    use_pool(Pool::instances, instances_.live_count());
+    return played;
+}
+
+std::expected<void, Error> Context::stop_music(float fade_seconds) noexcept {
+    const std::expected<StopRequest, Error> stop = find_stop_fade(fade_seconds);
+    if (!stop || stop->event_fade) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    music_.stop(stop->fade_frames);
+    return {};
+}
+
+std::expected<HeardBeat, Error> Context::heard_beat(std::uint64_t time) const noexcept {
+    const BeatClock& clock = mixer_.beat_clock();
+    if (!clock.has_clock()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    HeardBeat heard = clock.beat_at(time, output_delay_seconds_);
+    if (heard.next_section == 0) {
+        heard.next_section = music_.waiting_section(heard.last_group);
+    }
+    return heard;
+}
+
+std::expected<void, Error> Context::set_music_param(std::uint32_t music, std::uint32_t param,
+                                                    double value) noexcept {
+    if (in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    MusicStore& store = events_.music();
+    const std::expected<const Piece*, Error> piece = store.piece(music);
+    if (!piece) {
+        return std::unexpected(piece.error());
+    }
+    const std::expected<ParamValue, Error> checked =
+        checked_param(store.params(**piece), param, value);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    // The update moves the value.
+    MusicStore::set_value(store.found_piece(music), checked->index, checked->value);
+    return {};
+}
+
 std::expected<void, Error> Context::end_instance_loop(std::uint64_t instance) noexcept {
     if (in_host_call()) {
         return std::unexpected(Error::invalid_argument);
@@ -999,6 +1058,7 @@ std::expected<void, Error> Context::stop_bus(std::uint32_t bus, float fade_secon
     std::array<bool, data::max_buses> buses{};
     return mix_.find_buses_below(bus, buses).transform([&] noexcept {
         instances_.stop_buses(buses, stop->fade_frames, stop->event_fade);
+        music_.stop_buses(events_.music(), buses);
     });
 }
 
@@ -1020,10 +1080,7 @@ Context::find_stop_fade(float fade_seconds) const noexcept {
 }
 
 std::uint32_t Context::seconds_to_frames(double seconds) const noexcept {
-    // Frames rounded to the nearest one, at most the largest count.
-    constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
-    const double frames = std::round(seconds * settings_.sample_rate);
-    return static_cast<std::uint32_t>(std::min(frames, max_frames));
+    return frames_of_seconds(seconds, settings_.sample_rate);
 }
 
 std::expected<void, Error> Context::enable_debug(DebugSettings settings) noexcept {
@@ -1067,7 +1124,9 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
         .handle = values.handle,
         .state = values.state,
         .event = event,
-        .event_name = events_.found_event(event).name.view(),
+        .event_name = has_event(instance)
+                          ? events_.found_event(event).name.view()
+                          : events_.music().found_piece(instance.start.music.piece).name.view(),
         .bus = known_bus ? mix_.bus_id(bus) : 0,
         .bus_name = known_bus ? mix_.bus_name(bus) : std::string_view(),
         .priority = instance.start.rules.priority,
@@ -1088,7 +1147,7 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
     // be too large for size_t, also when size_t has 32 bits.
     const std::size_t channels = settings_.channel_count;
     const std::uint32_t total_frames = frame_count;
-    mixer_.timer().start();
+    mixer_.start_call(total_frames);
     while (frame_count > 0) {
         const std::uint32_t frames = std::min(frame_count, block_frames);
         const std::span<float> block(out_frames, frames * channels);
@@ -1097,7 +1156,7 @@ void Context::render(float* out_frames, std::uint32_t frame_count) noexcept {
         out_frames += block.size();
         frame_count -= frames;
     }
-    mixer_.timer().finish(total_frames);
+    mixer_.finish_call(total_frames);
 }
 
 void Context::report_stream(void* user_data, std::string_view path,

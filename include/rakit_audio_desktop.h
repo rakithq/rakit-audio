@@ -232,14 +232,15 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_write(rkau_desktop_wav_writ
  */
 RKAU_DESKTOP_API rkau_result rkau_desktop_wav_writer_close(rkau_desktop_wav_writer* writer);
 
-/** @brief The clock of rakit_audio_debug.h, which defines it. */
+/** @brief The struct of rkau_clock in rakit_audio.h, with its other name. */
 typedef struct rkau_debug_clock rkau_debug_clock;
 
 /**
  * @brief Gives a clock for the render times of the debug tools
  * (rkau_debug_desc.clock): the steady clock of the operating system, in
- * nanoseconds. Its `now` function is safe on the audio thread: it does not
- * wait or allocate.
+ * nanoseconds. It also works for the beat of the music (rkau_context_desc.clock)
+ * in a game that takes the times of its input from the same clock. Its `now`
+ * function is safe on the audio thread: it does not wait or allocate.
  *
  * @param out_clock Gets the clock, or all zero on failure.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.

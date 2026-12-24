@@ -11,6 +11,7 @@
 #ifndef RAKIT_AUDIO_SAMPLE_ROOM_H
 #define RAKIT_AUDIO_SAMPLE_ROOM_H
 
+#include "music_tab.h"
 #include "rakit_audio.h"
 #include "rakit_ui.h"
 
@@ -32,8 +33,12 @@ extern "C" {
 /* The name of the UI files in the hot reload panel: they load again
  * together. */
 #define ROOM_UI_FILES "room.html or room.css"
+/* The name of the press sound of the card and of the tap button in room.css. A
+ * button calls its function when it goes up, which is too late for a beat, but
+ * its press sound comes when it goes down. */
+#define ROOM_BEAT_PRESS "beat_press"
 /* The buses that the debug panel shows with a level meter. */
-#define ROOM_METERS 8
+#define ROOM_METERS 9
 
 /* The size of the top view in the 3D panel, in CSS px, and the distance
  * from its middle to its edge, in meters. room.css has the same size. */
@@ -59,7 +64,22 @@ typedef enum room_action {
     ROOM_PATH_LARGER,
     ROOM_TOGGLE_HALL,
     ROOM_TOGGLE_MONO,
-    ROOM_PLAY_LINE
+    ROOM_PLAY_LINE,
+    ROOM_SWITCH_TAB,
+    ROOM_SHOW_SOUNDS,
+    ROOM_SHOW_MUSIC,
+    /* In the order of music_section. */
+    ROOM_MUSIC_CALM,
+    ROOM_MUSIC_BATTLE,
+    ROOM_MUSIC_VICTORY,
+    ROOM_MUSIC_STOP,
+    ROOM_LESS_INTENSITY,
+    ROOM_MORE_INTENSITY,
+    /* Plays the card, or taps the beat of the calibration, at the time in
+     * press_time. */
+    ROOM_PRESS_BEAT,
+    ROOM_TOGGLE_CALIBRATION,
+    ROOM_RESET_CORRECTION
 } room_action;
 
 /* A row of the voice list: one live instance. */
@@ -117,6 +137,13 @@ typedef struct room_state {
     double path_size;
     /* The ranges of the Volume panel: music, game and ui. */
     room_volume volumes[ROOM_VOLUMES];
+    /* The page has two tabs: the sounds, and the interactive music. */
+    bool music_page;
+    music_tab tab;
+    /* The time of the input event that the host gives to the room or to the
+     * UI now, on the clock of the audio context. The host sets it before each
+     * press: a press on the beat counts at this time. */
+    uint64_t press_time;
 
     /* The values that the UI shows. */
     char subtitle[160];
@@ -147,6 +174,8 @@ typedef struct room_state {
     /* Writes a line to the log of the program; NULL for no log. */
     void (*log)(void* user_data, const char* text);
     void* log_user_data;
+    /* The clock of the audio context (rkau_context_desc.clock). */
+    rkau_clock clock;
 
     /* The rest is the state of the room. */
     rkau_context* audio;
@@ -160,16 +189,21 @@ typedef struct room_state {
     float stone_value;
     float grass_value;
     rkau_bus_id game_bus;
+    rkau_bus_id dialog_bus;
     rkau_bus_id meter_buses[ROOM_METERS];
     rkau_snapshot_id pause_snapshot;
     rkau_snapshot_id hall_snapshot;
     rkau_instance music;
     /* Where the music stopped, in seconds: it goes on from there. */
     double music_position;
+    /* The music loop plays again after the calibration. */
+    bool music_after;
     rkau_instance drone;
     rkau_instance line;
     /* The control values that the sound has now. */
     bool music_applied;
+    bool game_waits_applied;
+    bool dialog_waits_applied;
     bool paused_applied;
     bool moving_applied;
     bool hall_applied;
@@ -185,8 +219,8 @@ typedef struct room_state {
 
 /* Sets the controls to their start values and finds the events, parameters,
  * buses and snapshots of events.toml and mix.toml, which `audio` has loaded.
- * Zero the room and set its log function first: the room can show the
- * problems of the first loads. Gives 0 on failure. */
+ * Zero the room and set its log function and its clock first: the room can
+ * show the problems of the first loads. Gives 0 on failure. */
 int room_start(room_state* room, rkau_context* audio);
 
 /* Registers the functions of room.html, makes the "room" model and binds
@@ -207,7 +241,8 @@ void room_notify(void* user_data, const rkau_notification* notification);
 
 /* The sound callback of the UI context (rkui_context_desc.sounds): plays the
  * event of events.toml whose name is the name of the sound in room.css. The
- * user data is the room. A name with no event shows a problem in the hot
+ * name ROOM_BEAT_PRESS plays no event: it is a press on the beat. The user
+ * data is the room. A name with no event shows a problem in the hot
  * reload panel, until events.toml or the UI files load again. */
 void room_play_ui_sound(void* user_data, const rkui_sound* sound);
 

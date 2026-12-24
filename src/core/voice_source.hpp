@@ -109,6 +109,8 @@ struct SourceStart {
     std::uint64_t frame_count = 0;
     // False also for a play of a loop that starts in the ending of its sound.
     bool loop = false;
+    // The sound can end before the loop end: silence follows it up to there.
+    bool pads = false;
 };
 
 // The sample rate of the frames of a source.
@@ -152,18 +154,23 @@ struct SourceStart {
 // tell its length.
 [[nodiscard]] inline bool has_ending(const SourceStart& source) noexcept {
     if (source.kind != SourceKind::stream) {
-        return source.loop_end > 0;
+        // A sound that is shorter than its loop has no part after it.
+        return source.loop_end > 0 && !source.pads;
     }
     const StreamEnding* const kept = source.stream->ending;
     return source.stream->ending_goes_on || (kept != nullptr && kept->frames > 0);
 }
 
-// The sample rate and the frames of a sound that is not a stream.
+// The sample rate and the frames of a sound: 0 for a stream, which tells them
+// when it opens.
 struct SoundLength {
     std::uint32_t sample_rate = 0;
     std::uint64_t frame_count = 0;
 };
 [[nodiscard]] inline SoundLength length_of(const SoundData& sound) noexcept {
+    if (sound.kind == SourceKind::stream) {
+        return {};
+    }
     SourceStart source;
     source.kind = sound.kind;
     source.decoded = sound.decoded;
@@ -273,6 +280,8 @@ class VoiceSource {
     // Reads up to `count` frames that follow each other into `left` and
     // `right`, and gives their count in `count`.
     [[nodiscard]] Read read_run(float* left, float* right, std::uint32_t& count) noexcept;
+    // read_run() for a loop whose sound can end before the loop end.
+    [[nodiscard]] Read read_padded(float* left, float* right, std::uint32_t& count) noexcept;
     // Reads the next `count` frames of the crossfade, or its last ones, into
     // `buffer` from the index `first` on. Gives their count in `count`.
     [[nodiscard]] Read read_crossfade(SourceBuffer& buffer, std::uint32_t first,
@@ -344,6 +353,9 @@ class VoiceSource {
     // At the end of a pass: goes to the next pass when the source loops.
     // Gives Read::end when it does not, and Read::frame when it does.
     [[nodiscard]] Read next_pass() noexcept;
+    // The same at the end of the bytes of a pass. A pass with silence at its
+    // end gives Read::end: read_run() goes on.
+    [[nodiscard]] Read end_bytes() noexcept { return pads_ ? Read::end : next_pass(); }
     // Makes the decoder of a stream ready for the frame `frame`, which comes
     // after `skip` frames of the bytes at the cursor. `state` is the state of
     // a Vorbis decoder there, empty for the start of the audio.
@@ -363,6 +375,12 @@ class VoiceSource {
     std::uint64_t loop_start_ = 0;
     std::uint64_t loop_end_ = 0;
     std::uint32_t channel_count_ = 0;
+    // The sound can end before the loop end, and it did in this pass: the
+    // source gives silence up to the loop end.
+    bool pads_ = false;
+    bool in_silence_ = false;
+    // For pads_: the frames of the sound, or 0 when they are not known.
+    std::uint64_t frame_count_ = 0;
 
     // The frame before the play position, the one at it and the two after
     // it. The source read `ahead_` frames from the one at the play position

@@ -13,11 +13,17 @@
 #include "core/host_file.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
+#include "core/music_settings.hpp"
+#include "core/music_store.hpp"
+#include "core/owned_text.hpp"
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
 #include "core/stream_ending.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
+#include "data/music_reader.hpp"
+#include "data/param_reader.hpp"
+#include "data/sound_keys.hpp"
 #include "data/toml.hpp"
 #include "data/toml_file.hpp"
 #include "rakit_audio.h"
@@ -103,16 +109,6 @@ std::size_t folder_length(std::string_view path) noexcept {
     return separator == std::string_view::npos ? 0 : separator + 1;
 }
 
-// Copies `count` items of `from` from `first` to the end of `target`, which
-// has room for them, and moves `first` to their new place.
-template <class T>
-void copy_items(const Array<T>& from, std::uint32_t& first, std::uint32_t count,
-                Array<T>& target) noexcept {
-    const std::span<const T> items = from.span().subspan(first, count);
-    first = static_cast<std::uint32_t>(target.size());
-    target.append_within_capacity(items);
-}
-
 // The index of `number` in `values`, or the size of `values`.
 std::uint32_t index_of_value(std::span<const std::uint32_t> values, std::uint32_t number) noexcept {
     return static_cast<std::uint32_t>(std::ranges::find(values, number) - values.begin());
@@ -158,7 +154,7 @@ EventStore::EventStore(const HostAllocator& allocator, const SoundSettings& sett
     : allocator_(allocator), settings_(settings), setups_(allocator, RKAU_MEMORY_TAG_EVENT),
       sounds_(allocator, RKAU_MEMORY_TAG_EVENT), unused_sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
       events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT),
-      lists_(allocator), param_names_(allocator),
+      lists_(allocator), music_(allocator), param_names_(allocator),
       event_names_(allocator, RKAU_MEMORY_TAG_EVENT, EventName{.events = &events_}),
       sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT, SoundPath{.sounds = &sounds_}) {}
 
@@ -176,7 +172,7 @@ EventStore::~EventStore() {
         release_texts(event);
     }
     for (OwnedText& file : files_.span()) {
-        release_text(file);
+        file.release(allocator_);
     }
 }
 
@@ -197,7 +193,7 @@ std::expected<void, Error> EventStore::load(std::string_view path,
     if (const std::expected<void, Error> reserved = files_.reserve_more(1); !reserved) {
         return reserved;
     }
-    const std::expected<OwnedText, Error> text = copy_text(path);
+    const std::expected<OwnedText, Error> text = OwnedText::copy(allocator_, path);
     if (!text) {
         return std::unexpected(text.error());
     }
@@ -206,7 +202,7 @@ std::expected<void, Error> EventStore::load(std::string_view path,
     files_.push_back_within_capacity(*text);
     const std::expected<void, Error> loaded = reload(file, sink);
     if (!loaded) {
-        release_text(files_[file]);
+        files_[file].release(allocator_);
         files_.truncate(file);
     }
     return loaded;
@@ -226,30 +222,46 @@ std::expected<void, Error> EventStore::reload(std::uint32_t file,
         !read) {
         return read;
     }
+    if (report_duplicates(file, definitions, sink)) {
+        return std::unexpected(Error::invalid_file);
+    }
+    return replace_content(file, definitions, sink);
+}
+
+bool EventStore::report_duplicates(std::uint32_t file, const data::EventFileDefinition& definitions,
+                                   const DiagnosticSink& sink) const noexcept {
     bool duplicate = false;
+    const auto report = [&](SourcePosition position, std::string_view what,
+                            std::string_view name) noexcept {
+        sink.report(Severity::error, position,
+                    MessageBuilder()
+                        .append("the ")
+                        .append(what)
+                        .append(" '")
+                        .append(name)
+                        .append("' is in another event file")
+                        .view());
+        duplicate = true;
+    };
     for (const data::EventDefinition& definition : definitions.events.span()) {
         const std::uint32_t found = event_names_.find(definition.name);
         if (found != decltype(event_names_)::not_found && !events_[found].removed &&
             events_[found].file != file) {
-            sink.report(Severity::error, definition.position,
-                        MessageBuilder()
-                            .append("the event '")
-                            .append(definition.name)
-                            .append("' is in another event file")
-                            .view());
-            duplicate = true;
+            report(definition.position, "event", definition.name);
         }
     }
-    if (duplicate) {
-        return std::unexpected(Error::invalid_file);
+    for (const data::PieceDefinition& definition : definitions.music.pieces.span()) {
+        if (music_.has_other_file(definition.name, file)) {
+            report(definition.position, "piece of music", definition.name);
+        }
     }
-    return replace_events(file, definitions, sink);
+    return duplicate;
 }
 
-std::expected<void, Error> EventStore::replace_events(std::uint32_t file,
-                                                      const data::EventFileDefinition& definitions,
-                                                      const DiagnosticSink& sink) noexcept {
-    Fresh fresh(allocator_);
+std::expected<void, Error> EventStore::replace_content(std::uint32_t file,
+                                                       const data::EventFileDefinition& definitions,
+                                                       const DiagnosticSink& sink) noexcept {
+    Fresh fresh(*this);
     if (const std::expected<void, Error> reserved = reserve_for(definitions, fresh); !reserved) {
         return reserved;
     }
@@ -261,17 +273,22 @@ std::expected<void, Error> EventStore::replace_events(std::uint32_t file,
     EventLists next(allocator_);
     std::expected<void, Error> result = make_events(file, definitions, fresh, sink);
     if (result) {
+        result = make_music(file, definitions.music, fresh, sink);
+    }
+    if (result) {
         result = next.reserve_for(lists_, fresh.lists);
     }
     if (!result) {
         for (Event& event : fresh.events.span()) {
             release_texts(event);
         }
+        music_.undo(fresh.music);
         undo_load(mark);
         return result;
     }
     // From here on, nothing can fail.
     put_events(file, fresh, next);
+    music_.put(file, fresh.music);
     lists_.swap(next);
     drop_sounds();
     name_endings();
@@ -287,8 +304,9 @@ std::expected<void, Error> EventStore::reserve_for(const data::EventFileDefiniti
         }
     };
     const std::size_t event_count = definitions.events.size();
-    // Each variant can add one sound.
     const std::size_t variant_count = definitions.variants.size();
+    // Each variant and each layer can add one sound.
+    const std::size_t sound_count = variant_count + definitions.music.layers.size();
     // A sound set parameter has one set for each of its values.
     const std::size_t value_count = definitions.values.size();
     check(fresh.events.reserve(event_count));
@@ -298,14 +316,15 @@ std::expected<void, Error> EventStore::reserve_for(const data::EventFileDefiniti
     check(fresh.lists.curves.reserve(definitions.curves.size()));
     check(fresh.lists.points.reserve(definitions.points.size()));
     check(fresh.lists.sets.reserve(value_count));
-    check(fresh.lists.missing.reserve(variant_count));
+    check(fresh.lists.missing.reserve(sound_count));
     check(events_.reserve_more(event_count));
     check(event_names_.reserve(events_.size() + event_count, events_.size()));
-    check(param_names_.reserve_more(definitions.params.size(), value_count));
-    check(sounds_.reserve_more(variant_count));
-    check(sound_paths_.reserve(sounds_.size() + variant_count, sounds_.size()));
+    check(param_names_.reserve_more(definitions.params.size() + definitions.music.params.size(),
+                                    value_count));
+    check(sounds_.reserve_more(sound_count));
+    check(sound_paths_.reserve(sounds_.size() + sound_count, sounds_.size()));
     // For drop_sounds().
-    check(unused_sounds_.reserve_more(sounds_.size() + variant_count));
+    check(unused_sounds_.reserve_more(sounds_.size() + sound_count));
     return result;
 }
 
@@ -321,11 +340,154 @@ std::expected<void, Error> EventStore::make_events(std::uint32_t file,
         // The caller releases the names of the events in the list.
         fresh.events.push_back_within_capacity(*event);
         if (const std::expected<void, Error> loaded = load_event(
-                definition, definitions, fresh.events[fresh.events.size() - 1], fresh.lists, sink);
+                definition, definitions, fresh.events[fresh.events.size() - 1], fresh, sink);
             !loaded) {
             return loaded;
         }
     }
+    return {};
+}
+
+std::expected<void, Error> EventStore::make_music(std::uint32_t file,
+                                                  const data::MusicDefinitions& definitions,
+                                                  Fresh& fresh,
+                                                  const DiagnosticSink& sink) noexcept {
+    if (const std::expected<void, Error> made = music_.make(file, definitions, fresh.music);
+        !made) {
+        return made;
+    }
+    std::span<Piece> pieces = fresh.music.pieces.span();
+    std::span<MusicSection> sections = fresh.music.sections.span();
+    for (const data::PieceDefinition& piece : definitions.pieces.span()) {
+        if (const std::expected<void, Error> added =
+                add_music_params(definitions, piece, pieces.front(), fresh, sink);
+            !added) {
+            return added;
+        }
+        pieces = pieces.subspan(1);
+        const std::span<const MusicSection> piece_sections = sections.first(piece.section_count);
+        for (const data::SectionDefinition& definition :
+             definitions.sections.span().subspan(piece.first_section, piece.section_count)) {
+            MusicSection& section = sections.front();
+            sections = sections.subspan(1);
+            section.first_layer = static_cast<std::uint32_t>(fresh.music.layers.size());
+            for (const data::LayerDefinition& layer : definitions.layers.span().subspan(
+                     definition.first_layer, definition.layer_count)) {
+                if (const std::expected<void, Error> added =
+                        add_layer(file, piece.load, definitions, layer, section, fresh, sink);
+                    !added) {
+                    return added;
+                }
+            }
+        }
+        report_stream_needs(piece, piece_sections, fresh.music.layers.span(), sink);
+    }
+    return {};
+}
+
+void EventStore::report_stream_needs(const data::PieceDefinition& piece,
+                                     std::span<const MusicSection> sections,
+                                     std::span<const MusicLayer> layers,
+                                     const DiagnosticSink& sink) const noexcept {
+    // The most streams of a section, and the most of another one: a change
+    // needs both.
+    std::uint32_t most = 0;
+    std::uint32_t second = 0;
+    for (const MusicSection& section : sections) {
+        const auto streams = static_cast<std::uint32_t>(
+            std::ranges::count_if(layers.subspan(section.first_layer, section.layer_count),
+                                  [](const MusicLayer& layer) noexcept {
+                                      return layer.sound->data.kind == SourceKind::stream;
+                                  }));
+        second = std::max(second, std::min(most, streams));
+        most = std::max(most, streams);
+    }
+    if (most + second <= settings_.max_streams) {
+        return;
+    }
+    MessageBuilder message;
+    message.append("the piece of music '").append(piece.name).append("' ");
+    if (most > settings_.max_streams) {
+        message.append(
+            "has a section that needs more streams than the context has: it cannot play");
+    } else {
+        message.append("needs more streams than the context has for two of its sections: the music "
+                       "cannot change between them");
+    }
+    sink.report(Severity::warning, piece.position, message.view());
+}
+
+namespace {
+
+// The parameter of `definition`, whose name has the index `name_index`, with
+// no values yet.
+EventParam make_param(const data::ParamDefinition& definition, std::uint32_t name_index) noexcept {
+    return EventParam{
+        .name_index = name_index,
+        .kind = definition.kind,
+        .min = definition.min,
+        .max = definition.max,
+        .smoothing_seconds = definition.smoothing_seconds,
+        .default_value = definition.default_value,
+        .start_value = definition.default_value,
+        .set = false,
+        .first_value = 0,
+        .value_count = 0,
+    };
+}
+
+// True when `sound` cannot play with `layers`, the layers of its section: the
+// first one that is not empty tells the sample rate.
+bool has_other_rate(const Sound& sound, std::span<const MusicLayer> layers) noexcept {
+    const auto first = std::ranges::find_if(
+        layers, [](const MusicLayer& layer) noexcept { return !is_empty(*layer.sound); });
+    return !is_empty(sound) && first != layers.end() &&
+           length_of(first->sound->data).sample_rate != length_of(sound.data).sample_rate;
+}
+
+} // namespace
+
+std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadMode mode,
+                                                 const data::MusicDefinitions& definitions,
+                                                 const data::LayerDefinition& definition,
+                                                 MusicSection& section, Fresh& fresh,
+                                                 const DiagnosticSink& sink) noexcept {
+    const SourcePosition position = definition.sound.position;
+    const std::expected<Sound*, Error> found =
+        find_or_load_sound(file_path(file), mode, definition.sound, sink);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    Sound* const sound = *found;
+    if (sound->problem != SoundProblem::none) {
+        fresh.lists.missing.push_back_within_capacity(MissingSound{.sound = sound, .file = file});
+        return {};
+    }
+    if (sound->data.kind != SourceKind::stream) {
+        // A stream reads its header when it plays. A layer with another rate
+        // stays in the list: it can play after a change of its file.
+        const SoundLength length = length_of(sound->data);
+        if (has_other_rate(*sound, fresh.music.layers.span().subspan(section.first_layer))) {
+            report_other_layer_rate(*sound, position, sink);
+        } else if (length.frame_count < section_frames(section.seconds(), length.sample_rate)) {
+            report_problem_text(*sound, LoopProblem::shorter_than_section, position, sink);
+        }
+    } else if (const std::expected<void, Error> added = add_ending(
+                   *sound, section.loop_key(), settings_.stream_ring_size / sizeof(float));
+               !added) {
+        // The frames of its file after the last bar.
+        return added;
+    }
+    MusicLayer layer{
+        .sound = sound,
+        .volume_db = definition.volume_db,
+        .first_curve = definition.first_curve,
+        .curve_count = definition.curve_count,
+    };
+    copy_curves(definitions.curves, definitions.points, layer.first_curve, layer.curve_count,
+                fresh.music.curves, fresh.music.points);
+    fresh.music.layers.push_back_within_capacity(layer);
+    ++section.layer_count;
     return {};
 }
 
@@ -367,13 +529,13 @@ void EventStore::put_events(std::uint32_t file, const Fresh& fresh, EventLists& 
 
 std::expected<Event, Error>
 EventStore::make_event(std::uint32_t file, const data::EventDefinition& definition) const noexcept {
-    std::expected<OwnedText, Error> name = copy_text(definition.name);
+    std::expected<OwnedText, Error> name = OwnedText::copy(allocator_, definition.name);
     if (!name) {
         return std::unexpected(name.error());
     }
-    const std::expected<OwnedText, Error> bus_name = copy_text(definition.bus);
+    const std::expected<OwnedText, Error> bus_name = OwnedText::copy(allocator_, definition.bus);
     if (!bus_name) {
-        release_text(*name);
+        name->release(allocator_);
         return std::unexpected(bus_name.error());
     }
     return Event{
@@ -398,10 +560,11 @@ EventStore::make_event(std::uint32_t file, const data::EventDefinition& definiti
 
 std::expected<void, Error> EventStore::load_event(const data::EventDefinition& definition,
                                                   const data::EventFileDefinition& definitions,
-                                                  Event& event, EventLists& lists,
+                                                  Event& event, Fresh& fresh,
                                                   const DiagnosticSink& sink) noexcept {
+    EventLists& lists = fresh.lists;
     if (const std::expected<void, Error> added =
-            add_params(definition, definitions, event, lists, sink);
+            add_params(definition, definitions, event, fresh, sink);
         !added) {
         return added;
     }
@@ -430,65 +593,71 @@ std::expected<void, Error> EventStore::load_event(const data::EventDefinition& d
 }
 
 bool EventStore::is_param_used(std::uint32_t name, std::uint32_t file,
-                               const EventLists& lists) const noexcept {
+                               const Fresh& fresh) const noexcept {
     const auto has_name = [name](const EventParam& param) noexcept {
         return param.name_index == name;
     };
-    return std::ranges::any_of(lists.params.span(), has_name) ||
-           std::ranges::any_of(events_.span(), [&](const Event& event) noexcept {
-               return !event.removed && event.file != file &&
-                      std::ranges::any_of(
-                          lists_.params.span().subspan(event.first_param, event.param_count),
-                          has_name);
+    return std::ranges::any_of(fresh.lists.params.span(), has_name) ||
+           std::ranges::any_of(fresh.music.params.span(), has_name) ||
+           std::ranges::any_of(
+               events_.span(),
+               [&](const Event& event) noexcept {
+                   return !event.removed && event.file != file &&
+                          std::ranges::any_of(
+                              lists_.params.span().subspan(event.first_param, event.param_count),
+                              has_name);
+               }) ||
+           std::ranges::any_of(music_.pieces(), [&](const Piece& piece) noexcept {
+               return !piece.removed && piece.file != file &&
+                      std::ranges::any_of(music_.params(piece), has_name);
            });
+}
+
+std::expected<std::uint32_t, Error>
+EventStore::add_param_name(const data::ParamDefinition& param, std::uint32_t file,
+                           const Fresh& fresh, const DiagnosticSink& sink) noexcept {
+    const std::expected<std::uint32_t, Error> name = param_names_.add(param.name, param.kind);
+    if (name || name.error() != Error::invalid_file) {
+        return name;
+    }
+    // The name has the other kind. Only the content of the file before the
+    // reload can have it, and then the name can change.
+    const std::uint32_t found = param_names_.find(param.name);
+    if (!is_param_used(found, file, fresh)) {
+        param_names_.change_kind(found, param.kind);
+        return found;
+    }
+    sink.report(Severity::error, param.position,
+                MessageBuilder()
+                    .append("the parameter '")
+                    .append(param.name)
+                    .append(param.kind == ParamKind::number
+                                ? "' has values in another event"
+                                : "' has a range in another event or piece of music")
+                    .append("; one parameter name has one kind in all event files")
+                    .view());
+    return name;
 }
 
 std::expected<void, Error> EventStore::add_params(const data::EventDefinition& definition,
                                                   const data::EventFileDefinition& definitions,
-                                                  Event& event, EventLists& lists,
+                                                  Event& event, Fresh& fresh,
                                                   const DiagnosticSink& sink) noexcept {
+    EventLists& lists = fresh.lists;
     event.first_param = static_cast<std::uint32_t>(lists.params.size());
-    for (std::uint32_t index = 0; index < definition.param_count; ++index) {
-        const data::ParamDefinition& param = definitions.params[definition.first_param + index];
-        std::expected<std::uint32_t, Error> name = param_names_.add(param.name, param.kind);
-        if (!name && name.error() == Error::invalid_file) {
-            // The name has the other kind. Only the events before the reload
-            // can have it, and then the name can change.
-            const std::uint32_t found = param_names_.find(param.name);
-            if (!is_param_used(found, event.file, lists)) {
-                param_names_.change_kind(found, param.kind);
-                name = found;
-            }
-        }
+    for (const data::ParamDefinition& param :
+         definitions.params.span().subspan(definition.first_param, definition.param_count)) {
+        const std::expected<std::uint32_t, Error> name =
+            add_param_name(param, event.file, fresh, sink);
         if (!name) {
-            if (name.error() == Error::invalid_file) {
-                sink.report(Severity::error, param.position,
-                            MessageBuilder()
-                                .append("the parameter '")
-                                .append(param.name)
-                                .append(param.kind == ParamKind::number
-                                            ? "' has values in another event"
-                                            : "' has a range in another event")
-                                .append("; one parameter name has one kind in all events")
-                                .view());
-            }
             return std::unexpected(name.error());
         }
-        EventParam added{
-            .name_index = *name,
-            .kind = param.kind,
-            .min = param.min,
-            .max = param.max,
-            .smoothing_seconds = param.smoothing_seconds,
-            .default_value = param.default_value,
-            .start_value = param.default_value,
-            .set = false,
-            .first_value = static_cast<std::uint32_t>(lists.value_numbers.size()),
-            .value_count = 0,
-        };
-        for (std::uint32_t value = 0; value < param.value_count; ++value) {
+        EventParam added = make_param(param, *name);
+        added.first_value = static_cast<std::uint32_t>(lists.value_numbers.size());
+        for (const data::ValueDefinition& value :
+             definitions.values.span().subspan(param.first_value, param.value_count)) {
             const std::expected<std::uint32_t, Error> number =
-                param_names_.add_value(*name, definitions.values[param.first_value + value].name);
+                param_names_.add_value(*name, value.name);
             if (!number) {
                 return std::unexpected(number.error());
             }
@@ -498,19 +667,10 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
         lists.params.push_back_within_capacity(added);
         ++event.param_count;
     }
-    event.first_curve = static_cast<std::uint32_t>(lists.curves.size());
-    for (std::uint32_t index = 0; index < definition.curve_count; ++index) {
-        const data::CurveDefinition& curve = definitions.curves[definition.first_curve + index];
-        EventCurve added{
-            .param = curve.param,
-            .target = curve.target,
-            .first_point = curve.first_point,
-            .point_count = curve.point_count,
-        };
-        copy_items(definitions.points, added.first_point, added.point_count, lists.points);
-        lists.curves.push_back_within_capacity(added);
-        ++event.curve_count;
-    }
+    event.first_curve = definition.first_curve;
+    event.curve_count = definition.curve_count;
+    copy_curves(definitions.curves, definitions.points, event.first_curve, event.curve_count,
+                lists.curves, lists.points);
     copy_items(definitions.points, event.spatial.first_point, event.spatial.point_count,
                lists.points);
     if (definition.set_count > 0) {
@@ -525,13 +685,31 @@ std::expected<void, Error> EventStore::add_params(const data::EventDefinition& d
     return {};
 }
 
+std::expected<void, Error> EventStore::add_music_params(const data::MusicDefinitions& definitions,
+                                                        const data::PieceDefinition& definition,
+                                                        Piece& piece, Fresh& fresh,
+                                                        const DiagnosticSink& sink) noexcept {
+    piece.first_param = static_cast<std::uint32_t>(fresh.music.params.size());
+    for (const data::ParamDefinition& param :
+         definitions.params.span().subspan(definition.first_param, definition.param_count)) {
+        const std::expected<std::uint32_t, Error> name =
+            add_param_name(param, piece.file, fresh, sink);
+        if (!name) {
+            return std::unexpected(name.error());
+        }
+        fresh.music.params.push_back_within_capacity(make_param(param, *name));
+        ++piece.param_count;
+    }
+    return {};
+}
+
 std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMode mode,
                                                 const EventSettings& settings,
-                                                std::span<const data::VariantDefinition> paths,
+                                                std::span<const data::SoundDefinition> paths,
                                                 SoundSet& set, EventLists& lists,
                                                 const DiagnosticSink& sink) noexcept {
     set.first_variant = static_cast<std::uint32_t>(lists.variants.size());
-    for (const data::VariantDefinition& variant : paths) {
+    for (const data::SoundDefinition& variant : paths) {
         const std::expected<Sound*, Error> found =
             find_or_load_sound(file_path(file), mode, variant, sink);
         if (!found) {
@@ -592,11 +770,8 @@ Event EventStore::copy_event(const Event& event, const EventLists& from,
         copy_items(from.value_numbers, param.first_value, param.value_count, target.value_numbers);
         target.params.push_back_within_capacity(param);
     }
-    copy.first_curve = static_cast<std::uint32_t>(target.curves.size());
-    for (EventCurve curve : from.curves.span().subspan(event.first_curve, event.curve_count)) {
-        copy_items(from.points, curve.first_point, curve.point_count, target.points);
-        target.curves.push_back_within_capacity(curve);
-    }
+    copy_curves(from.curves, from.points, copy.first_curve, copy.curve_count, target.curves,
+                target.points);
     copy_items(from.points, copy.spatial.first_point, copy.spatial.point_count, target.points);
     if (event.set_param != Event::no_param) {
         const std::uint32_t set_count =
@@ -692,6 +867,9 @@ void EventStore::drop_sounds() noexcept {
     for (Sound* sound : lists_.variants.span()) {
         sound->named = true;
     }
+    for (const MusicLayer& layer : music_.layers()) {
+        layer.sound->named = true;
+    }
     for (const MissingSound& missing : lists_.missing.span()) {
         missing.sound->named = true;
     }
@@ -717,10 +895,15 @@ bool EventStore::misses_sound(std::uint32_t file, std::string_view path) const n
 }
 
 bool EventStore::has_param(std::uint32_t param) const noexcept {
-    return std::ranges::any_of(events_.span(), [&](const Event& event) noexcept {
-        return !event.removed &&
-               std::ranges::contains(params(event), param, &EventParam::name_index);
-    });
+    return std::ranges::any_of(events_.span(),
+                               [&](const Event& event) noexcept {
+                                   return !event.removed &&
+                                          std::ranges::contains(params(event), param,
+                                                                &EventParam::name_index);
+                               }) ||
+           std::ranges::any_of(music_.pieces(), [&](const Piece& piece) noexcept {
+               return std::ranges::contains(music_.params(piece), param, &EventParam::name_index);
+           });
 }
 
 bool EventStore::has_param_value(std::uint32_t param, std::uint32_t value) const noexcept {
@@ -776,7 +959,7 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
     }
     for (const StreamEnding* ending = old->endings; ending != nullptr; ending = ending->next) {
         if (const std::expected<void, Error> added =
-                add_ending(*sound, ending->points, ending->samples.size());
+                add_ending(*sound, ending->loop, ending->samples.size());
             !added) {
             destroy_sound(sound);
             return added;
@@ -792,6 +975,12 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
     // The key of the place in the list stays, so its index does too.
     sounds_[index] = sound;
     std::ranges::replace(lists_.variants.span(), old, sound);
+    for (MusicLayer& layer : music_.layers()) {
+        if (layer.sound == old) {
+            layer.sound = sound;
+        }
+    }
+    report_layer_problems(*sound, sink);
     for (MissingSound& missing : lists_.missing.span()) {
         if (missing.sound == old) {
             missing.sound = sound;
@@ -816,15 +1005,14 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
     constexpr double sample_rate = 48000.0;
     const double fade =
         settings.loop_exit == LoopExit::now ? settings.loop_exit_fade_seconds * sample_rate : 0.0;
-    return add_ending(sound, settings.loop_points,
+    return add_ending(sound, LoopKey{.points = settings.loop_points, .section_seconds = 0.0},
                       (settings_.stream_ring_size / sizeof(float)) +
                           (static_cast<std::size_t>(std::ceil(fade)) * 2));
 }
 
-std::expected<void, Error> EventStore::add_ending(Sound& sound,
-                                                  const std::optional<LoopPoints>& points,
+std::expected<void, Error> EventStore::add_ending(Sound& sound, const LoopKey& loop,
                                                   std::size_t samples) noexcept {
-    if (const StreamEnding* found = find_ending(sound.endings, points);
+    if (const StreamEnding* found = find_ending(sound.endings, loop);
         found != nullptr && found->samples.size() >= samples) {
         return {};
     }
@@ -839,10 +1027,10 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound,
         allocator_.deallocate_array(*memory, samples, RKAU_MEMORY_TAG_SOUND);
         return std::unexpected(ending.error());
     }
-    (*ending)->points = points;
+    (*ending)->loop = loop;
     (*ending)->samples = std::span(*memory, samples);
     (*ending)->rest_samples = settings_.stream_ring_size / sizeof(float) / 2;
-    // The first one for its points wins, so a larger one replaces another.
+    // The first one for its loop wins, so a larger one replaces another.
     (*ending)->next = sound.endings;
     sound.endings = *ending;
     sound.data.endings = *ending;
@@ -862,12 +1050,25 @@ void EventStore::name_endings() noexcept {
         }
         for (const Sound* sound : sounds_.span()) {
             if (sound->endings != nullptr && uses_sound(event, sound)) {
-                if (StreamEnding* ending = find_ending(sound->endings, event.settings.loop_points);
-                    ending != nullptr) {
-                    ending->named = true;
-                }
+                name_ending(*sound, LoopKey{
+                                        .points = event.settings.loop_points,
+                                        .section_seconds = 0.0,
+                                    });
             }
         }
+    }
+    for (const Piece& piece : music_.pieces()) {
+        for (const MusicSection& section : music_.sections(piece)) {
+            for (const MusicLayer& layer : music_.layers(section)) {
+                name_ending(*layer.sound, section.loop_key());
+            }
+        }
+    }
+}
+
+void EventStore::name_ending(const Sound& sound, const LoopKey& loop) noexcept {
+    if (StreamEnding* const ending = find_ending(sound.endings, loop); ending != nullptr) {
+        ending->named = true;
     }
 }
 
@@ -901,10 +1102,10 @@ void EventStore::release_ending(StreamEnding* ending) const noexcept {
 
 std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view event_file,
                                                             data::LoadMode mode,
-                                                            const data::VariantDefinition& variant,
+                                                            const data::SoundDefinition& definition,
                                                             const DiagnosticSink& sink) noexcept {
     if (mode == data::LoadMode::stream && !settings_.streams->available()) {
-        sink.report(Severity::warning, variant.position,
+        sink.report(Severity::warning, definition.position,
                     "the load mode 'stream' needs a stream interface; the sound loads with "
                     "the mode 'compressed'");
         mode = data::LoadMode::compressed;
@@ -912,7 +1113,7 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     // The key is the mode, then the sound path relative to the folder of
     // the event file.
     const std::string_view folder = event_file.substr(0, folder_length(event_file));
-    const std::size_t size = 1 + folder.size() + variant.path.size();
+    const std::size_t size = 1 + folder.size() + definition.path.size();
     const std::expected<char*, Error> joined =
         allocator_.allocate_array<char>(size, RKAU_MEMORY_TAG_TEMPORARY);
     if (!joined) {
@@ -920,7 +1121,7 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     }
     (*joined)[0] = mode_key(mode);
     std::memcpy(*joined + 1, folder.data(), folder.size());
-    std::memcpy(*joined + 1 + folder.size(), variant.path.data(), variant.path.size());
+    std::memcpy(*joined + 1 + folder.size(), definition.path.data(), definition.path.size());
     const std::string_view key(*joined, size);
     const auto release_joined = [&] noexcept {
         allocator_.deallocate_array(*joined, size, RKAU_MEMORY_TAG_TEMPORARY);
@@ -957,9 +1158,9 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     }
     release_joined();
     if (sound->problem == SoundProblem::none) {
-        report_marker_problems(*sound, variant.position, sink);
+        report_marker_problems(*sound, definition.position, sink);
     } else {
-        report_problem(*sound, variant.position, {}, sink);
+        report_problem(*sound, definition.position, {}, sink);
     }
     return sound;
 }
@@ -1094,13 +1295,66 @@ void EventStore::report_loop_problem(const Sound& sound, const EventSettings& se
                      min_loop_frames_of(sound.data.kind, length.sample_rate))
             .problem;
     if (problem != LoopProblem::none) {
-        MessageBuilder message;
-        message.append("the sound file '")
-            .append(sound.path())
-            .append("' has ")
-            .append(loop_problem_text(problem));
-        sink.report(Severity::warning, position, message.view());
+        report_problem_text(sound, problem, position, sink);
     }
+}
+
+void EventStore::report_layer_problems(const Sound& sound, const DiagnosticSink& sink) noexcept {
+    if (sound.data.kind == SourceKind::stream) {
+        return;
+    }
+    for (Sound* item : sounds_.span()) {
+        item->reported = false;
+    }
+    const SoundLength length = length_of(sound.data);
+    bool too_short = false;
+    for (const Piece& piece : music_.pieces()) {
+        for (const MusicSection& section : music_.sections(piece)) {
+            const std::span<const MusicLayer> layers = music_.layers(section);
+            if (!std::ranges::contains(layers, &sound, &MusicLayer::sound)) {
+                continue;
+            }
+            // The changed layer can be the one that tells the rate, so another
+            // one can be the layer that does not play.
+            report_layer_rates(layers, sink);
+            too_short = too_short || (!has_other_rate(sound, layers) &&
+                                      length.frame_count <
+                                          section_frames(section.seconds(), length.sample_rate));
+        }
+    }
+    if (too_short) {
+        report_problem_text(sound, LoopProblem::shorter_than_section, SourcePosition(), sink);
+    }
+}
+
+void EventStore::report_layer_rates(std::span<const MusicLayer> layers,
+                                    const DiagnosticSink& sink) noexcept {
+    for (const MusicLayer& layer : layers) {
+        if (!layer.sound->reported && has_other_rate(*layer.sound, layers)) {
+            report_other_layer_rate(*layer.sound, SourcePosition(), sink);
+            layer.sound->reported = true;
+        }
+    }
+}
+
+void EventStore::report_other_layer_rate(const Sound& sound, SourcePosition position,
+                                         const DiagnosticSink& sink) noexcept {
+    MessageBuilder message;
+    message.append("the sound file '")
+        .append(sound.path())
+        .append("' has ")
+        .append(other_layer_rate_text);
+    sink.report(Severity::warning, position, message.view());
+}
+
+void EventStore::report_problem_text(const Sound& sound, LoopProblem problem,
+                                     SourcePosition position, const DiagnosticSink& sink) noexcept {
+    MessageBuilder message;
+    message.append("the sound file '")
+        .append(sound.path())
+        .append("' has ")
+        .append(loop_problem_text(problem));
+    sink.report(Severity::warning, position, message.view());
 }
 
 std::expected<void, Error> EventStore::read_markers(std::string_view bytes,
@@ -1337,19 +1591,19 @@ void EventStore::clear_sound(Sound& sound) const noexcept {
 
 void EventStore::destroy_sound(Sound* sound) noexcept {
     clear_sound(*sound);
-    release_text(sound->key);
+    sound->key.release(allocator_);
     allocator_.destroy(sound, RKAU_MEMORY_TAG_SOUND);
 }
 
 std::expected<Sound*, Error> EventStore::make_sound(std::string_view key, Sound&& sound) noexcept {
-    std::expected<OwnedText, Error> owned_key = copy_text(key);
+    std::expected<OwnedText, Error> owned_key = OwnedText::copy(allocator_, key);
     if (!owned_key) {
         return std::unexpected(owned_key.error());
     }
     const std::expected<Sound*, Error> made =
         allocator_.create<Sound>(RKAU_MEMORY_TAG_SOUND, std::move(sound));
     if (!made) {
-        release_text(*owned_key);
+        owned_key->release(allocator_);
         return made;
     }
     (*made)->key = *owned_key;
@@ -1381,29 +1635,9 @@ std::expected<Event*, Error> EventStore::event(std::uint32_t event_id) noexcept 
     return &events_[event_id - 1];
 }
 
-std::expected<OwnedText, Error> EventStore::copy_text(std::string_view text) const noexcept {
-    if (text.empty()) {
-        return OwnedText{};
-    }
-    const std::expected<char*, Error> memory =
-        allocator_.allocate_array<char>(text.size(), RKAU_MEMORY_TAG_EVENT);
-    if (!memory) {
-        return std::unexpected(memory.error());
-    }
-    std::memcpy(*memory, text.data(), text.size());
-    return OwnedText{.data = *memory, .size = text.size()};
-}
-
-void EventStore::release_text(OwnedText& text) const noexcept {
-    if (text.data != nullptr) {
-        allocator_.deallocate_array(text.data, text.size, RKAU_MEMORY_TAG_EVENT);
-        text = OwnedText{};
-    }
-}
-
 void EventStore::release_texts(Event& event) const noexcept {
-    release_text(event.name);
-    release_text(event.bus_name);
+    event.name.release(allocator_);
+    event.bus_name.release(allocator_);
 }
 
 } // namespace rakit::audio

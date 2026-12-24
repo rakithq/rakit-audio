@@ -24,8 +24,8 @@
 
 static const double pi = 3.14159265358979323846;
 
-static const char* const meter_bus_names[ROOM_METERS] = {"master", "music",  "game", "steps",
-                                                         "world",  "dialog", "hall", "ui"};
+static const char* const meter_bus_names[ROOM_METERS] = {
+    "master", "music", "game", "steps", "world", "dialog", "hall", "cards", "ui"};
 
 /* The buses of the Volume panel and the names of their values in room.html. */
 static const struct {
@@ -200,8 +200,13 @@ int room_start(room_state* room, rkau_context* audio) {
          find_surface(room, "stone", &room->stone_value) &&
          find_surface(room, "grass", &room->grass_value);
     ok = ok && find_bus(room, "game", &room->game_bus) &&
+         find_bus(room, "dialog", &room->dialog_bus) &&
          find_snapshot(room, "pause", &room->pause_snapshot) &&
          find_snapshot(room, "hall", &room->hall_snapshot);
+    if (ok && !music_tab_start(&room->tab, audio)) {
+        write_log(room, "events.toml does not have all of the music and the card sounds");
+        ok = 0;
+    }
     if (ok) {
         /* The listener stands at 0,0,0 and looks to -Z, with +Y up: the top
          * view of room.html shows -Z up and +X right. */
@@ -244,6 +249,39 @@ static void play_line(void* user_data, const rkui_call* call) {
     do_action((room_state*)user_data, ROOM_PLAY_LINE);
 }
 
+static void show_tab(void* user_data, const rkui_call* call) {
+    if (call->argument_count == 1 && call->arguments[0].type == RKUI_VALUE_STRING) {
+        const bool music =
+            is_text(call->arguments[0].string, call->arguments[0].string_length, "music");
+        do_action((room_state*)user_data, music ? ROOM_SHOW_MUSIC : ROOM_SHOW_SOUNDS);
+    }
+}
+
+static void play_section(void* user_data, const rkui_call* call) {
+    if (call->argument_count == 1 && call->arguments[0].type == RKUI_VALUE_STRING) {
+        const music_section section =
+            music_tab_find_section(call->arguments[0].string, call->arguments[0].string_length);
+        if (section != MUSIC_SECTIONS) {
+            do_action((room_state*)user_data, (room_action)(ROOM_MUSIC_CALM + (int)section));
+        }
+    }
+}
+
+static void stop_section(void* user_data, const rkui_call* call) {
+    (void)call;
+    do_action((room_state*)user_data, ROOM_MUSIC_STOP);
+}
+
+static void toggle_calibration(void* user_data, const rkui_call* call) {
+    (void)call;
+    do_action((room_state*)user_data, ROOM_TOGGLE_CALIBRATION);
+}
+
+static void reset_correction(void* user_data, const rkui_call* call) {
+    (void)call;
+    do_action((room_state*)user_data, ROOM_RESET_CORRECTION);
+}
+
 static void set_surface(void* user_data, const rkui_call* call) {
     room_state* room = user_data;
     if (call->argument_count != 1 || call->arguments[0].type != RKUI_VALUE_STRING) {
@@ -257,10 +295,39 @@ static void set_surface(void* user_data, const rkui_call* call) {
     }
 }
 
+/* Plays a section of the interactive music. The music loop of the Sounds tab
+ * stops: the two would play over each other. */
+static void play_interactive_music(room_state* room, music_section section) {
+    room->music_on = false;
+    music_tab_play(&room->tab, section);
+}
+
+/* Opens or closes the calibration. The music loop is silent while it is
+ * open, so that the player hears only the metronome. */
+static void toggle_calibration_screen(room_state* room) {
+    if (room->tab.calibrating) {
+        music_tab_close_calibration(&room->tab);
+        room->music_on = room->music_after;
+    } else {
+        room->music_after = room->music_on;
+        room->music_on = false;
+        room->music_page = true;
+        music_tab_open_calibration(&room->tab);
+    }
+}
+
 void room_do(room_state* room, room_action action) {
+    /* The calibration is over the page: the other controls wait. */
+    if (room->tab.calibrating && action != ROOM_PRESS_BEAT && action != ROOM_TOGGLE_CALIBRATION &&
+        action != ROOM_RESET_CORRECTION) {
+        return;
+    }
     switch (action) {
     case ROOM_TOGGLE_MUSIC:
         room->music_on = !room->music_on;
+        if (room->music_on) {
+            music_tab_stop(&room->tab);
+        }
         break;
     case ROOM_TOGGLE_PAUSE:
         room->paused = !room->paused;
@@ -314,6 +381,38 @@ void room_do(room_state* room, room_action action) {
         write_log(room, "dialog: play the line");
         break;
     }
+    case ROOM_SWITCH_TAB:
+        room->music_page = !room->music_page;
+        break;
+    case ROOM_SHOW_SOUNDS:
+        room->music_page = false;
+        break;
+    case ROOM_SHOW_MUSIC:
+        room->music_page = true;
+        break;
+    case ROOM_MUSIC_CALM:
+    case ROOM_MUSIC_BATTLE:
+    case ROOM_MUSIC_VICTORY:
+        play_interactive_music(room, (music_section)(action - ROOM_MUSIC_CALM));
+        break;
+    case ROOM_MUSIC_STOP:
+        music_tab_stop(&room->tab);
+        break;
+    case ROOM_LESS_INTENSITY:
+        music_tab_move_intensity(&room->tab, -10.0);
+        break;
+    case ROOM_MORE_INTENSITY:
+        music_tab_move_intensity(&room->tab, 10.0);
+        break;
+    case ROOM_PRESS_BEAT:
+        music_tab_press(&room->tab, room->press_time);
+        break;
+    case ROOM_TOGGLE_CALIBRATION:
+        toggle_calibration_screen(room);
+        break;
+    case ROOM_RESET_CORRECTION:
+        music_tab_reset_correction(&room->tab);
+        break;
     }
 }
 
@@ -330,6 +429,12 @@ static void apply_volume(room_state* room, room_volume* volume) {
      * 12 dB quieter. */
     check(room, rkau_bus_set_volume(room->audio, volume->bus, (float)(position * position)),
           "set a player volume");
+}
+
+/* The game waits in a pause, and while the calibration is open: the player must
+ * hear the metronome well. */
+static bool game_waits(const room_state* room) {
+    return room->paused || room->tab.calibrating;
 }
 
 /* Plays or stops the music, sets the volumes, pauses the game and turns the
@@ -369,10 +474,20 @@ static void apply_controls(room_state* room) {
         }
         write_log(room, room->music_on ? "music: on" : "music: off");
     }
+    if (game_waits(room) != room->game_waits_applied) {
+        room->game_waits_applied = game_waits(room);
+        check(room,
+              rkau_bus_set_paused(room->audio, room->game_bus, room->game_waits_applied ? 1u : 0u),
+              "pause the game bus");
+    }
+    if (room->tab.calibrating != room->dialog_waits_applied) {
+        room->dialog_waits_applied = room->tab.calibrating;
+        check(room,
+              rkau_bus_set_paused(room->audio, room->dialog_bus, room->tab.calibrating ? 1u : 0u),
+              "pause the dialog bus");
+    }
     if (room->paused != room->paused_applied) {
         room->paused_applied = room->paused;
-        check(room, rkau_bus_set_paused(room->audio, room->game_bus, room->paused ? 1u : 0u),
-              "pause the game bus");
         check(room,
               rkau_snapshot_set_active(room->audio, room->pause_snapshot, room->paused ? 1u : 0u),
               "pause snapshot");
@@ -640,19 +755,33 @@ static void read_debug_data(room_state* room) {
     read_memory(room);
 }
 
+/* Adds the failed calls of the Music tab to the ones of the room. */
+static void count_tab_failures(room_state* room) {
+    char text[96];
+    if (room->tab.failures != 0) {
+        snprintf(text, sizeof(text), "Music tab: cannot %s", room->tab.failed_call);
+        write_log(room, text);
+        room->failures += room->tab.failures;
+        room->tab.failures = 0;
+    }
+}
+
 void room_update(room_state* room, float delta_time) {
     const double dt = delta_time > 0.0f ? (double)delta_time : 0.0;
     size_t index;
     apply_controls(room);
-    /* A paused game does not walk or move: its sounds wait on the paused
+    /* A game that waits does not walk or move: its sounds wait on the paused
      * bus. */
-    if (!room->paused) {
+    if (!game_waits(room)) {
         walk(room, dt);
         fly(room, dt);
     } else {
         fly(room, 0.0);
     }
+    music_tab_apply(&room->tab);
     check(room, rkau_context_update(room->audio, delta_time), "rkau_context_update");
+    music_tab_read_beat(&room->tab, room->clock.now(room->clock.user_data));
+    count_tab_failures(room);
     room->debug_wait -= dt;
     if (room->debug_wait <= 0.0) {
         room->debug_wait = DEBUG_INTERVAL;
@@ -667,6 +796,16 @@ void room_update(room_state* room, float delta_time) {
 
 /* ---- The sounds of the UI ---- */
 
+/* Keeps the name of a UI sound that played for the tour, and logs it. */
+static void note_ui_sound(room_state* room, const char* name, int length) {
+    char text[80];
+    const size_t used = strlen(room->ui_sounds);
+    snprintf(room->ui_sounds + used, sizeof(room->ui_sounds) - used, "%s%.*s", used == 0 ? "" : " ",
+             length, name);
+    snprintf(text, sizeof(text), "ui sound: %.*s", length, name);
+    write_log(room, text);
+}
+
 /* Rakit UI only gives the name of a sound. The room finds the event of that
  * name at each sound, so a saved events.toml can add or remove events. An
  * input gives a few sounds at most, so the search costs nothing that a player
@@ -676,13 +815,17 @@ void room_play_ui_sound(void* user_data, const rkui_sound* sound) {
     rkau_event_id event = 0;
     char text[160];
     char source[80];
-    size_t used;
     /* A name of more than 60 bytes is cut in the panel and the log, but not
      * inside a UTF-8 character: the bytes 10xxxxxx continue one. */
     int shown = sound->name_length < 60 ? (int)sound->name_length : 60;
     while (shown > 0 && (size_t)shown < sound->name_length &&
            ((unsigned char)sound->name[shown] & 0xC0u) == 0x80u) {
         --shown;
+    }
+    if (is_text(sound->name, sound->name_length, ROOM_BEAT_PRESS)) {
+        room_do(room, ROOM_PRESS_BEAT);
+        note_ui_sound(room, sound->name, shown);
+        return;
     }
     if (rkau_event_find(room->audio, sound->name, sound->name_length, &event) != RKAU_OK) {
         snprintf(text, sizeof(text),
@@ -696,11 +839,7 @@ void room_play_ui_sound(void* user_data, const rkui_sound* sound) {
         return;
     }
     check(room, rkau_event_play(room->audio, event, NULL), "play a UI sound");
-    used = strlen(room->ui_sounds);
-    snprintf(room->ui_sounds + used, sizeof(room->ui_sounds) - used, "%s%.*s", used == 0 ? "" : " ",
-             shown, sound->name);
-    snprintf(text, sizeof(text), "ui sound: %.*s", shown, sound->name);
-    write_log(room, text);
+    note_ui_sound(room, sound->name, shown);
 }
 
 /* ---- Notifications and files ---- */
@@ -784,9 +923,9 @@ void room_show_problem(room_state* room, const char* source, size_t source_lengt
 
 void room_show_reload(room_state* room, const char* source, size_t source_length, int loaded) {
     char quoted[100];
+    const bool is_events = is_text(source, source_length, "events.toml");
     /* Only these files can fix the name of a UI sound. */
-    const bool has_ui_sounds = is_text(source, source_length, "events.toml") ||
-                               is_text(source, source_length, ROOM_UI_FILES);
+    const bool has_ui_sounds = is_events || is_text(source, source_length, ROOM_UI_FILES);
     size_t index;
     snprintf(room->reload_status, sizeof(room->reload_status), "%s %.*s",
              loaded ? "Loaded again:" : "Kept the old data of", (int)source_length, source);
@@ -802,9 +941,14 @@ void room_show_reload(room_state* room, const char* source, size_t source_length
          * the load did not fix it. */
         const bool of_ui_sound =
             strncmp(slot->source, ui_sound_source, sizeof(ui_sound_source) - 1) == 0;
-        const bool fixed = of_ui_sound
-                               ? has_ui_sounds
-                               : !slot->fresh && (same || strstr(slot->text, quoted) != NULL);
+        /* A sound file can have the wrong length for the bars of its section.
+         * events.toml has the number of the bars, so a load of it can fix the
+         * problem. When it does not, the next start of the section reports it
+         * again. */
+        const bool of_bars = is_events && strstr(slot->text, "the bars of its section") != NULL;
+        const bool fixed =
+            of_ui_sound ? has_ui_sounds
+                        : !slot->fresh && (same || of_bars || strstr(slot->text, quoted) != NULL);
         if (loaded && slot->used && fixed) {
             slot->used = false;
         }
@@ -862,6 +1006,38 @@ static void bind_meter(void* user_data, uint32_t index, rkui_item* item) {
     bind_item(item, "text", RKUI_BINDING_STRING, meter->text);
 }
 
+static uint32_t lamp_count(void* user_data) {
+    return ((const room_state*)user_data)->tab.lamp_count;
+}
+
+static void bind_lamp(void* user_data, uint32_t index, rkui_item* item) {
+    const music_lamp* lamp = &((const room_state*)user_data)->tab.lamps[index];
+    bind_item(item, "number", RKUI_BINDING_INT32, &lamp->number);
+    bind_item(item, "lit", RKUI_BINDING_BOOLEAN, &lamp->lit);
+    bind_item(item, "size", RKUI_BINDING_DOUBLE, &lamp->size);
+    bind_item(item, "glow", RKUI_BINDING_DOUBLE, &lamp->glow);
+}
+
+static uint32_t hit_count(void* user_data) {
+    return ((const room_state*)user_data)->tab.hit_count;
+}
+
+static void bind_hit(void* user_data, uint32_t index, rkui_item* item) {
+    const music_hit* hit = &((const room_state*)user_data)->tab.hits[index];
+    bind_item(item, "place", RKUI_BINDING_DOUBLE, &hit->place);
+    bind_item(item, "last", RKUI_BINDING_BOOLEAN, &hit->last);
+}
+
+static uint32_t tap_count(void* user_data) {
+    (void)user_data;
+    return MUSIC_TAB_TAPS;
+}
+
+static void bind_tap(void* user_data, uint32_t index, rkui_item* item) {
+    bind_item(item, "done", RKUI_BINDING_BOOLEAN,
+              &((const room_state*)user_data)->tab.tap_done[index]);
+}
+
 static int bind_list(rkui_context* ui, rkui_model model, const char* name, room_state* room,
                      uint32_t (*count)(void*), void (*bind)(void*, uint32_t, rkui_item*)) {
     rkui_binding binding;
@@ -874,6 +1050,41 @@ static int bind_list(rkui_context* ui, rkui_model model, const char* name, room_
     return rkui_model_bind(ui, model, name, strlen(name), &binding) == RKUI_OK;
 }
 
+/* The values of the Music tab. */
+static int bind_music_tab(room_state* room, rkui_context* ui, rkui_model model) {
+    const music_tab* tab = &room->tab;
+    const struct {
+        const char* name;
+        rkui_binding_type type;
+        const void* data;
+        uint32_t flags;
+    } values[] = {
+        {"music_page", RKUI_BINDING_BOOLEAN, &room->music_page, 0},
+        {"intensity", RKUI_BINDING_DOUBLE, &tab->intensity, RKUI_BINDING_WRITABLE},
+        {"section", RKUI_BINDING_STRING, tab->section, 0},
+        {"next_section", RKUI_BINDING_STRING, tab->next_section, 0},
+        {"place_text", RKUI_BINDING_STRING, tab->place_text, 0},
+        {"next_text", RKUI_BINDING_STRING, tab->next_text, 0},
+        {"verdict", RKUI_BINDING_STRING, tab->verdict, 0},
+        {"timing_text", RKUI_BINDING_STRING, tab->timing_text, 0},
+        {"on_beat", RKUI_BINDING_BOOLEAN, &tab->on_beat, 0},
+        {"combo", RKUI_BINDING_INT32, &tab->combo, 0},
+        {"calibrating", RKUI_BINDING_BOOLEAN, &tab->calibrating, 0},
+        {"calibrated", RKUI_BINDING_BOOLEAN, &tab->calibrated, 0},
+        {"tap_count", RKUI_BINDING_INT32, &tab->tap_count, 0},
+        {"correction_text", RKUI_BINDING_STRING, tab->correction_text, 0},
+    };
+    size_t index;
+    int ok = 1;
+    for (index = 0; index < sizeof(values) / sizeof(values[0]); ++index) {
+        ok = ok && bind_value(ui, model, values[index].name, values[index].type, values[index].data,
+                              values[index].flags);
+    }
+    ok = ok && bind_list(ui, model, "lamps", room, lamp_count, bind_lamp);
+    ok = ok && bind_list(ui, model, "hits", room, hit_count, bind_hit);
+    return ok && bind_list(ui, model, "taps", room, tap_count, bind_tap);
+}
+
 int room_attach_ui(room_state* room, rkui_context* ui) {
     static const struct {
         const char* name;
@@ -882,6 +1093,11 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
         {"toggle_music", toggle_music},
         {"set_surface", set_surface},
         {"play_line", play_line},
+        {"show_tab", show_tab},
+        {"play_section", play_section},
+        {"stop_section", stop_section},
+        {"toggle_calibration", toggle_calibration},
+        {"reset_correction", reset_correction},
     };
     const uint32_t writable = RKUI_BINDING_WRITABLE;
     rkui_model model = 0;
@@ -924,6 +1140,7 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
     ok = ok && bind_value(ui, model, "counter_text", RKUI_BINDING_STRING, room->counter_text, 0);
     ok =
         ok && bind_value(ui, model, "live_instances", RKUI_BINDING_INT32, &room->live_instances, 0);
+    ok = ok && bind_music_tab(room, ui, model);
     ok = ok && bind_list(ui, model, "voices", room, voice_count, bind_voice);
     ok = ok && bind_list(ui, model, "meters", room, meter_count, bind_meter);
     return ok;

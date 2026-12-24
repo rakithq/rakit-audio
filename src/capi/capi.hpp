@@ -6,6 +6,9 @@
 #include "core/instance_pool.hpp"
 #include "rakit_audio.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <utility>
 
 namespace rakit::audio::capi {
@@ -66,6 +69,34 @@ inline rkau_instance_state to_state(InstanceState state) noexcept {
         return RKAU_INSTANCE_STATE_STOPPING;
     }
     return RKAU_INSTANCE_STATE_ENDED;
+}
+
+// Writes the output struct `out` of the host: checks its struct_size, then
+// lets `fill(values)` set the values and give the result. On failure, all
+// fields after struct_size are zero (docs/c-api-rules.md, rule 5.2). Writes
+// only the fields that the struct of the host has (rule 4.3): with a bad
+// struct_size, the bytes that both it and the struct of the library cover.
+template <class Out, class Fill>
+rkau_result write_output(Out* out, std::size_t first_size, const Fill& fill) noexcept {
+    if (out == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    if (out->struct_size < first_size || out->struct_size > sizeof(Out)) {
+        constexpr std::size_t fields = sizeof(out->struct_size);
+        const std::size_t covered = std::min<std::size_t>(out->struct_size, sizeof(Out));
+        if (covered > fields) {
+            std::memset(reinterpret_cast<unsigned char*>(out) + fields, 0, covered - fields);
+        }
+        return RKAU_ERROR_INVALID_STRUCT_SIZE;
+    }
+    Out values{};
+    const rkau_result result = fill(values);
+    if (result != RKAU_OK) {
+        values = Out{};
+    }
+    values.struct_size = out->struct_size;
+    std::memcpy(out, &values, out->struct_size);
+    return result;
 }
 
 } // namespace rakit::audio::capi

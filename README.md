@@ -10,11 +10,11 @@ mixer and data-driven sound events: a sound designer writes the events and the
 mix in TOML files, and the game plays an event by name. A change to a TOML
 file applies while the game runs (hot reload).
 
-> **Status: 0.3.0.** Milestone 1 (the sound test room) is done. Before 1.0,
-> each minor version can break the API. See [CHANGELOG.md](CHANGELOG.md) for
-> the changes in each release and
-> [docs/specs/m1-sound-test-room.md](docs/specs/m1-sound-test-room.md) for
-> milestone 1.
+> **Status: 0.4.0.** Milestone 1 (the sound test room) and milestone 2
+> (interactive music) are done. Before 1.0, each minor version can break the
+> API. See [CHANGELOG.md](CHANGELOG.md) for the changes in each release, and
+> the specs of [milestone 1](docs/specs/m1-sound-test-room.md) and
+> [milestone 2](docs/specs/m2-interactive-music.md).
 
 ## Documentation
 
@@ -107,8 +107,9 @@ parts of the library in one window, with on-screen controls from
 context: streamed music with a pause snapshot, footsteps with surface and
 speed parameters, a 3D source with Doppler, volume sliders for the player, a
 hall reverb, dialog that ducks the music and shows subtitles from markers,
-controls that play sound events, and hot reload. The `samples` preset builds it too (`RAKIT_AUDIO_BUILD_ROOM`,
-which downloads Rakit UI):
+controls that play sound events, hot reload, and interactive music with a card
+to play on the beat. The `samples` preset builds it too
+(`RAKIT_AUDIO_BUILD_ROOM`, which downloads Rakit UI):
 
 ```sh
 build/samples/samples/room/room

@@ -33,8 +33,8 @@ most important ones for a game:
   it. A field that stays zero gets its default.
 - All strings have a length and no terminating zero. They are UTF-8.
 - Ids (`rkau_event_id`, `rkau_param_id`, `rkau_bus_id`,
-  `rkau_snapshot_id`) and handles (`rkau_instance`) are never 0. Find each
-  id once, not in each frame.
+  `rkau_snapshot_id`, `rkau_music_id`, `rkau_music_section_id`) and handles
+  (`rkau_instance`) are never 0. Find each id once, not in each frame.
 - A context has two thread roles: the game thread calls the functions, and
   the audio thread calls only `rkau_context_render`. See [threads](threads.md).
 - The library gets all memory from the allocator of the game, reads all
@@ -167,6 +167,7 @@ fields that a game sets most:
 | `max_instances` | The most instances, with a voice or virtual. | 256 |
 | `random_seed` | The seed of the random values. | A fixed seed. |
 | `speed_of_sound` | For the Doppler pitch, in game units per second. | 343 |
+| `clock` | The clock of the input events, for [the beat of the music](#the-beat). | No beat. |
 
 The other fields set the sizes of the command queue, the streams, the Ogg
 Vorbis decoders and the marker queue; the header tells each one.
@@ -193,6 +194,7 @@ Vorbis decoders and the marker queue; the header tells each one.
     desc.streams.close = stream_close;
     desc.max_voices = 32;
     desc.random_seed = 7;
+    check(rkau_desktop_clock_get(&desc.clock), "rkau_desktop_clock_get");
 
     rkau_context* context = NULL;
     check(rkau_context_create(&desc, &context), "rkau_context_create");
@@ -215,6 +217,8 @@ its calls of `rkau_context_render` and the stream reads are complete:
 the mix first. Then find each name once:
 
 - `rkau_event_find`: a sound event.
+- `rkau_music_find`: a piece of music, and `rkau_music_find_section`: one of
+  its sections.
 - `rkau_param_find`: a game parameter, and `rkau_param_find_value`: the
   number of a value name of a named parameter.
 - `rkau_bus_find`: a bus. The master bus has an id also with no mix.
@@ -235,13 +239,19 @@ the mix first. Then find each name once:
     FIND(rkau_event_find, context, "alarm", &alarm);
     FIND(rkau_event_find, context, "music", &music);
     FIND(rkau_event_find, context, "line", &line);
+    rkau_music_id fight = 0;
+    rkau_music_section_id battle = 0;
+    FIND(rkau_music_find, context, "fight", &fight);
+    check(rkau_music_find_section(context, fight, "battle", 6, &battle), "battle");
     rkau_param_id surface = 0;
     rkau_param_id speed = 0;
     rkau_param_id rpm = 0;
+    rkau_param_id danger = 0;
     uint32_t grass = 0;
     FIND(rkau_param_find, context, "surface", &surface);
     FIND(rkau_param_find, context, "speed", &speed);
     FIND(rkau_param_find, context, "rpm", &rpm);
+    FIND(rkau_param_find, context, "danger", &danger);
     check(rkau_param_find_value(context, surface, "grass", 5, &grass), "grass");
     rkau_bus_id master = 0;
     rkau_bus_id game = 0;
@@ -257,8 +267,10 @@ diagnostics callback tells where the error is.
 ## Play sounds
 
 `rkau_event_play` plays a new instance of an event, and gives its handle.
-The sound starts at the next `rkau_context_update`. Give null for the handle
-when the game does not need it.
+The sound starts at the next `rkau_context_update`, or at the next bar or beat
+of the music when the event has the key
+[`start_at`](event-files.md#start_at). Give null for the handle when the game
+does not need it.
 
 `rkau_event_set_param` sets the start value of a game parameter for the next
 plays of an event, and `rkau_instance_set_param` sets the value of one
@@ -312,7 +324,7 @@ knows it:
 
 | State | What it means |
 | --- | --- |
-| `RKAU_INSTANCE_STATE_PLAYING` | It plays with a voice, or starts at the next update. |
+| `RKAU_INSTANCE_STATE_PLAYING` | It plays with a voice, or starts at the next update or at a beat of the music ([`start_at`](event-files.md#start_at)). |
 | `RKAU_INSTANCE_STATE_VIRTUAL` | It plays with no voice: it makes no sound, but its play position moves on. In a pause of the instance or its bus, the position waits. |
 | `RKAU_INSTANCE_STATE_STOPPING` | It fades out after a stop. |
 | `RKAU_INSTANCE_STATE_ENDED` | It ended. Its handle is stale: other functions give `RKAU_ERROR_STALE_HANDLE` for it. |
@@ -336,6 +348,10 @@ the load of a saved game:
     double music_position = 0.0;
     check(rkau_instance_get_play_position(context, music_sound, &music_position), "position");
     check(rkau_instance_stop(context, music_sound, 1.0f), "stop music");
+```
+
+<!-- example: tests/docs/guide.c#position-back -->
+```c
     /* After the fight: */
     check(rkau_event_play_at(context, music, music_position, &music_sound), "music again");
 ```
@@ -363,6 +379,165 @@ whether the loop ends at the end of its pass or at once
 The sound still plays until its ending is over: a stop fades it out, and it
 counts for the `max_instances` of its event. A paused sound leaves its loop
 after the resume. The call does nothing for a sound with no loop.
+
+## Music
+
+A [piece of music](event-files.md#music) has sections, for example "calm" and
+"battle", and each section has layers that play together
+([adr/0027-interactive-music.md](adr/0027-interactive-music.md)).
+`rkau_music_play` plays one section, `rkau_music_set_param` sets a value that
+its layers follow, and `rkau_music_stop` fades the music out:
+
+<!-- example: tests/docs/guide.c#music -->
+```c
+    /* The fight has its own music, which starts with its section "calm". */
+    check(rkau_music_play(context, fight, 0), "fight music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The first enemy attacks. The music changes at the next bar line: */
+    check(rkau_music_play(context, fight, battle), "battle music");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight gets harder, and the drums come in: */
+    check(rkau_music_set_param(context, fight, danger, 0.8f), "danger");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* The fight is over: */
+    check(rkau_music_stop(context, 2.0f), "stop fight music");
+```
+
+A context plays one section at a time, which repeats after its number of bars.
+The first section starts as soon as its files are ready. Each other one starts
+on the exact frame that its key
+[`change_at`](event-files.md#changes-between-sections) tells, for example the
+next bar line, and the old section fades out under it. All layers of a section
+start on the same frame. The game thread does not need to be in time: the
+mixer finds the bar line itself. When the files are not ready at the bar line,
+the old section plays on up to the next one. Only a section with `loop = false`
+does not: the music is then silent after its end, up to the start of the new
+section.
+
+The last call wins, so the game can call `rkau_music_play` in each frame with
+the section that it wants now. A call for the section that plays takes back a
+change that did not come yet, and does nothing else. Ask only one time for a
+section that plays once (`loop = false` or `next`), such as a victory section:
+after its end, a call starts it again.
+
+`rkau_music_set_param` sets a game parameter of a piece
+([layers that follow the game](event-files.md#layers-that-follow-the-game)).
+The value belongs to the piece and not to a play: it stays when the music goes
+to another section, stops or starts again. While the player hears the piece,
+the value moves over its `smoothing` time, and else it is there at once. So a
+game can set the danger before the fight starts, and in each frame after it.
+
+The layers use instances, voices, streams and decoders of the pools of the
+context. They always keep their voices, and `rkau_music_play` gives
+`RKAU_ERROR_POOL_FULL` when the pools do not have room for all layers: the
+music that plays goes on, and a section that waited does not start. When music
+that fades out takes the room, the call gives `RKAU_OK`, and the section waits
+for it. A sound that starts in that time can take the room first, and then the
+section waits for that sound too. During a change, the old and the new section
+both use the pools: two sections with 8 stream layers each need all 16 streams
+of the default settings. A piece that needs more streams than the context has
+gives a warning when its event file loads.
+
+The music gives no notifications. A pause of its bus and `rkau_bus_stop_all`
+work for it as for all sounds.
+
+### The beat
+
+`rkau_music_get_beat` tells where the music is that the player hears at a time:
+the section, the bar, the beat, and the time from the nearest beat. A game can
+give more points for a button press on the beat, or let a light pulse with the
+music.
+
+The game gives the context a clock (`rkau_context_desc.clock`), and then asks
+with times of the same clock. Take the clock that gives the times of the input
+events: for SDL3, it is the one from `rkau_sdl3_get_clock`. Give the time of the
+event (`event.gbutton.timestamp`), and not the time at which the game reads it,
+which is some milliseconds later:
+
+<!-- example: tests/docs/guide.c#beat -->
+```c
+/* True when the player pressed a button on the beat: at most 80 ms before or
+ * after it. `press_time` is the time of the input event. */
+static bool is_on_beat(const rkau_context* context, uint64_t press_time) {
+    rkau_music_beat beat;
+    memset(&beat, 0, sizeof(beat));
+    beat.struct_size = sizeof(beat);
+    check(rkau_music_get_beat(context, press_time, &beat), "rkau_music_get_beat");
+    return beat.is_playing != 0 && fabs(beat.seconds_from_beat) <= 0.08;
+}
+```
+
+For a picture that moves with the music, give the time of now and use
+`beat_fraction`, which goes from 0 to 1 in each beat. `next_section` tells which
+section comes next, so a game can show a change before the player hears it. In a
+pause of its bus the music waits, and the beat too: `is_playing` is 0, and the
+other fields keep the place. With no clock, only this function gives an error.
+
+The audio device asks for its frames a little early or late. The library takes
+the average of these times, so the beat moves smoothly. When calls of
+`rkau_context_render` for 10 ms or more come up to 10 ms early or late, spread
+evenly, the beat is less than 3 ms wrong, from about two seconds after the first
+call on. With smaller calls, one late call makes the ones after it late too. So
+the average is later, by up to 7 ms for calls of 64 frames. This is an even
+delay, and the test of the player below finds it.
+
+After a break of the device, all sound comes later. The library starts a new
+average after two calls when the break is longer than 50 ms, and after 16 calls or
+more when it is shorter. The frames from before the last three breaks keep their
+beat.
+
+The music has no beat before it starts: a press a little before its first beat
+has `is_playing` 0.
+
+### The delay of the output
+
+The player hears a frame some time after `rkau_context_render` made it: the
+device has a buffer, and a TV or wireless headphones add more. The beat is
+only right when the context knows this time. `rkau_context_set_output_delay`
+sets it, from 0 to 1 second. It is the sum of two parts:
+
+- The delay of the device. `rkau_sdl3_device_get_delay` gives an estimate.
+- The correction of the player, for all that the game cannot know. A game where
+  the beat counts needs a small test in its settings.
+
+The steps of such a test:
+
+1. Play a piece of music with a slow and clear beat, for example a click at 75
+   beats per minute. With a faster beat, a long delay can look like the next
+   beat: the test can find a delay of up to half a beat, which is 0.4 seconds
+   here.
+2. Set the delay of the device, or the one from the last test.
+3. Ask the player to listen, to not look at the screen, and to press a button on
+   each beat, 8 times or more. More presses give a better value.
+4. For each press, keep the `seconds_from_beat` of its time.
+5. Add the middle one of these values to the delay. The middle value is better
+   than the average, because one missed beat does not change it.
+6. Save the difference between the result and the delay of the device in the
+   settings of the game. The library does not save it.
+
+<!-- example: tests/docs/guide.c#calibration -->
+```c
+static int compare_seconds(const void* first, const void* second) {
+    const double a = *(const double*)first;
+    const double b = *(const double*)second;
+    return (a > b) - (a < b);
+}
+
+/* Gives the output delay after the test: `delay` is the one during the test,
+ * and `presses` has the seconds_from_beat of each press. */
+static float corrected_delay(float delay, double* presses, size_t count) {
+    qsort(presses, count, sizeof(presses[0]), compare_seconds);
+    const float corrected = delay + (float)presses[count / 2];
+    return fminf(fmaxf(corrected, 0.0f), RKAU_MAX_OUTPUT_DELAY);
+}
+```
+
+The correction also has the delay of the button itself, for example of a
+wireless controller, so the same value is right for the presses in the game. It
+is a little wrong for a light on the screen, which has no button.
+
+The Music tab of the [sound test room](../samples/room/README.md#the-music-tab)
+has such a test, with lights and a card that use the result.
 
 ## Notifications
 
@@ -671,8 +846,8 @@ get functions read the last complete window:
 
 - `rkau_debug_get_render_times`: the time of the render calls, and the load
   (1 means that the render takes all of the real time).
-- `rkau_debug_get_voices`: one row for each live instance, with its event,
-  bus, state, loudness and play position.
+- `rkau_debug_get_voices`: one row for each live instance and each layer of
+  the music, with its event or piece of music, bus, state, loudness and play position.
 - `rkau_debug_get_bus_levels`: the peak and RMS level of each channel of a
   bus, and its player volume.
 - `rkau_debug_get_memory`: the memory of the context with one memory tag.
@@ -752,5 +927,10 @@ device of SDL3. The game calls `SDL_Init` with `SDL_INIT_AUDIO` first.
   default device changes, for example to headphones, the sound moves there.
 - `rkau_sdl3_device_close` stops and closes the device. Call it before
   `rkau_context_destroy`.
+- `rkau_sdl3_get_clock` gives the clock of the input events of SDL3, for
+  `rkau_context_desc.clock` ([the beat](#the-beat)).
+- `rkau_sdl3_device_get_delay` gives an estimate of the delay of the device, for
+  `rkau_context_set_output_delay`. It is the time of one buffer: SDL3 does not
+  know what the system adds after it.
 
 [Getting started](getting-started.md#the-first-sound) has a full program.

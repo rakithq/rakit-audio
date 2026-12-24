@@ -15,7 +15,7 @@ FetchContent_Declare(rakit_ui
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
 
-add_executable(room main.c room.c)
+add_executable(room main.c room.c music_tab.c)
 target_link_libraries(room PRIVATE
     rakit::audio rakit::audio_desktop rakit::audio_sdl3
     rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu SDL3::SDL3)
@@ -34,6 +34,10 @@ set(_room_sounds
     drone.ogg
     dialog.wav
     ui_hover.ogg ui_move.ogg ui_press.ogg ui_tick.ogg ui_toggle.ogg
+    calm_pads.ogg calm_melody.ogg
+    battle_drums.ogg battle_bass.ogg battle_strings.ogg battle_lead.ogg
+    victory.ogg metronome.ogg
+    card_play.ogg card_good.ogg card_perfect.ogg card_miss.ogg
     CREDITS.txt)
 list(TRANSFORM _room_sounds PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/sounds/")
 set(_room_fonts NotoSans-Regular.ttf NotoSans-Bold.ttf OFL.txt)
@@ -57,10 +61,7 @@ room_copy_files(room_files "$<TARGET_FILE_DIR:room>")
 rakit_audio_copy_sdl3_library(room)
 
 # The tour of --auto with the dummy audio driver of SDL3: it needs no audio
-# device, no display and no GPU. It fails on an error or a warning in a file,
-# a file that it cannot read, a failed call, a dialog line with no subtitle, a
-# control that does not play its sounds or a volume range that does not set the
-# player volume of its bus.
+# device, no display and no GPU. README.md has the list of what it checks.
 if(RAKIT_AUDIO_BUILD_TESTS)
     add_test(NAME room_auto COMMAND room --auto)
     set_tests_properties(room_auto PROPERTIES
@@ -87,16 +88,28 @@ if(RAKIT_AUDIO_BUILD_TESTS)
 
     # The problems of the hot reload panel, with no audio device and no
     # window: room.c has no SDL code.
-    add_executable(room_problems_test problems_test.c room.c)
+    add_executable(room_problems_test problems_test.c room.c music_tab.c)
     target_link_libraries(room_problems_test PRIVATE rakit::audio rakit::ui)
     set_target_properties(room_problems_test PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME room_problems COMMAND room_problems_test)
 
     # The link from the UI sounds to the sound events, also with no audio
     # device and no window.
-    add_executable(room_ui_sounds_test ui_sounds_test.c room.c)
+    add_executable(room_ui_sounds_test ui_sounds_test.c room.c music_tab.c)
     target_include_directories(room_ui_sounds_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
     target_link_libraries(room_ui_sounds_test PRIVATE rakit::audio rakit::ui)
     set_target_properties(room_ui_sounds_test PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME room_ui_sounds COMMAND room_ui_sounds_test)
+
+    # The Music tab with the real event and sound files of the room, also with no audio device
+    # and no window: the test renders the sound and moves the clock itself.
+    add_executable(room_music_tab_test music_tab_test.c room.c music_tab.c)
+    target_include_directories(room_music_tab_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
+    target_link_libraries(room_music_tab_test PRIVATE
+        rakit::audio rakit::audio_desktop rakit::ui)
+    # fopen is standard C; MSVC wants fopen_s, which is not.
+    target_compile_definitions(room_music_tab_test PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+    set_target_properties(room_music_tab_test PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME room_music_tab COMMAND room_music_tab_test "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()

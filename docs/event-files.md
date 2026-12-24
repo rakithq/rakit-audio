@@ -2,8 +2,9 @@
 
 An event file tells the library which sound events a game can play, and how
 each one sounds. A sound designer writes it, and the game plays an event by
-its name (`rkau_event_find`, `rkau_event_play`). The game loads each event
-file with `rkau_event_file_load`; a context can load more than one.
+its name (`rkau_event_find`, `rkau_event_play`). It can also have pieces of
+[music](#music). The game loads each event file with `rkau_event_file_load`;
+a context can load more than one.
 
 An event file is a TOML 1.1 file with no dates
 ([adr/0007-event-and-mix-data-in-toml.md](adr/0007-event-and-mix-data-in-toml.md)).
@@ -153,6 +154,7 @@ stops the first one.
 | `pick` | `random`, `random_no_repeat` or `sequence`. | `random` |
 | `volume_db` | A number, or a list `[min, max]` for a random value of each play. From -96 to 24. | 0 |
 | `pitch_semitones` | A number, or a list `[min, max]`. From -24 to 24. | 0 |
+| `start_at` | `now`, `bar`, `beat`, `half_beat` or `quarter_beat`: where in the music the sound starts. | `now` |
 | `fade_in` | Seconds, 0 or more. | 0 |
 | `fade_out` | Seconds, 0 or more. | 0 |
 | `loop` | `true` or `false`. | `false` |
@@ -191,6 +193,43 @@ An event with no variant that can play loads and plays no sound.
 A number sets the value. A list `[min, max]` gives each new play a random
 value in the range. The curves of the event add to these values, and each
 sum stays inside the limits of its key.
+
+### `start_at`
+
+A sound on the beat fits the music. With `start_at`, the game plays the event at
+any time, and the sound waits for the next bar, beat, half beat or quarter beat
+of [the music](#music). It starts on the exact frame. When the sample rate of
+the music files is not the one of the output, it can be one frame later (0.02
+milliseconds), together with a new section on the same line.
+
+<!-- example: tests/docs/data/events.toml#accent -->
+```toml
+# A sparkle of a card, always in time with the music.
+[events.card_sparkle]
+sounds = ["sounds/beep.wav"]
+start_at = "half_beat"
+```
+
+- With no music, the sound starts at once. A sound that waits also starts when
+  the music stops or ends. The music plays from the time that its files are
+  ready: a sound that the game plays together with the first section can start
+  before it.
+- The start of a section is a bar line. So a sound that waits starts there too
+  when the music goes to another section.
+- A short time is best for a sound that answers a button: at 120 beats per
+  minute, a sound with `half_beat` waits at most 0.25 seconds, and one with
+  `bar` up to 2 seconds.
+- A stop ends a sound that waits, and the player hears nothing of it. After a
+  pause of the sound, it waits for the first line after the pause.
+- When the bus of the music pauses, a sound on the same bus waits too. A sound
+  on a bus that plays, for example of a pause menu, starts at once.
+- A sound that waits counts for `max_instances`, and it takes its voice before
+  the player hears it, so that it is ready in time. For `stop_quietest` and for
+  the choice of the voices, it is as loud as at its start. So with too few
+  voices, it can take the voice of a less important or a quieter sound while it
+  waits. A sound with `fade_in` starts with no volume, so it takes no voice of
+  another sound with the same priority.
+- A sound that waits ducks no other sound.
 
 ### `fade_in`, `fade_out` and `loop`
 
@@ -337,7 +376,8 @@ events play on the master bus.
 The game parameters of the event, each a table `[events.NAME.params.PARAM]`.
 The game finds a parameter by its name with `rkau_param_find`, and sets it
 for the next plays (`rkau_event_set_param`) or for one instance
-(`rkau_instance_set_param`). One parameter name has one kind in all events.
+(`rkau_instance_set_param`). One parameter name has one kind in all event
+files.
 
 A number parameter has these keys:
 
@@ -415,6 +455,175 @@ inside the inner angle the volume is full, outside the outer angle it is
 The distance and the cone count for `stop_quietest` and for the choice of
 the voices.
 
+## Music
+
+<!-- example: tests/docs/data/events.toml#fight -->
+```toml
+[music.fight]
+bpm = 120
+beats_per_bar = 4
+volume_db = -3
+bus = "music"
+
+# How large the danger is. A change of the full range takes 2 seconds.
+[music.fight.params.danger]
+range = [0, 1]
+smoothing = 2
+
+[music.fight.sections.calm]
+bars = 2
+layers = [
+    { sound = "sounds/fight_strings.wav" },
+]
+
+[music.fight.sections.battle]
+bars = 2
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/fight_strings.wav"
+
+[[music.fight.sections.battle.layers]]
+sound = "sounds/fight_bass.wav"
+volume_db = -2
+
+# The drums come in with the danger.
+[[music.fight.sections.battle.layers]]
+sound = "sounds/fight_drums.wav"
+curves = [
+    { param = "danger", target = "volume_db", points = [[0.2, -96], [0.4, -12], [1, 0]] },
+]
+```
+
+A piece of music is a table in the table `music`: `[music.NAME]`. It has a
+tempo and one or more sections, and each section has one or more layers. A
+layer is one sound file. The game plays one section at a time, and all its
+layers start on the same frame and stay together. A section repeats after
+its number of bars, not at the end of its files
+([adr/0027-interactive-music.md](adr/0027-interactive-music.md)).
+
+A name of a piece can be in only one event file of a context. A piece and an
+event can have the same name.
+
+### The keys of a piece
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `bpm` | Beats per minute, from 20 to 400. | It must be there. |
+| `beats_per_bar` | A whole number from 1 to 16. | 4 |
+| `volume_db` | A number from -96 to 24. | 0 |
+| `load` | `compressed`, `decoded` or `stream`. | `stream` |
+| `bus` | The name of a bus of the mix file. | `master` |
+| `params` | A table of number parameters, at most 8. | None. |
+| `sections` | A table of sections, from 1 to 32. The first one is the start section. | It must be there. |
+
+### The keys of a section
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `bars` | The length of the section: a whole number from 1 to 1024. | It must be there. |
+| `layers` | A list of layers, from 1 to 8. | It must be there. |
+| `bpm` | The tempo of this section. | The one of the piece. |
+| `beats_per_bar` | The beats of one bar of this section. | The one of the piece. |
+| `change_at` | When the music can go to this section: `bar`, `beat`, `end` or `now`. | `bar` |
+| `fade_in` | Seconds, 0 or more, from the start of the section. | 0 |
+| `fade_out` | Seconds, 0 or more, when the music leaves the section before its end. | 0.4 |
+| `loop` | `false`: the section plays once. `true` is an error in a section with `next`. | `true` |
+| `next` | The name of the section of the piece that follows this one, which then plays once. | None. |
+
+A layer is a table with these keys:
+
+- `sound`: the path of its sound file. Required.
+- `volume_db`: a number from -96 to 24. The default is 0.
+- `curves`: a list of at most 16 curves, which change its volume.
+
+A section must take 0.25 seconds or more. Its length is `bars` x
+`beats_per_bar` x 60 / `bpm` seconds, rounded down to a whole frame of its
+sound files.
+
+### Layers that follow the game
+
+A piece can have game parameters, for example how large the danger is, and
+the curves of a layer change its volume with them. So the drums come in when
+the fight gets harder. The keys of `[music.NAME.params.PARAM]` are the ones of
+a number parameter of an event ([`params`](#params)): `range`, `default` and
+`smoothing`. A parameter of a piece cannot have `values`. A curve has the keys
+of a [curve of an event](#curves), and its `target` can only be `volume_db`.
+
+The game sets a parameter of a piece with `rkau_music_set_param`. All sections
+of the piece use the same value. It stays when the music goes to another
+section or stops.
+
+A layer plays on when it is silent. So it stays on the beat, and it comes in at
+the right place of the section. It also keeps its voice, and its stream or
+decoder.
+
+### Changes between sections
+
+The game asks for another section with `rkau_music_play`, and `change_at` of
+that new section tells when it starts:
+
+- `bar`: at the next bar line of the section that plays.
+- `beat`: at the next beat of the section that plays.
+- `end`: when the section that plays gets to its end.
+- `now`: at once.
+
+The change is exact to the frame. The new section always starts at its first
+bar. The old one fades out under it over its `fade_out`. When the change comes
+at the end of the old section, it does not fade: the part of its files after
+the last bar plays under the new section, for example a last echo.
+
+When the files of the new section are not ready at that time, the old section
+plays on, and the change comes at the next bar, beat or end, so there is no
+gap. Only an old section with `loop = false` ends the music at its end, and
+the new section starts as soon as its files are ready. A section of another
+piece follows by the same rules. With no music, or
+with music that fades out after `rkau_music_stop`, the section starts at once.
+
+During a change, the streams of both sections are open. An event file whose
+piece needs more streams than the context has (`rkau_context_desc.max_streams`)
+gives a warning.
+
+A section with `next` plays once, and the section `next` follows with no gap,
+also when the `change_at` of that one is not `end`. When that one
+cannot start yet, because its files are not ready or the pools have no room,
+the section plays again. It repeats when no file of `next` can play. A section that the game asks for goes before
+`next`. So an intro is a section of its own:
+
+<!-- example: tests/docs/data/events.toml#town -->
+```toml
+[music.town]
+bpm = 120
+bus = "music"
+
+# The intro plays once, and then the day repeats.
+[music.town.sections.intro]
+bars = 1
+next = "day"
+layers = [{ sound = "sounds/fight_strings.wav" }]
+
+[music.town.sections.day]
+bars = 2
+change_at = "end"
+fade_in = 0.5
+layers = [{ sound = "sounds/fight_bass.wav" }]
+```
+
+A section with `loop = false` and no `next` plays once, and then the music
+ends.
+
+### The sound files of a section
+
+- The first frame of each file is the first beat of the section.
+- A file can be longer than the bars of its section, for example with a last
+  echo. The repeats do not play the part after the bars: it plays when the
+  music leaves the section at its end. For a stream, the library keeps the
+  start of that part in memory, as for
+  [a loop](c-api.md#streams). When the file is shorter, the rest of the
+  section is silent, with a warning.
+- All files of a section must have the same sample rate. The section plays
+  without a file that has another one than the first file, with a warning.
+- The loop points and the markers of a file have no effect in a section.
+
 ## Sound files
 
 A sound file is one of these, with 1 or 2 channels and 1000 to 384000
@@ -463,5 +672,25 @@ After `rkau_file_changed` for a changed event file, the instances that play
 get the new `volume_db`, `pitch_semitones`, `params`, `curves`, `bus`,
 `priority`, `fade_out` and `spatial` values at once. The other keys apply
 from the next play. A sound file that changed applies at the next play of
-its events. See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
+its events.
+
+The music that plays changes too, and it stays on the beat:
+
+- At once: the `volume_db` of the piece and of its layers, `params`, `curves`,
+  `fade_out`, `loop` and `next`. A section that waits for its start gets all
+  new values, also `change_at` and `fade_in`.
+- When a section starts again: the files, new layers, `bpm`, `beats_per_bar`,
+  `bars`, `load`, `bus` and `fade_in`. A pass of the same section is not a new
+  start.
+
+The library finds each layer of the old list in the new list by its sound file,
+so the layers can get another order in the event file. A layer whose file is not
+in the new list is the layer at the same place: it plays its old file on, with
+the new volume and curves. When that place has another layer of the old list,
+the layer is gone. A layer that is gone plays on with its old volume until the
+music leaves the section, and does not follow the parameters any more. It is
+back when a later list has a new layer with its file. A layer whose sound file
+does not load does not count in these lists.
+
+See [adr/0017-hot-reload.md](adr/0017-hot-reload.md) and the
 [C API guide](c-api.md#hot-reload).

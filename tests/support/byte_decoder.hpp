@@ -44,6 +44,10 @@ struct ByteDecoder {
     rkau_context* reenter = nullptr;
     std::vector<rkau_result> reentry_results;
     int opens = 0;
+    // The seeks to a frame that the file does not have, and all frames that
+    // decode() gave.
+    int seeks_past_end = 0;
+    std::size_t decoded_frames = 0;
 
     static rkau_result open(void* user_data, const void* /*bytes*/, std::size_t /*size*/,
                             std::uint64_t file_size, rkau_decoder_info* out_info) {
@@ -80,7 +84,8 @@ struct ByteDecoder {
     static void seek(void* user_data, void* /*voice*/, const rkau_decoder_info* info,
                      std::uint64_t frame, std::uint64_t* out_byte, std::uint64_t* out_skip_frames) {
         // From the start of the unit of the frame, after the priming.
-        const auto* decoder = static_cast<ByteDecoder*>(user_data);
+        auto* decoder = static_cast<ByteDecoder*>(user_data);
+        decoder->seeks_past_end += info->frame_count > 0 && frame >= info->frame_count ? 1 : 0;
         const std::uint64_t file_frame = frame + decoder->priming;
         *out_byte = file_frame / decoder->unit * decoder->unit * info->channel_count;
         *out_skip_frames = file_frame % decoder->unit;
@@ -100,6 +105,7 @@ struct ByteDecoder {
             frames[index] = (static_cast<float>(samples[index]) - 128.0F) / 128.0F;
         }
         *out_used = count * info->channel_count;
+        static_cast<ByteDecoder*>(user_data)->decoded_frames += count;
         return static_cast<std::uint32_t>(count);
     }
 

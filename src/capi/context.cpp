@@ -37,10 +37,10 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
            RKAU_VERSION_GET_MINOR(host_version) == RKAU_VERSION_MINOR;
 }
 
-// The size of rkau_context_desc in the first released version. Until the
-// first release, it is the full size. The library accepts each size from this
-// one to sizeof(rkau_context_desc).
-constexpr std::size_t context_desc_first_size = sizeof(rkau_context_desc);
+// The size of rkau_context_desc in the first release, which ended before
+// `clock`. It never changes: the library accepts each size from this one to
+// sizeof(rkau_context_desc).
+constexpr std::size_t context_desc_first_size = offsetof(rkau_context_desc, clock);
 
 // Copies the fields of a host description that its struct_size covers into a
 // description of the size that this library knows. Fields that the host does
@@ -146,6 +146,7 @@ std::expected<Context*, Error> create_context(const rkau_context_desc* desc) noe
             .speed_of_sound =
                 static_cast<double>(settings->speed_of_sound == 0.0F ? RKAU_DEFAULT_SPEED_OF_SOUND
                                                                      : settings->speed_of_sound),
+            .clock = settings->clock,
         });
     if (!context) {
         MemoryMeter::destroy(*metered);
@@ -210,6 +211,15 @@ extern "C" rkau_result rkau_context_set_mono(rkau_context* context, std::uint32_
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
     from_handle(context)->set_mono(mono == 1);
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_context_set_output_delay(rkau_context* context, float seconds) {
+    if (context == nullptr || !std::isfinite(seconds) || seconds < 0.0F ||
+        seconds > RKAU_MAX_OUTPUT_DELAY) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    from_handle(context)->set_output_delay(static_cast<double>(seconds));
     return RKAU_OK;
 }
 

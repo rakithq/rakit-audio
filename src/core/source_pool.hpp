@@ -85,6 +85,9 @@ struct StreamReader {
     // The problem with the loop points, for a warning at the next
     // report_stream_problems().
     LoopProblem loop_problem = LoopProblem::none;
+    // The stream has another sample rate than the first layer of its section
+    // of music, for a warning at the same time.
+    bool other_layer_rate = false;
     // The frames that the voice plays, and the byte where it starts.
     SourceStart start;
     std::uint64_t start_byte = 0;
@@ -151,9 +154,10 @@ class SourcePool {
     [[nodiscard]] std::uint32_t used_streams() const noexcept {
         return static_cast<std::uint32_t>(memory_.readers.size()) - free_stream_count_;
     }
-    [[nodiscard]] bool has_free_stream() const noexcept {
-        return first_free_stream_ != SourceTicket::none;
-    }
+    [[nodiscard]] std::uint32_t free_streams() const noexcept { return free_stream_count_; }
+    // The streams that wait for the last read of the host before they close.
+    [[nodiscard]] std::uint32_t closing_streams() const noexcept;
+    [[nodiscard]] bool has_free_stream() const noexcept { return free_stream_count_ > 0; }
     // Takes the stream that a play of `sound` needs, if any. Gives
     // Error::pool_full when no stream is free.
     [[nodiscard]] std::expected<SourceTicket, Error> reserve(const SoundData& sound) noexcept;
@@ -180,6 +184,13 @@ class SourcePool {
     // Closes each open stream, for the destroy of the context. Call it only
     // when no read is pending.
     void close_all() noexcept;
+    // Notes that the stream of `ticket` has another sample rate than the first
+    // layer of its section, for the next report_stream_problems().
+    void note_other_layer_rate(const SourceTicket& ticket) const noexcept {
+        if (ticket.stream != SourceTicket::none) {
+            memory_.readers[ticket.stream].other_layer_rate = true;
+        }
+    }
     // Gives the warnings about the markers and the loop points of the streams
     // that opened since the last call. Call it when no stream callback and no change of the
     // instances is in progress: the warning callback of the host can play

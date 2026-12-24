@@ -59,6 +59,7 @@ add_library(rakit_audio_core OBJECT
     src/codec/mdct_sse2.cpp
     src/codec/wav.cpp
     src/codec/wav_markers.cpp
+    src/core/beat_clock.cpp
     src/core/bus_graph.cpp
     src/core/context.cpp
     src/core/decimal.cpp
@@ -66,6 +67,9 @@ add_library(rakit_audio_core OBJECT
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/music_player.cpp
+    src/core/music_store.cpp
+    src/core/music_timeline.cpp
     src/core/mono_mix.cpp
     src/core/panner.cpp
     src/core/param_names.cpp
@@ -87,6 +91,9 @@ add_library(rakit_audio_core OBJECT
     src/core/vorbis_search.cpp
     src/data/event_reader.cpp
     src/data/mix_reader.cpp
+    src/data/music_reader.cpp
+    src/data/param_reader.cpp
+    src/data/sound_keys.cpp
     src/data/toml.cpp)
 target_include_directories(rakit_audio_core PUBLIC include src)
 target_compile_definitions(rakit_audio_core PRIVATE
@@ -120,6 +127,7 @@ add_library(rakit_audio
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/event.cpp
+    src/capi/music.cpp
     src/capi/param.cpp
     src/capi/plugin.cpp
     src/capi/spatial.cpp

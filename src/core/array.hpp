@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <type_traits>
@@ -123,5 +124,15 @@ template <class T> class Array {
     std::size_t size_ = 0;
     std::size_t capacity_ = 0;
 };
+
+// Copies `count` items of `from` from `first` to the end of `target`, which
+// has room for them, and moves `first` to their new place.
+template <class T>
+void copy_items(const Array<T>& from, std::uint32_t& first, std::uint32_t count,
+                Array<T>& target) noexcept {
+    const std::span<const T> items = from.span().subspan(first, count);
+    first = static_cast<std::uint32_t>(target.size());
+    target.append_within_capacity(items);
+}
 
 } // namespace rakit::audio

@@ -3,6 +3,8 @@
 #include "core/bus_value.hpp"
 #include "core/debug_data.hpp"
 #include "core/markers.hpp"
+#include "core/music_settings.hpp"
+#include "core/music_timeline.hpp"
 #include "core/panner.hpp"
 #include "core/spsc_queue.hpp"
 #include "core/voice_source.hpp"
@@ -33,6 +35,8 @@ struct VoiceStart {
     float low_pass_hz = 0.0F;
     float high_pass_hz = 0.0F;
     std::uint32_t fade_in_frames = 0;
+    // For start: the voice waits for this line of the music, when music plays.
+    StartAt start_at = StartAt::now;
     // False for a voice that starts virtual: it moves its position on and
     // makes no sound, until make_real.
     bool real = true;
@@ -93,6 +97,16 @@ enum class CommandType : std::uint8_t {
     set_debug,
     // Turn the mono output on or off.
     set_mono,
+    // Let the voices of the group of `section` start, all on the same frame:
+    // the one that its change_at tells, in place of the group that waited for
+    // its start. A second one for a group that still waits changes that frame.
+    start_group,
+    // End the voices of `group` when they still wait for their start. When they
+    // play, the command does nothing.
+    cancel_group,
+    // Take the fade out and the `plays_once` of `section` for its group, when
+    // that one plays.
+    change_group,
 };
 
 // A change from the game thread for the mixer on the audio thread.
@@ -105,6 +119,11 @@ struct Command {
     // Make virtual: the number of this change.
     std::uint32_t leave_number = 0;
     VoiceStart start;
+    // Start: the group that the voice waits for, or 0. Cancel group: the group.
+    std::uint32_t group = 0;
+    // Start group: the section of music that the voices play. Change group: the
+    // group and its new values.
+    SectionStart section{};
     // Stop and end loop: the frames of the fade out. Set bus ducking and set
     // bus value: the frames of the ramp.
     std::uint32_t fade_frames = 0;

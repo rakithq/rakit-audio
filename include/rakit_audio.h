@@ -35,7 +35,7 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKAU_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKAU_VERSION_MINOR 3
+#define RKAU_VERSION_MINOR 4
 /** @brief The patch version of this header. */
 #define RKAU_VERSION_PATCH 0
 
@@ -269,12 +269,13 @@ typedef struct rkau_stream_request rkau_stream_request;
  * context that only read, such as rkau_event_find and rkau_instance_get_state,
  * and rkau_bus_set_paused, rkau_bus_set_volume, rkau_snapshot_set_active and
  * rkau_context_set_mono (the change goes to the audio thread at the next
- * rkau_context_update).
+ * rkau_context_update), and rkau_context_set_output_delay.
  * rkau_context_destroy, rkau_context_update, rkau_event_file_load,
  * rkau_mix_load, rkau_file_changed, rkau_event_play, rkau_event_play_at,
- * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused and
- * rkau_bus_stop_all give RKAU_ERROR_INVALID_ARGUMENT and do nothing: the
- * library is in the middle of a change of the instances and their streams.
+ * rkau_instance_stop, rkau_instance_end_loop, rkau_instance_set_paused,
+ * rkau_bus_stop_all, rkau_music_play and rkau_music_stop give
+ * RKAU_ERROR_INVALID_ARGUMENT and do nothing: the library is in the middle of
+ * a change of the instances and their streams.
  * The host does each read on any thread it chooses, and then calls
  * rkau_stream_read_complete, also from any thread. It can also complete a
  * read inside `read`.
@@ -557,6 +558,27 @@ typedef struct rkau_context rkau_context;
 #define RKAU_MAX_DECODER_MEMORY_SIZE 67108864u
 /** @brief The speed of sound that 0 in rkau_context_desc gives. */
 #define RKAU_DEFAULT_SPEED_OF_SOUND 343.0f
+/** @brief The longest time for rkau_context_set_output_delay, in seconds. */
+#define RKAU_MAX_OUTPUT_DELAY 1.0f
+
+/**
+ * @brief A clock of the host. The debug tools of rakit_audio_debug.h use the
+ * same struct with the name rkau_debug_clock.
+ *
+ * `now` and `user_data` must stay valid until rkau_context_destroy.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkau_debug_clock {
+    /** @brief A value that the library gives back to `now`. */
+    void* user_data;
+    /**
+     * @brief Gives the time of now in nanoseconds, from any start, never
+     * less than at the last call. The library calls it on the audio thread,
+     * in rkau_context_render, so it must not wait or allocate.
+     */
+    uint64_t (*now)(void* user_data);
+} rkau_clock;
 
 /**
  * @brief The settings for a new context.
@@ -712,6 +734,14 @@ typedef struct rkau_context_desc {
      * second).
      */
     float speed_of_sound;
+    /**
+     * @brief The clock for rkau_music_get_beat: the one that gives the times
+     * of the input events of the game, for example the one from
+     * rkau_sdl3_get_clock. The library reads it at the start and at the end
+     * of each rkau_context_render. All zero: rkau_music_get_beat gives an error, and
+     * all else works.
+     */
+    rkau_clock clock;
 } rkau_context_desc;
 
 /**
@@ -831,6 +861,23 @@ RKAU_API rkau_result rkau_context_update(rkau_context* context, float delta_seco
  */
 RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono);
 
+/**
+ * @brief Sets the time from the rkau_context_render call that asks for a
+ * frame to the moment when the player hears it. rkau_music_get_beat needs it,
+ * and the sound does not change.
+ *
+ * It is the sum of the delay of the audio device, which the host knows, and a
+ * correction that the player finds with a test in the settings of the game:
+ * wireless headphones can add 0.2 seconds. docs/c-api.md has the steps of such
+ * a test. It works at once. It is 0 in a new context, and the library does not
+ * save it.
+ *
+ * @param context The context.
+ * @param seconds The delay, from 0 to RKAU_MAX_OUTPUT_DELAY.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_API rkau_result rkau_context_set_output_delay(rkau_context* context, float seconds);
+
 /* ------------------------------------------------------------------------
  * Events
  * ------------------------------------------------------------------------ */
@@ -850,6 +897,10 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  *   new instance, from -96 to 24. The default is 0.
  * - `pitch_semitones`: a number, or a list [min, max] for a random value
  *   for each new instance, from -24 to 24. The default is 0.
+ * - `start_at`: "now" (the default), or "bar", "beat", "half_beat" or
+ *   "quarter_beat": the sound waits for the next one of the music
+ *   (rkau_music_play) and starts on its exact frame. With no music, it starts
+ *   at once.
  * - `fade_in`, `fade_out`: seconds, 0 or more. `fade_out` applies to a
  *   stop with RKAU_FADE_EVENT and to a stop by the instance limit.
  * - `loop`: true plays the picked variant again with no gap until a stop or
@@ -899,8 +950,8 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  * change at the next update). A named parameter has `values` = a list of 1 to 32 different names
  * and `default` (one of them; the default is the first). The game finds a parameter with
  * rkau_param_find and sets it with rkau_event_set_param and rkau_instance_set_param. One parameter
- * name has one kind in all events: a parameter with a range whose name has values in an earlier
- *   event (or the other way) is an error.
+ * name has one kind in all event files: a parameter with a range whose name has values in an
+ * earlier event (or the other way) is an error.
  * - `curves`: a list of at most 16 tables [[events.NAME.curves]], each with
  *   `param` (a number parameter of the event), `target` ("volume_db",
  *   "pitch_semitones", "low_pass_hz" or "high_pass_hz") and `points` (1 to
@@ -945,6 +996,37 @@ RKAU_API rkau_result rkau_context_set_mono(rkau_context* context, uint32_t mono)
  *   -96 to 0, the default 0. Between the two angles the volume moves in a
  *   straight line in dB. The distance and cone volume counts for
  *   `stop_quietest` and for the choice of the voices.
+ *
+ * Each piece of music is a table [music.NAME], for rkau_music_play. Its keys:
+ *
+ * - `bpm`: the beats per minute, from 20 to 400. It must be there.
+ * - `beats_per_bar`: a whole number from 1 to 16, the default is 4.
+ * - `volume_db`: from -96 to 24, the default is 0.
+ * - `load`: as for an event, but the default is "stream".
+ * - `bus`: as for an event.
+ * - `params`: at most 8 number parameters, as for an event, for
+ *   rkau_music_set_param.
+ * - `sections`: 1 to 32 tables [music.NAME.sections.SECTION]. The first one
+ *   is the start section. Its keys: `bars` (a whole number from 1 to 1024,
+ *   which must be there), `layers` (a list of 1 to 8 tables, each with
+ *   `sound`, the path of its sound file, `volume_db` from -96 to 24, the
+ *   default is 0, and `curves`, at most 16, as for an event but on the
+ *   parameters of the piece and only with the target "volume_db"), and `bpm` and `beats_per_bar`,
+ * whose defaults are the values of the piece. A section takes 0.25 seconds or more. These keys tell
+ * how the music goes to a section and leaves it: `change_at` (when it can start: "bar", the
+ * default, or "beat", at the next one of the section that plays, "end", at the end of that section,
+ * or "now"), `fade_in` (seconds, the default is 0), `fade_out` (seconds, when the music leaves the
+ * section before its end, the default is 0.4), `loop` (with false the section plays once and the
+ * music ends, the default is true) and `next` (the name of the section of the piece that follows
+ * after one pass; `loop` cannot be true then).
+ *
+ * A section repeats after `bars` * `beats_per_bar` * 60 / `bpm` seconds,
+ * rounded down to a whole frame of its sound files. The part of a file after
+ * it plays only when the music leaves the section at its end, and a file that
+ * is shorter is silent up to the end of the section, with a warning. All
+ * layers of a section must have one sample rate: the section plays without a
+ * layer that has another one than the first, with a warning. The loop points
+ * and the markers of the files have no effect.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
  * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
@@ -996,8 +1078,9 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
 
 /**
  * @brief Plays a new instance of a sound event. The sound starts at the
- * next rkau_context_update. A stream starts at the first update after its
- * first blocks are read. A WAV stream also reads the chunks after its samples
+ * next rkau_context_update, or at the next bar or beat of the music when the
+ * event has the key `start_at`. A stream starts at the first update after its first blocks
+ * are read. A WAV stream also reads the chunks after its samples
  * first, for its markers when the context has a notification callback
  * (rkau_context_desc.max_stream_markers), and for its loop points when the
  * event loops and has none.
@@ -1066,9 +1149,9 @@ RKAU_API rkau_result rkau_event_play_at(rkau_context* context, rkau_event_id eve
  * ------------------------------------------------------------------------ */
 
 /**
- * @brief Names a game parameter of the events of a context. One id is for
- * all events that have a parameter with the same name. 0 is never a
- * parameter id.
+ * @brief Names a game parameter of the events and the music of a context. One
+ * id is for all events and pieces of music that have a parameter with the same
+ * name. 0 is never a parameter id.
  */
 typedef uint32_t rkau_param_id;
 
@@ -1082,7 +1165,7 @@ typedef uint32_t rkau_param_id;
  * @param name_length The length of `name` in bytes.
  * @param out_param Gets the id of the parameter, or 0 on failure.
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND
- * (no loaded event has a parameter with this name).
+ * (no loaded event or piece of music has a parameter with this name).
  */
 RKAU_API rkau_result rkau_param_find(rkau_context* context, const char* name, size_t name_length,
                                      rkau_param_id* out_param);
@@ -1241,7 +1324,7 @@ enum {
     RKAU_INSTANCE_STATE_ENDED = 0,
     /**
      * @brief The instance plays with a voice, or starts at the next
-     * rkau_context_update.
+     * rkau_context_update, or at a beat of the music (the key `start_at`).
      */
     RKAU_INSTANCE_STATE_PLAYING = 1,
     /**
@@ -1654,6 +1737,209 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
                                               uint32_t active);
 
 /* ------------------------------------------------------------------------
+ * Music
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief Names a piece of music of a context. 0 is never a music id.
+ */
+typedef uint32_t rkau_music_id;
+
+/**
+ * @brief Names a section of the pieces of music of a context. One id is for
+ * the sections with the same name in all pieces. 0 is never a section id.
+ */
+typedef uint32_t rkau_music_section_id;
+
+/**
+ * @brief Finds a piece of music by its name. Call it once, not for each frame.
+ *
+ * @param context The context.
+ * @param name The name of the piece in its event file (rkau_event_file_load;
+ * UTF-8, `name_length` bytes, with no terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_music Gets the id of the piece, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or RKAU_ERROR_NOT_FOUND.
+ */
+RKAU_API rkau_result rkau_music_find(rkau_context* context, const char* name, size_t name_length,
+                                     rkau_music_id* out_music);
+
+/**
+ * @brief Finds a section of a piece of music by its name. Call it once, not
+ * for each frame.
+ *
+ * @param context The context.
+ * @param music An id from rkau_music_find.
+ * @param name The name of the section (UTF-8, `name_length` bytes, with no
+ * terminating zero).
+ * @param name_length The length of `name` in bytes.
+ * @param out_section Gets the id of the section, or 0 on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a music id that
+ * rkau_music_find never gave) or RKAU_ERROR_NOT_FOUND.
+ */
+RKAU_API rkau_result rkau_music_find_section(rkau_context* context, rkau_music_id music,
+                                             const char* name, size_t name_length,
+                                             rkau_music_section_id* out_section);
+
+/**
+ * @brief Plays a section of a piece of music from its first bar, or changes
+ * the music to it. The section repeats after its last bar, until the game
+ * plays another one or stops the music. With the key `next` or `loop = false`
+ * it plays once. It plays again when the section `next` cannot start yet.
+ *
+ * A context plays one section at a time. With no music, the section starts as
+ * soon as the files of all its layers are ready. Else it starts on the exact
+ * frame that its key `change_at` tells: at the next bar or beat of the section
+ * that plays, at the end of that section, or at once. The old section plays
+ * on until then, and fades out under the new one over its `fade_out`. When the
+ * change is at its end, it plays the part of its files after its last bar in
+ * place of the fade. When the files are not ready in time, the change comes at
+ * the next bar, beat or end, but a section with `loop = false` ends the music
+ * at its end. All layers of the section start on the same frame. A section of
+ * another piece follows by the same rules. While the bus of the old section is
+ * paused, a section on a bus that is not paused starts at once.
+ *
+ * The last call wins, so a game can call this in each frame: a call for the
+ * section that plays does nothing, but it cancels a change that did not come
+ * yet. The section keeps its `next`. When no file of the section can play, the
+ * music that plays goes on. Do not ask in each frame for a section that plays
+ * once: after its end, the call starts it again.
+ *
+ * The layers use instances, voices, streams and decoders of the pools of the
+ * context, for as long as they play. They give no notification.
+ *
+ * @param context The context.
+ * @param music An id from rkau_music_find.
+ * @param section An id from rkau_music_find_section, or 0 for the start
+ * section of the piece.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that the
+ * library never gave, and from a stream callback), RKAU_ERROR_NOT_FOUND (a
+ * reload removed the piece, or the piece does not have the section) or
+ * RKAU_ERROR_POOL_FULL (the pools do not have room for all layers of the
+ * section: the music that plays goes on, and a section that waited does not
+ * start). When only music that fades out or that the call cancels takes the
+ * room, the call gives RKAU_OK, and the section waits for it. Another sound
+ * that starts before can take the room first.
+ */
+RKAU_API rkau_result rkau_music_play(rkau_context* context, rkau_music_id music,
+                                     rkau_music_section_id section);
+
+/**
+ * @brief Fades the music out, from the next rkau_context_update on. After it,
+ * rkau_music_play starts the music again.
+ *
+ * Music that fades out already never gets a longer fade. Music on a paused bus
+ * ends at once with no fade. rkau_bus_stop_all stops the music on its buses
+ * too.
+ *
+ * @param context The context.
+ * @param fade_seconds The time of the fade, 0 or more. 0 stops at once.
+ * @return RKAU_OK (also when no music plays), or RKAU_ERROR_INVALID_ARGUMENT
+ * (also for RKAU_FADE_EVENT, and from a stream callback).
+ */
+RKAU_API rkau_result rkau_music_stop(rkau_context* context, float fade_seconds);
+
+/**
+ * @brief Sets the value of a game parameter of a piece of music (`params` in
+ * rkau_event_file_load), for example how large the danger is. The curves of
+ * the layers change their volumes with it, so that a layer comes in and goes
+ * out while all layers stay on the beat.
+ *
+ * The value belongs to the piece: it stays when the music goes to another
+ * section, when it stops and when it starts again. While the player hears the
+ * piece, the value moves to the new one at the speed of the `smoothing` of the
+ * parameter, in each rkau_context_update. Else it is there at once. A game can
+ * call this in each frame.
+ *
+ * @param context The context.
+ * @param music An id from rkau_music_find.
+ * @param param An id from rkau_param_find.
+ * @param value A number in the range of the parameter (the float nearest to
+ * an end of the range counts as that end).
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for an id that a find
+ * never gave, a value outside the range, NaN, and a call from a stream
+ * callback) or RKAU_ERROR_NOT_FOUND (the piece has no such parameter, or a
+ * reload removed the piece). On failure, nothing changes.
+ */
+RKAU_API rkau_result rkau_music_set_param(rkau_context* context, rkau_music_id music,
+                                          rkau_param_id param, float value);
+
+/**
+ * @brief The beat of the music that the player hears at one time
+ * (rkau_music_get_beat).
+ *
+ * Set struct_size to sizeof(rkau_music_beat) before the call.
+ */
+typedef struct rkau_music_beat {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief 1 while the player hears music, and 0 with no music, while its
+     * bus is paused, and from the start of the fade of a stop on.
+     */
+    uint32_t is_playing;
+    /**
+     * @brief The section that the player hears, or 0 with no music: then all
+     * fields after next_section are 0 too. In a pause, they keep the place
+     * where the music waits.
+     */
+    rkau_music_section_id section;
+    /**
+     * @brief The section that waits for its start, or 0: the one of the last
+     * rkau_music_play, or the `next` of the section, which waits from the next
+     * rkau_context_update on when the pools have room for it. It is there until
+     * the player hears its first beat.
+     */
+    rkau_music_section_id next_section;
+    /** @brief The bar in the section, from 1. */
+    uint32_t bar;
+    /** @brief The beat in the bar, from 1. */
+    uint32_t beat;
+    /** @brief The beats of each bar of the section. */
+    uint32_t beats_per_bar;
+    /**
+     * @brief The part of the beat that is over, from 0 to 1: for example for a
+     * light that pulses with the music.
+     */
+    float beat_fraction;
+    /**
+     * @brief The time in seconds from the nearest beat: less than 0 before it,
+     * and more than 0 after it.
+     */
+    double seconds_from_beat;
+    /** @brief The beats per minute that the player hears now. */
+    double bpm;
+} rkau_music_beat;
+
+/**
+ * @brief Gives the beat of the music that the player hears at a time of the
+ * clock of the context (rkau_context_desc.clock): for example, whether the
+ * player pressed a button on the beat.
+ *
+ * Give it the time of the input event, and not the time of now: the game reads
+ * the event some milliseconds after the press. The time can be up to one second
+ * old. For a picture that moves with the beat, give the time of now. A later
+ * time gives the beat as if nothing changes until then.
+ *
+ * The beat comes from the frames that the mixer made and from the times at
+ * which the host asked for them, so it stays with the sound also when the game
+ * runs slow. The library takes the average of these times: when calls of 10 ms
+ * or more come up to 10 ms early or late, spread evenly, the beat is less than
+ * 3 ms wrong, from about two seconds after the first call or a break of the
+ * device on. The time to the ear of the player is the
+ * one of rkau_context_set_output_delay.
+ *
+ * @param context The context.
+ * @param time A time of the clock of the context, in nanoseconds.
+ * @param out_beat Gets the beat. On failure, all fields after struct_size are
+ * 0.
+ * @return RKAU_OK (also with no music), or RKAU_ERROR_INVALID_ARGUMENT (also
+ * for a context with no clock) or RKAU_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKAU_API rkau_result rkau_music_get_beat(const rkau_context* context, uint64_t time,
+                                         rkau_music_beat* out_beat);
+
+/* ------------------------------------------------------------------------
  * Hot reload
  * ------------------------------------------------------------------------ */
 
@@ -1673,7 +1959,18 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  * value, inside the new range; another one moves to the new default. The
  * other keys apply from the next play: `sounds`, `sound_sets`, `pick`,
  * `load`, `loop`, `loop_start`, `loop_end`, `loop_exit`, `loop_exit_fade`,
- * `fade_in`, `max_instances`, `at_limit`, and whether the event is a 3D event.
+ * `start_at`, `fade_in`, `max_instances`, `at_limit`, and whether the event is
+ * a 3D event.
+ *
+ * The music (rkau_music_play): the section that plays gets the new
+ * `volume_db` of its piece and its layers, `params`, `curves`, `fade_out`,
+ * `loop` and `next` at once. A parameter that the game set keeps its value,
+ * as for an event. A layer whose `sound` is another file plays its old file
+ * on, with the new volume and curves. A layer that is gone plays on with its
+ * old volume, and does not follow the parameters. The other keys apply when a section starts again:
+ * `bpm`, `beats_per_bar`, `bars`, `sound`, new layers, `load`, `bus` and
+ * `fade_in`. A section that waits for its start gets all new values, also
+ * `change_at`.
  *
  * The mix file (rkau_mix_load): all of it can change, and it applies to all
  * sounds at once. Values ramp over 5 ms or more, and the pauses, the active
@@ -1698,6 +1995,8 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
  *
  * - An event that is gone plays no new sound: an instance of it ends at the
  *   next update. Its instances that play go on.
+ * - A piece of music or a section that is gone gives RKAU_ERROR_NOT_FOUND at
+ *   a play. The music that plays goes on.
  * - The sounds of a bus that is gone play on the master bus, with a warning.
  *   A pause of the bus counts again when it is back.
  * - A snapshot that is gone has no effect. It is on again when it is back and

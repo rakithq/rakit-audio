@@ -43,7 +43,8 @@ TEST_CASE("context create rejects a struct size that is too small or too large")
     TestHost host;
     rkau_context_desc desc = host.context_desc();
     rkau_context* context = nullptr;
-    desc.struct_size = sizeof(rkau_context_desc) - 1;
+    // The struct of the first release, less one byte.
+    desc.struct_size = offsetof(rkau_context_desc, clock) - 1;
     CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_STRUCT_SIZE);
     desc.struct_size = sizeof(rkau_context_desc) + 1;
     CHECK(rkau_context_create(&desc, &context) == RKAU_ERROR_INVALID_STRUCT_SIZE);

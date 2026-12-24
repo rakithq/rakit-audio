@@ -5,7 +5,10 @@
 #include "core/error.hpp"
 #include "core/event_settings.hpp"
 #include "core/mixer.hpp"
+#include "core/music_settings.hpp"
+#include "core/music_timeline.hpp"
 #include "core/panner.hpp"
+#include "core/param_values.hpp"
 #include "core/parameters.hpp"
 #include "core/play_values.hpp"
 #include "core/prepare.hpp"
@@ -65,11 +68,27 @@ bool is_stream(const Instance& instance) noexcept {
     return instance.source.stream != SourceTicket::none;
 }
 
-// True for an instance that can become virtual, and real again. A stream
-// cannot: it would have to read its file again. An instance that fades out
-// for a stop can only lose its voice.
+bool is_music(const Instance& instance) noexcept {
+    return instance.start.music.group != 0;
+}
+
+// True for an instance that has a real voice for its whole life. A stream
+// would have to read its file again after a time with no voice, and the
+// layers of the music must stay together.
+bool has_fixed_voice(const Instance& instance) noexcept {
+    return is_stream(instance) || is_music(instance);
+}
+
+// True for an instance with a fixed voice that needs reader memory.
+bool has_fixed_decoder(const Instance& instance) noexcept {
+    return is_music(instance) && instance.start.voice.sound != nullptr &&
+           needs_decoder(instance.start.voice.sound->kind);
+}
+
+// True for an instance that can become virtual, and real again. An instance
+// that fades out for a stop can only lose its voice.
 bool can_lose_voice(const Instance& instance) noexcept {
-    if (instance.start.voice.sound == nullptr || is_stream(instance)) {
+    if (instance.start.voice.sound == nullptr || has_fixed_voice(instance)) {
         return false;
     }
     if (instance.phase == InstancePhase::stopping) {
@@ -139,7 +158,7 @@ std::expected<InstancePool::PlayPlan, Error> InstancePool::plan(const PlayRules&
             plan.limit_victim = limit_victim(rules);
         }
     }
-    if (first_free_ == no_index || (needs_stream && stream_count_ >= limits_.voices)) {
+    if (first_free_ == no_index || (needs_stream && fixed_count_ >= limits_.voices)) {
         return std::unexpected(Error::pool_full);
     }
     return plan;
@@ -175,14 +194,238 @@ std::uint64_t InstancePool::play(const PlayPlan& plan, const InstanceStart& star
     instance.place_changed = false;
     instance.source = source;
     instance.play_number = ++play_count_;
-    stream_count_ += is_stream(instance) ? 1U : 0U;
+    fixed_count_ += has_fixed_voice(instance) ? 1U : 0U;
+    fixed_decoder_count_ += has_fixed_decoder(instance) ? 1U : 0U;
     add_pending(index);
     return handle_of(index);
 }
 
+bool InstancePool::has_room_for_music(const MusicNeeds& needs, bool after_fades) const noexcept {
+    MusicNeeds ends;
+    if (after_fades) {
+        ends.streams = sources_->closing_streams();
+        for (const Instance& instance : instances_) {
+            if (is_music(instance) && (instance.phase == InstancePhase::stopping ||
+                                       is_opening(instance) || is_waiting(instance))) {
+                ++ends.layers;
+                ends.decoders += has_fixed_decoder(instance) ? 1U : 0U;
+                ends.streams += is_stream(instance) ? 1U : 0U;
+            }
+        }
+    }
+    return needs.layers <= size() - live_count_ + ends.layers &&
+           needs.layers <= limits_.voices - fixed_count_ + ends.layers &&
+           needs.decoders <= limits_.decoders - fixed_decoder_count_ + ends.decoders &&
+           needs.streams <= sources_->free_streams() + ends.streams;
+}
+
+const Instance* InstancePool::find_layer(std::uint32_t group) const noexcept {
+    const auto found = std::ranges::find_if(instances_, [group](const Instance& instance) noexcept {
+        return is_live(instance) && is_music(instance) && instance.start.music.group == group;
+    });
+    return found == instances_.end() ? nullptr : &*found;
+}
+
+const MusicPlace* InstancePool::place_of_music(std::uint32_t group) const noexcept {
+    const Instance* const layer = find_layer(group);
+    return layer == nullptr ? nullptr : &layer->start.music;
+}
+
+void InstancePool::set_music_start(std::uint32_t group, ChangeAt change_at) noexcept {
+    if (opening_.group == group) {
+        opening_.change_at = change_at;
+    } else if (waiting_.group == group && waiting_.change_at != change_at) {
+        waiting_.change_at = change_at;
+        waiting_changed_ = true;
+    }
+}
+
+void InstancePool::set_music_leave(std::uint32_t group, std::uint32_t fade_out_frames,
+                                   bool plays_once) noexcept {
+    changed_ = SectionStart{
+        .group = group,
+        .fade_out_frames = fade_out_frames,
+        .plays_once = plays_once,
+    };
+}
+
+bool InstancePool::send_music_changes() noexcept {
+    Command command;
+    if (cancelled_group_ != 0) {
+        command.type = CommandType::cancel_group;
+        command.group = cancelled_group_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        cancelled_group_ = 0;
+    }
+    if (waiting_changed_) {
+        command.type = CommandType::start_group;
+        command.section = waiting_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        waiting_changed_ = false;
+    }
+    if (changed_.group != 0) {
+        command.type = CommandType::change_group;
+        command.section = changed_;
+        if (!commands_->push(command)) {
+            return false;
+        }
+        changed_ = SectionStart();
+    }
+    return true;
+}
+
+void InstancePool::cancel_music(std::uint32_t group) noexcept {
+    if (group == 0) {
+        return;
+    }
+    if (opening_.group == group) {
+        // The mixer does not start it before the last command of the opening.
+        opening_ = SectionStart();
+        stop_music(group, 0);
+    } else if (waiting_.group == group) {
+        // Stops of single layers could come right after the mixer started them:
+        // only the mixer knows whether the group still waits.
+        waiting_ = SectionStart();
+        waiting_changed_ = false;
+        cancelled_group_ = group;
+        for (Instance& instance : instances_) {
+            if (instance.phase == InstancePhase::playing && is_music(instance) &&
+                instance.start.music.group == group) {
+                instance.phase = InstancePhase::stopping;
+            }
+        }
+    }
+}
+
+void InstancePool::take_music_state(const MusicState& state) noexcept {
+    const bool started = state.started != started_group_;
+    started_group_ = state.started;
+    if (started && waiting_.group == started_group_) {
+        waiting_ = SectionStart();
+        waiting_changed_ = false;
+    }
+    for (Instance& instance : instances_) {
+        if (is_live(instance) && is_music(instance) &&
+            instance.start.music.group == started_group_) {
+            instance.start.music.started = true;
+        }
+        if (!is_live(instance) || !is_music(instance) || instance.stop_requested ||
+            instance.stop_fade.sent || is_opening(instance) || is_waiting(instance)) {
+            continue;
+        }
+        if (instance.start.music.group != started_group_) {
+            if (started && !state.followed_end && instance.phase == InstancePhase::playing) {
+                instance.fade_frames = instance.start.fade_out_frames;
+                instance.keeps_shorter_fade = false;
+                note_stop_fade(instance);
+            }
+            instance.phase = InstancePhase::stopping;
+        } else if (!state.plays) {
+            // Its ending plays.
+            instance.phase = InstancePhase::stopping;
+        } else if (started) {
+            // It can be one that started before the mixer took it back.
+            instance.phase = InstancePhase::playing;
+            instance.start_time = time_;
+        }
+    }
+}
+
+bool InstancePool::plays_music(std::uint32_t group) const noexcept {
+    return std::ranges::any_of(instances_, [group](const Instance& instance) noexcept {
+        return instance.phase == InstancePhase::playing && is_music(instance) &&
+               instance.start.music.group == group;
+    });
+}
+
+bool InstancePool::plays_layer(std::uint32_t group, std::uint32_t layer) const noexcept {
+    return std::ranges::any_of(instances_, [&](const Instance& instance) noexcept {
+        const MusicPlace& place = instance.start.music;
+        return is_live(instance) && is_music(instance) && place.group == group &&
+               place.layer == layer;
+    });
+}
+
+bool InstancePool::hears_piece(std::uint32_t piece) const noexcept {
+    for (std::size_t index = 0; index < instances_.size(); ++index) {
+        const Instance& instance = instances_[index];
+        const MusicPlace& place = instance.start.music;
+        if (is_live(instance) && place.piece == piece && place.started &&
+            voices_[index].finished.load(std::memory_order_acquire) != instance.start_number) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void InstancePool::stop_music(std::uint32_t group, std::uint32_t fade_frames) noexcept {
+    for (std::uint32_t index = 0; index < instances_.size(); ++index) {
+        const Instance& instance = instances_[index];
+        if (is_live(instance) && is_music(instance) &&
+            (group == 0 || instance.start.music.group == group)) {
+            stop_sooner(index, fade_frames);
+        }
+    }
+}
+
+bool InstancePool::waits_for_layers() const noexcept {
+    return std::ranges::any_of(instances_, [&](const Instance& instance) noexcept {
+        if (!is_opening(instance)) {
+            return false;
+        }
+        return instance.phase == InstancePhase::playing
+                   ? !instance.start_sent
+                   : instance.phase == InstancePhase::stopping && instance.stop_requested;
+    });
+}
+
+void InstancePool::send_music_start() noexcept {
+    if (opening_.group == 0 || waits_for_layers()) {
+        return;
+    }
+    // The first layer that can play tells the sample rate of the section.
+    const Instance* first = nullptr;
+    for (const Instance& instance : instances_) {
+        if (instance.phase == InstancePhase::playing && is_opening(instance) &&
+            (first == nullptr || instance.play_number < first->play_number)) {
+            first = &instance;
+        }
+    }
+    if (first == nullptr) {
+        // It was stopped, or no layer can play: the music before it goes on.
+        opening_ = SectionStart();
+        return;
+    }
+    bool same_rate = true;
+    for (std::uint32_t index = 0; index < instances_.size(); ++index) {
+        const Instance& instance = instances_[index];
+        if (instance.phase == InstancePhase::playing && is_opening(instance) &&
+            instance.sound_rate != first->sound_rate) {
+            sources_->note_other_layer_rate(instance.source);
+            request_stop(index, 0);
+            same_rate = false;
+        }
+    }
+    Command command;
+    command.type = CommandType::start_group;
+    command.section = opening_;
+    command.section.step = step_of(*first);
+    command.section.sample_rate = first->sound_rate;
+    if (!same_rate || !commands_->push(command)) {
+        return;
+    }
+    waiting_ = command.section;
+    waiting_changed_ = false;
+    opening_ = SectionStart();
+}
+
 std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_t fade_frames,
                                               bool event_fade) noexcept {
-    const std::expected<Instance*, Error> instance = find(handle);
+    const std::expected<Instance*, Error> instance = find_changeable(handle);
     if (!instance) {
         return std::unexpected(instance.error());
     }
@@ -192,7 +435,7 @@ std::expected<void, Error> InstancePool::stop(std::uint64_t handle, std::uint32_
 }
 
 std::expected<void, Error> InstancePool::end_loop(std::uint64_t handle) noexcept {
-    const std::expected<Instance*, Error> instance = find(handle);
+    const std::expected<Instance*, Error> instance = find_changeable(handle);
     if (!instance) {
         return std::unexpected(instance.error());
     }
@@ -206,7 +449,7 @@ std::expected<void, Error> InstancePool::end_loop(std::uint64_t handle) noexcept
 }
 
 std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool paused) noexcept {
-    const std::expected<Instance*, Error> instance = find(handle);
+    const std::expected<Instance*, Error> instance = find_changeable(handle);
     if (!instance) {
         return std::unexpected(instance.error());
     }
@@ -217,25 +460,23 @@ std::expected<void, Error> InstancePool::set_paused(std::uint64_t handle, bool p
 
 void InstancePool::stop_buses(std::span<const bool> buses, std::uint32_t fade_frames,
                               bool event_fade) noexcept {
+    for (const std::uint32_t group : {opening_.group, waiting_.group}) {
+        const Instance* const layer = find_layer(group);
+        if (layer != nullptr && buses[layer->start.voice.bus]) {
+            cancel_music(group);
+        }
+    }
     for (std::uint32_t index = 0; index < instances_.size(); ++index) {
-        Instance& instance = instances_[index];
+        const Instance& instance = instances_[index];
         if (!is_live(instance) || !buses[instance.start.voice.bus]) {
             continue;
         }
-        const std::uint32_t frames = event_fade ? instance.start.fade_out_frames : fade_frames;
-        if (instance.stop_requested) {
-            instance.fade_frames = std::min(instance.fade_frames, frames);
-            continue;
-        }
-        // Only the mixer knows how much of a fade out is left: the game time
-        // can stand or run at another speed.
-        request_stop(index, frames);
-        instance.keeps_shorter_fade = true;
+        stop_sooner(index, event_fade ? instance.start.fade_out_frames : fade_frames);
     }
 }
 
 std::expected<std::uint32_t, Error> InstancePool::event_of(std::uint64_t handle) noexcept {
-    const std::expected<Instance*, Error> instance = find(handle);
+    const std::expected<Instance*, Error> instance = find_changeable(handle);
     if (!instance) {
         return std::unexpected(instance.error());
     }
@@ -328,20 +569,7 @@ void InstancePool::step_params(double seconds, const CurveSource& curves) noexce
         if (!is_live(instance) || !instance.start_sent) {
             continue;
         }
-        bool moved = false;
-        for (ParamState& state : std::span(instance.params.values).first(instance.params.count)) {
-            if (state.value == state.target) {
-                continue;
-            }
-            moved = true;
-            const double step = state.speed * seconds;
-            if (state.speed == 0.0 || std::abs(state.target - state.value) <= step) {
-                state.value = state.target;
-            } else {
-                state.value += state.target > state.value ? step : -step;
-            }
-        }
-        if (moved) {
+        if (step_values(instance.params, seconds)) {
             set_curve(
                 static_cast<std::uint32_t>(index),
                 curves.evaluate(curves.user_data, instance.start.rules.event, instance.params));
@@ -412,6 +640,11 @@ void InstancePool::read_voices() noexcept {
             continue;
         }
         const VoiceSlot& slot = voices_[index];
+        if (instance.waits_for_line &&
+            slot.released.load(std::memory_order_acquire) == instance.start_number) {
+            instance.waits_for_line = false;
+            instance.start_time = time_;
+        }
         if (slot.finished.load(std::memory_order_acquire) == instance.start_number) {
             end_instance(static_cast<std::uint32_t>(index));
         } else if (instance.voice == VoiceState::leaving &&
@@ -429,7 +662,7 @@ InstancePool::RankCounts InstancePool::rank_instances(std::span<const float> bus
     kept_decoder_count_ = 0;
     for (std::size_t index = 0; index < instances_.size(); ++index) {
         Instance& instance = instances_[index];
-        instance.chosen = is_live(instance) && is_stream(instance);
+        instance.chosen = is_live(instance) && has_fixed_voice(instance);
         kept_decoder_count_ += keeps_decoder(instance) ? 1U : 0U;
         if (!can_lose_voice(instance) || is_paused(instance)) {
             continue;
@@ -471,14 +704,15 @@ void InstancePool::choose_voices(std::span<const float> bus_gains) noexcept {
     // The Vorbis files that get no reader memory stay virtual. The other
     // ones compete with all instances for the voices: so a voice goes to the
     // next instance in the order that can use it.
-    const std::size_t readers = std::min<std::size_t>(limits_.decoders, counts.vorbis);
+    const std::size_t readers =
+        std::min<std::size_t>(limits_.decoders - fixed_decoder_count_, counts.vorbis);
     select_first(ranks.first(counts.vorbis), readers);
     const std::size_t left_out = counts.vorbis - readers;
     std::copy(ranks.end() -
                   static_cast<std::ptrdiff_t>(std::min(left_out, counts.all - counts.vorbis)),
               ranks.end(), ranks.begin() + static_cast<std::ptrdiff_t>(readers));
     const std::span<VoiceRank> able = ranks.first(counts.all - left_out);
-    const std::size_t voices = std::min<std::size_t>(limits_.voices - stream_count_, able.size());
+    const std::size_t voices = std::min<std::size_t>(limits_.voices - fixed_count_, able.size());
     select_first(able, voices);
     for (const VoiceRank& rank : able.first(voices)) {
         Instance& instance = instances_[rank.instance];
@@ -525,9 +759,15 @@ bool InstancePool::send_losers() noexcept {
 }
 
 void InstancePool::update(double time, bool send, std::span<const float> bus_gains) noexcept {
-    time_ = time;
+    // With the time of the last update: a voice that started since then can be as
+    // loud as after that time.
     read_voices();
+    time_ = time;
     if (!send) {
+        return;
+    }
+    // First, so that a group that the game took back has little time to start.
+    if (!send_music_changes()) {
         return;
     }
     choose_voices(bus_gains);
@@ -536,6 +776,11 @@ void InstancePool::update(double time, bool send, std::span<const float> bus_gai
     if (!send_losers()) {
         return;
     }
+    send_pending();
+    send_music_start();
+}
+
+void InstancePool::send_pending() noexcept {
     // A walk over the pending list that keeps the instances that wait.
     std::uint32_t previous = no_index;
     std::uint32_t index = first_pending_;
@@ -645,6 +890,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     VoiceStart start = voice_values(instance);
     start.source = *source;
     start.fade_in_frames = plan.fade_in_frames;
+    start.start_at = plan.start_at;
     start.real = real;
     start.paused = instance.paused;
     // A stream reads its markers when it opens.
@@ -662,6 +908,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
             .start_number = start_number,
             .leave_number = 0,
             .start = start,
+            .group = instance.start.music.group,
         })) {
         // A stream that is ready stays ready until the next update. The
         // reader memory can go to another instance by then.
@@ -671,6 +918,7 @@ InstancePool::PendingStep InstancePool::send_start(std::uint32_t index) noexcept
     start_count_ = start_number;
     instance.start_number = start_number;
     instance.start_sent = true;
+    instance.waits_for_line = plan.start_at != StartAt::now;
     instance.sent_paused = instance.paused;
     instance.start_time = time_;
     instance.sent_bus = plan.bus;
@@ -826,6 +1074,14 @@ std::expected<Instance*, Error> InstancePool::find(std::uint64_t handle) noexcep
     return &instance;
 }
 
+std::expected<Instance*, Error> InstancePool::find_changeable(std::uint64_t handle) noexcept {
+    const std::expected<Instance*, Error> instance = find(handle);
+    if (instance && is_music(**instance)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return instance;
+}
+
 std::expected<std::uint32_t, Error> InstancePool::issued_slot(std::uint64_t handle) const noexcept {
     const std::uint64_t index = handle & index_mask;
     const auto generation = static_cast<std::uint32_t>(handle >> generation_shift);
@@ -899,10 +1155,14 @@ bool InstancePool::is_paused(const Instance& instance) const noexcept {
 void InstancePool::find_playing_buses(std::span<bool> playing,
                                       std::span<const float> bus_gains) const noexcept {
     std::ranges::fill(playing, false);
+    // With no music before it, a section that waits starts with the next block,
+    // and a sound that waits for a line too.
+    const bool music_plays = plays_music(started_group_);
     for (const Instance& instance : instances_) {
         if (instance.phase == InstancePhase::playing && instance.start_sent &&
-            instance.voice == VoiceState::real && !is_paused(instance) &&
-            bus_gains[instance.start.voice.bus] >= quietest_gain) {
+            instance.voice == VoiceState::real && !is_opening(instance) &&
+            !(music_plays && (is_waiting(instance) || instance.waits_for_line)) &&
+            !is_paused(instance) && bus_gains[instance.start.voice.bus] >= quietest_gain) {
             playing[instance.start.voice.bus] = true;
         }
     }
@@ -930,7 +1190,7 @@ float InstancePool::mixer_fade_volume(const Instance& instance) const noexcept {
     if (fade_in_frames == 0) {
         return 1.0F;
     }
-    if (!instance.start_sent) {
+    if (!instance.start_sent || instance.waits_for_line) {
         return 0.0F;
     }
     const double fade_in_seconds = fade_in_frames / sample_rate_;
@@ -944,6 +1204,18 @@ void InstancePool::request_stop(std::uint32_t index, std::uint32_t fade_frames) 
     instance.fade_frames = fade_frames;
     instance.keeps_shorter_fade = false;
     add_pending(index);
+}
+
+void InstancePool::stop_sooner(std::uint32_t index, std::uint32_t fade_frames) noexcept {
+    Instance& instance = instances_[index];
+    if (instance.stop_requested) {
+        instance.fade_frames = std::min(instance.fade_frames, fade_frames);
+        return;
+    }
+    // Only the mixer knows how much of a fade out is left: the game time can
+    // stand or run at another speed.
+    request_stop(index, fade_frames);
+    instance.keeps_shorter_fade = true;
 }
 
 void InstancePool::note_stop_fade(Instance& instance) const noexcept {
@@ -979,7 +1251,8 @@ void InstancePool::add_pending(std::uint32_t index) noexcept {
 
 void InstancePool::end_instance(std::uint32_t index) noexcept {
     Instance& instance = instances_[index];
-    stream_count_ -= is_stream(instance) ? 1U : 0U;
+    fixed_count_ -= has_fixed_voice(instance) ? 1U : 0U;
+    fixed_decoder_count_ -= has_fixed_decoder(instance) ? 1U : 0U;
     sources_->release(instance.source);
     instance.source = SourceTicket{};
     instance.phase = InstancePhase::ended;

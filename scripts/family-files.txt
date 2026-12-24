@@ -19,6 +19,7 @@ scripts/check-family-files.sh
 scripts/check-format.sh
 scripts/compare-benchmarks.py
 scripts/family-files.txt
+scripts/install-packages.sh
 scripts/run-clang-tidy.sh
 scripts/tools-requirements.txt
 src/desktop/.clang-tidy
@@ -43,6 +44,7 @@ tests/scripts/check_changelog.sh
 tests/scripts/check_compare_benchmarks.sh
 tests/scripts/check_desktop_includes.sh
 tests/scripts/check_family_files.sh
+tests/scripts/check_install_packages.sh
 tests/scripts/check_scripts.sh
 tests/support/global_new_counter.cpp
 tests/support/global_new_counter.hpp

@@ -4,11 +4,23 @@
 #pragma once
 
 #include "core/loop_points.hpp"
+#include "core/music_settings.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace rakit::audio {
+
+// The frames of `seconds` at `sample_rate`, rounded to the nearest one, at most
+// the largest count.
+[[nodiscard]] inline std::uint32_t frames_of_seconds(double seconds,
+                                                     std::uint32_t sample_rate) noexcept {
+    constexpr double max_frames = std::numeric_limits<std::uint32_t>::max();
+    return static_cast<std::uint32_t>(std::min(std::round(seconds * sample_rate), max_frames));
+}
 
 // How an event picks the variant of each new instance.
 enum class PickMode : std::uint8_t {
@@ -65,6 +77,8 @@ struct EventSettings {
     // A random value from the range for each new instance.
     ValueRange volume_db;
     ValueRange pitch_semitones;
+    // A sound with a line of the music here waits for it.
+    StartAt start_at = StartAt::now;
     double fade_in_seconds = 0.0;
     double fade_out_seconds = 0.0;
     // The picked variant plays again with no gap, until the instance stops:

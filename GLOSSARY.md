@@ -11,7 +11,7 @@ A named sound action that the game starts, for example "footstep". An event file
 _Avoid_: Cue, sound, effect
 
 **Event file**:
-A TOML file with one or more sound events, each in a table `[events.NAME]`. The paths of its sounds are relative to its folder.
+A TOML file with sound events, each in a table `[events.NAME]`, and pieces of music, each in a table `[music.NAME]`. The paths of its sounds are relative to its folder.
 _Avoid_: Sound bank, event bank
 
 **Event instance**:
@@ -47,7 +47,7 @@ A group of variants that one value of a game parameter selects.
 _Avoid_: Switch, bank
 
 **Game parameter**:
-A named value that the game sets on an event instance, either a number in a range or one of a list of names.
+A named value that the game sets on an event instance or a piece of music, either a number in a range or one of a list of names.
 _Avoid_: RTPC, variable, property
 
 **Curve**:
@@ -71,17 +71,51 @@ The first frame of a loop, and the frame after its last one. The sound before th
 _Avoid_: Loop region, loop markers
 
 **Ending**:
-The part of a sound after its loop end. It plays once, after the game ends the loop.
+The part of a sound after its loop end. It plays once, after the game ends the loop, or when the music leaves its section at the end.
 _Avoid_: Outro, tail, release
 
 **Notification**:
 A message from the library to the game, delivered on the game thread inside the update: "ended", "marker reached" or "marker end".
 _Avoid_: Callback, event
 
+### Music
+
+**Piece of music**:
+Music with one tempo and one or more sections, in a table `[music.NAME]` of an event file. A context plays one piece at a time.
+_Avoid_: Song, track, score, playlist
+
+**Section**:
+A part of a piece of music with a length in bars, for example "calm" or "battle". It repeats until the game asks for another one, or plays once and goes on to its next section.
+_Avoid_: Segment, music state, part
+
+**Layer**:
+One sound file of a section. All layers of a section start in the same frame and stay together, and each one has its own volume.
+_Avoid_: Stem, track, channel
+
+**Beat**:
+The unit of time of a piece of music. The tempo gives the beats per minute.
+_Avoid_: Tick, pulse
+
+**Bar**:
+A group of beats, 4 by default. The length of a section is a number of bars.
+_Avoid_: Measure
+
+**Line**:
+A place in a section where something can start: a bar, a beat, a half beat or a quarter beat. The start of a section is a line of each kind.
+_Avoid_: Grid point, sync point
+
+**Accent sound**:
+A sound of an event that waits for the next line of the music, and starts there.
+_Avoid_: Stinger, quantized sound
+
+**Output delay**:
+The time from the render call that makes a frame to the moment when the player hears it. The beat that the player hears is the one of that much earlier.
+_Avoid_: Latency, lag, offset
+
 ### Mix
 
 **Voice**:
-One sound file that the mixer plays now. An event instance can have more than one voice.
+One sound file that the mixer plays now, for an event instance or for a layer of the music.
 _Avoid_: Channel, source
 
 **Virtual voice**:
@@ -231,6 +265,8 @@ _Avoid_: CPU percent, DSP usage
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
 - An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
 - A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
+- A **Piece of music** can have **Game parameters**, and each **Layer** can follow them with **Curves**
+- A **Piece of music** has one or more **Sections**, and a **Section** has one to eight **Layers**; each **Layer** that plays has one **Voice**
 - A **Voice** goes to one **Bus**; a **Bus** goes to one parent **Bus** and can have **Sends**
 - A **Mix file** gives the **Buses** of a context; the **Master bus** has no parent and can have the **Limiter**
 - A **Snapshot** and a **Ducking** rule change **Bus** values over time; active **Snapshots** apply in priority order

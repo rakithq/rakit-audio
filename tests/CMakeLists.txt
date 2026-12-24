@@ -36,6 +36,9 @@ target_compile_definitions(rakit_test_support_self_test PRIVATE
 if(NOT WIN32)
     add_test(NAME rakit_check_scripts_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_install_packages_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_install_packages.sh
+            ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_build_options_test
@@ -132,6 +135,7 @@ if(RAKIT_AUDIO_VORBIS)
         capi/debug_tests.cpp
         capi/load_mode_tests.cpp
         capi/mix_source_tests.cpp
+        capi/music_vorbis_tests.cpp
         capi/reload_sound_tests.cpp
         capi/source_rules_tests.cpp
         capi/stream_tests.cpp
@@ -157,6 +161,16 @@ rakit_add_test(rakit_audio_capi_tests
         capi/mix_effects_tests.cpp
         capi/mix_tests.cpp
         capi/mono_tests.cpp
+        capi/music_accent_tests.cpp
+        capi/music_beat_tests.cpp
+        capi/music_change_tests.cpp
+        capi/music_next_tests.cpp
+        capi/music_param_tests.cpp
+        capi/music_play_tests.cpp
+        capi/music_reload_tests.cpp
+        capi/music_share_tests.cpp
+        capi/music_tests.cpp
+        capi/music_wish_tests.cpp
         capi/param_tests.cpp
         capi/playback_control_tests.cpp
         capi/spatial_tests.cpp
@@ -282,15 +296,18 @@ rakit_add_test(rakit_audio_module_tests
         codec/file_loop_tests.cpp
         codec/wav_marker_tests.cpp
         codec/wav_tests.cpp
+        core/beat_clock_tests.cpp
         core/debug_data_tests.cpp
         core/effects_tests.cpp
         core/mix_loops_tests.cpp
+        core/music_timeline_tests.cpp
         core/panner_tests.cpp
         core/loop_points_tests.cpp
         core/resampler_tests.cpp
         core/reverb_tests.cpp
         data/event_reader_tests.cpp
         data/mix_reader_tests.cpp
+        data/music_reader_tests.cpp
         data/toml_tests.cpp
     LIBRARIES rakit_audio_core rakit_audio_test_host rakit_audio_golden_wav
     SHARDS 8)

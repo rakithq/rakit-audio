@@ -183,20 +183,43 @@ bool check_vorbis(std::string_view bytes) {
            (!decoder || (check_reader(*decoder, bytes) && decode_like_a_stream(*decoder, bytes)));
 }
 
+// A piece of music with one section of 12000 frames at 48 kHz.
+std::string music_piece(const std::string& name, const std::string& mode) {
+    return "[music." + name + "]\nbpm = 240\nbeats_per_bar = 1\nload = '" + mode + "'\n[music." +
+           name + ".sections.one]\nbars = 1\nlayers = [{ sound = 'a' }]\n";
+}
+
+// Renders 16384 frames, and checks that at most 10 sounds are in them.
+bool renders_safely(rkau_context* context) {
+    std::vector<float> block(std::size_t{4096} * 2);
+    bool safe = true;
+    for (int step = 0; safe && step < 4; ++step) {
+        safe = rkau_context_update(context, 0.0F) == RKAU_OK &&
+               rkau_context_render(context, block.data(), 4096) == RKAU_OK &&
+               std::ranges::all_of(block, [](float sample) {
+                   return std::isfinite(sample) && std::fabs(sample) <= 10.0F * max_resampled;
+               });
+    }
+    return safe;
+}
+
 // Plays the file in a context in each load mode, two of them looped, from its
-// start, from a place in the middle, and with loop points, and checks the
-// output and the host side after the destroy.
+// start, from a place in the middle, and with loop points, and as music, and
+// checks the output and the host side after the destroy.
 bool check_context(std::string_view bytes) {
     TestHost host;
-    host.files.add("events.toml", "[events.c]\nsounds = ['a']\nloop = true\n"
-                                  "[events.d]\nsounds = ['a']\nload = 'decoded'\n"
-                                  "[events.s]\nsounds = ['a']\nload = 'stream'\nloop = true\n"
-                                  "[events.e]\nsounds = ['a']\nloop = true\n"
-                                  "loop_start = 1500\nloop_end = 4000\n"
-                                  "[events.f]\nsounds = ['a']\nload = 'decoded'\nloop = true\n"
-                                  "loop_start = 1500\nloop_end = 4000\n"
-                                  "[events.t]\nsounds = ['a']\nload = 'stream'\nloop = true\n"
-                                  "loop_start = 1500\nloop_end = 14000\n");
+    host.files.add("events.toml",
+                   std::string("[events.c]\nsounds = ['a']\nloop = true\n"
+                               "[events.d]\nsounds = ['a']\nload = 'decoded'\n"
+                               "[events.s]\nsounds = ['a']\nload = 'stream'\nloop = true\n"
+                               "[events.e]\nsounds = ['a']\nloop = true\n"
+                               "loop_start = 1500\nloop_end = 4000\n"
+                               "[events.f]\nsounds = ['a']\nload = 'decoded'\nloop = true\n"
+                               "loop_start = 1500\nloop_end = 4000\n"
+                               "[events.t]\nsounds = ['a']\nload = 'stream'\nloop = true\n"
+                               "loop_start = 1500\nloop_end = 14000\n") +
+                       music_piece("c", "compressed") + music_piece("d", "decoded") +
+                       music_piece("s", "stream"));
     host.files.add("a", std::string(bytes));
     host.streams.add("a", std::string(bytes));
     rkau_context_desc desc = host.context_desc();
@@ -219,13 +242,11 @@ bool check_context(std::string_view bytes) {
         passed = passed && rkau_event_find(context, name, 1, &event) == RKAU_OK;
         passed = passed && rkau_event_play_at(context, event, start_seconds, nullptr) == RKAU_OK;
     }
-    std::vector<float> block(std::size_t{4096} * 2);
-    for (int step = 0; passed && step < 4; ++step) {
-        passed = rkau_context_update(context, 0.0F) == RKAU_OK &&
-                 rkau_context_render(context, block.data(), 4096) == RKAU_OK &&
-                 std::ranges::all_of(block, [](float sample) {
-                     return std::isfinite(sample) && std::fabs(sample) <= 7.0F * max_resampled;
-                 });
+    passed = passed && renders_safely(context);
+    for (const char* name : {"c", "d", "s"}) {
+        rkau_music_id music = 0;
+        passed = passed && rkau_music_find(context, name, 1, &music) == RKAU_OK;
+        passed = passed && rkau_music_play(context, music, 0) == RKAU_OK && renders_safely(context);
     }
     passed = rkau_context_destroy(context) == RKAU_OK && passed;
     return passed && host.allocator.live_allocations() == 0 && host.allocator.errors() == 0 &&
