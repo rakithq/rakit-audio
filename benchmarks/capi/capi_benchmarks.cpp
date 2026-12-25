@@ -99,8 +99,7 @@ struct CountingAllocator {
     }
 };
 
-// Files from memory: an event file, a mix file, a WAV file and a Vorbis
-// file.
+// Files from memory: an event file, a mix file, a tone and a Vorbis file.
 struct MemoryFiles {
     std::string events;
     std::string mix;
@@ -116,7 +115,7 @@ struct MemoryFiles {
             file = &self->events;
         } else if (name == "mix.toml") {
             file = &self->mix;
-        } else if (name == "tone.wav") {
+        } else if (name == "tone") {
             file = &self->tone;
         } else if (name == "machine.ogg") {
             file = &self->machine;
@@ -167,12 +166,12 @@ constexpr std::string_view bus_mix = "[bus.sfx]\nhigh_pass_hz = 80\n"
                                      "[bus.master.limiter]\n";
 
 // 100 samples of 20 render blocks of 512 stereo frames at 48 kHz, with 64
-// voices of a 16-bit mono WAV file at `file_rate` that play the whole time,
-// with the event settings `settings`. With a mix file, the voices play on
+// voices of the sound file `sound` that play the whole time, with the event
+// settings `settings`. With a mix file, the voices play on
 // its buses b0 to b3 in turns. With `placed`, the voices are on a circle
 // around the listener, at distances from 1 to 8. Before each sample,
 // untimed, the voices stop and 64 new ones start.
-Result render_voices(std::string_view name, std::uint32_t file_rate, std::string_view settings,
+Result render_voices(std::string_view name, std::string sound, std::string_view settings,
                      std::string_view mix = {}, bool placed = false) {
     constexpr int samples = 100;
     constexpr int blocks = 20;
@@ -184,19 +183,19 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
     const int event_count = mix.empty() ? 1 : 4;
     for (int index = 0; index < event_count; ++index) {
         const std::string number = std::to_string(index);
-        files.events += "[events.tone" + number + "]\nsounds = ['tone.wav']\n";
+        files.events += "[events.tone" + number + "]\nsounds = ['tone']\n";
         if (!mix.empty()) {
             files.events += "bus = 'b" + number + "'\n";
         }
         files.events += settings;
     }
     files.mix = mix;
-    files.tone = rakit::test::make_wav(rakit::test::WavSpec{.sample_rate = file_rate},
-                                       rakit::test::sine(file_rate, 1, 440.0, 0.25, file_rate));
+    files.tone = std::move(sound);
     bool got_diagnostic = false;
     rkau_context_desc desc = make_desc(allocator, files, got_diagnostic);
     desc.max_voices = voices;
     desc.max_instances = voices;
+    desc.max_decoders = voices;
     rkau_context* context = nullptr;
     std::array<rkau_event_id, 4> events{};
     Result result;
@@ -251,6 +250,22 @@ Result render_voices(std::string_view name, std::uint32_t file_rate, std::string
     return result;
 }
 
+// The same with a 16-bit mono WAV file at `file_rate`.
+Result render_voices(std::string_view name, std::uint32_t file_rate, std::string_view settings,
+                     std::string_view mix = {}, bool placed = false) {
+    return render_voices(
+        name,
+        rakit::test::make_wav(rakit::test::WavSpec{.sample_rate = file_rate},
+                              rakit::test::sine(file_rate, 1, 440.0, 0.25, file_rate)),
+        settings, mix, placed);
+}
+
+// The bytes of a file of the tests.
+std::string read_file(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
 // Sounds at the output rate with no pitch: each frame of the output is a
 // frame of the sound.
 Result render_64_voices() {
@@ -298,6 +313,11 @@ Result render_64_voices_3d() {
                          {}, true);
 }
 
+// Stereo music in an MP3 file of 128 kbit/s, which each voice decodes.
+Result render_64_voices_mp3() {
+    return render_voices("render_64_voices_mp3", read_file(RAKIT_BENCH_MP3), "");
+}
+
 // The scene of the milestone target: 128 real voices of a looped 44.1 kHz
 // Vorbis file as 3D events, each with its own low-pass filter, and 1,024
 // virtual ones farther away.
@@ -311,8 +331,7 @@ class FullScene {
                         "params.depth = { range = [0, 1], default = 0.5 }\n"
                         "curves = [{ param = 'depth', target = 'low_pass_hz', "
                         "points = [[0, 500], [1, 8000]] }]\n";
-        std::ifstream sound(RAKIT_BENCH_SOUND, std::ios::binary);
-        files_.machine.assign(std::istreambuf_iterator<char>(sound), {});
+        files_.machine = read_file(RAKIT_BENCH_SOUND);
         rkau_context_desc desc = make_desc(allocator_, files_, failed_);
         desc.max_voices = real_count;
         desc.max_decoders = real_count;
@@ -473,7 +492,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s [--filter TEXT]\n", argv[0]);
         return 2;
     }
-    const std::array<std::pair<std::string_view, Result (*)()>, 10> benchmarks = {{
+    const std::array<std::pair<std::string_view, Result (*)()>, 11> benchmarks = {{
         {"get_version", get_version},
         {"render_64_voices", render_64_voices},
         {"render_64_voices_pitched", render_64_voices_pitched},
@@ -481,6 +500,7 @@ int main(int argc, char** argv) {
         {"render_64_voices_reverb", render_64_voices_reverb},
         {"render_64_voices_filtered", render_64_voices_filtered},
         {"render_64_voices_3d", render_64_voices_3d},
+        {"render_64_voices_mp3", render_64_voices_mp3},
         {"render_128_voices_1024_virtual", render_128_voices_1024_virtual},
         {"render_moving_scene", render_moving_scene},
         {"update_1152_instances", update_1152_instances},

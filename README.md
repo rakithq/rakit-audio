@@ -62,7 +62,8 @@ the ABI ([docs/c-api-rules.md](docs/c-api-rules.md), section 10).
 | Option | CMake option | Values |
 | --- | --- | --- |
 | `RKAU_VORBIS` | `RAKIT_AUDIO_VORBIS` | `1` (`ON`, default): the Ogg Vorbis decoder. `0` (`OFF`): no decoder; an Ogg Vorbis file is then a file of no known format, which a decoder plug-in can still decode. |
-| `RKAU_SIMD` | `RAKIT_AUDIO_SIMD` | `1` (`ON`, default): the hot loops of the mixer and the Vorbis decoder with SSE2 and AVX2 (x64) or NEON (ARM64) instructions, and in plain C++. The library takes the fastest ones that the processor has. `0` (`OFF`): only the plain C++ loops, which are slower. |
+| `RKAU_MP3` | `RAKIT_AUDIO_MP3` | `1` (`ON`, default): the MP3 decoder. `0` (`OFF`): no decoder; an MP3 file is then a file of no known format, which a decoder plug-in can still decode. |
+| `RKAU_SIMD` | `RAKIT_AUDIO_SIMD` | `1` (`ON`, default): the hot loops of the mixer and the decoders with SSE2 and AVX2 (x64) or NEON (ARM64) instructions, and in plain C++. The library takes the fastest ones that the processor has. `0` (`OFF`): only the plain C++ loops, which are slower. |
 
 With CMake, set the CMake option, for example `-DRAKIT_AUDIO_VORBIS=OFF`.
 With another build system, compile the source files of the library with a

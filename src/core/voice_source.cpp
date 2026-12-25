@@ -1,6 +1,7 @@
 #include "core/voice_source.hpp"
 
 #include "codec/ima_adpcm.hpp"
+#include "codec/mp3_file.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/plugins.hpp"
@@ -49,6 +50,10 @@ void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame
     case SourceKind::vorbis:
         reader_.start(*start.vorbis, start.reader_memory);
         channel_count_ = start.vorbis->channel_count();
+        break;
+    case SourceKind::mp3:
+        mp3_reader_.start(*start.mp3, start.reader_memory);
+        channel_count_ = start.mp3->channel_count();
         break;
     case SourceKind::ima:
         ima_sound_ = start.ima;
@@ -118,6 +123,8 @@ void VoiceSource::seek(std::uint64_t frame) noexcept {
         seek_plugin(frame);
     } else if (kind_ == SourceKind::vorbis) {
         skip_ = reader_.seek(frame);
+    } else if (kind_ == SourceKind::mp3) {
+        skip_ = mp3_reader_.seek(frame);
     }
     frame_ = frame;
 }
@@ -464,6 +471,18 @@ VoiceSource::Read VoiceSource::read_decoded(float* left, float* right,
     return Read::frame;
 }
 
+void VoiceSource::read_interleaved(float* left, float* right, std::uint32_t& count) noexcept {
+    count = std::min(frames_left(count), packet_frames_ - packet_index_);
+    const float* from = interleaved_ + (std::size_t{packet_index_} * channel_count_);
+    for (std::uint32_t frame = 0; frame < count; ++frame) {
+        left[frame] = codec::safe_sample(from[std::size_t{frame} * channel_count_]);
+        right[frame] = channel_count_ == 2 ? codec::safe_sample(from[(std::size_t{frame} * 2) + 1])
+                                           : left[frame];
+    }
+    packet_index_ += count;
+    frame_ += count;
+}
+
 VoiceSource::Read VoiceSource::read_on(float* left, float* right, std::uint32_t& count) noexcept {
     if (kind_ == SourceKind::decoded) {
         return read_decoded(left, right, count);
@@ -472,16 +491,14 @@ VoiceSource::Read VoiceSource::read_on(float* left, float* right, std::uint32_t&
         if (const Read result = next_plugin_frames(); result != Read::frame) {
             return result;
         }
-        count = std::min(frames_left(count), packet_frames_ - packet_index_);
-        const float* from = plugin_frames_ + (std::size_t{packet_index_} * channel_count_);
-        for (std::uint32_t frame = 0; frame < count; ++frame) {
-            left[frame] = codec::safe_sample(from[std::size_t{frame} * channel_count_]);
-            right[frame] = channel_count_ == 2
-                               ? codec::safe_sample(from[(std::size_t{frame} * 2) + 1])
-                               : left[frame];
+        read_interleaved(left, right, count);
+        return Read::frame;
+    }
+    if (kind_ == SourceKind::mp3) {
+        if (const Read result = next_mp3_packet(); result != Read::frame) {
+            return result;
         }
-        packet_index_ += count;
-        frame_ += count;
+        read_interleaved(left, right, count);
         return Read::frame;
     }
     if (kind_ == SourceKind::vorbis ||
@@ -526,6 +543,7 @@ VoiceSource::Read VoiceSource::read_frame(Frame& out) noexcept {
     case SourceKind::decoded:
     case SourceKind::vorbis:
     case SourceKind::plugin:
+    case SourceKind::mp3:
         break;
     }
     return Read::end;
@@ -558,6 +576,23 @@ VoiceSource::Read VoiceSource::next_file_packet() noexcept {
         return Read::frame;
     }
     // The end of the file, or a last packet that is not complete.
+    return end_file();
+}
+
+VoiceSource::Read VoiceSource::next_mp3_packet() noexcept {
+    while (packet_index_ >= packet_frames_) {
+        const codec::Mp3Packet packet = mp3_reader_.next();
+        if (packet.frame_count > 0) {
+            interleaved_ = packet.samples;
+            set_packet(packet.frame_count);
+        } else if (const Read result = end_file(); result != Read::frame) {
+            return result;
+        }
+    }
+    return Read::frame;
+}
+
+VoiceSource::Read VoiceSource::end_file() noexcept {
     if (!loop_ || pads_ || pass_frames_ == 0) {
         return Read::end;
     }
@@ -851,6 +886,7 @@ VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
 }
 
 VoiceSource::Read VoiceSource::next_plugin_frames() noexcept {
+    interleaved_ = plugin_frames_;
     while (packet_index_ >= packet_frames_) {
         const Read result =
             kind_ == SourceKind::plugin ? decode_plugin_file() : decode_plugin_stream();
@@ -879,11 +915,7 @@ VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
         return Read::frame;
     }
     // The plug-in has no more frames: the pass ends.
-    if (!loop_ || pads_ || pass_frames_ == 0) {
-        return Read::end;
-    }
-    seek(loop_start_);
-    return Read::frame;
+    return end_file();
 }
 
 VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {

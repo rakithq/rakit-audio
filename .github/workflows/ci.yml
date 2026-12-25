@@ -46,8 +46,8 @@ jobs:
             cc: clang-19
             cxx: clang++-19
             preset: ci-tsan
-          # This job also builds without the Ogg Vorbis decoder and the SIMD
-          # loops.
+          # This job also builds without the Ogg Vorbis decoder, the MP3 decoder
+          # and the SIMD loops.
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
@@ -449,7 +449,7 @@ jobs:
       CXX: g++-14
       # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
       # "--no-allocation NAME" for each.
-      NO_ALLOCATION: "--no-allocation render_64_voices --no-allocation render_64_voices_pitched --no-allocation render_64_voices_buses --no-allocation render_64_voices_3d --no-allocation render_64_voices_reverb --no-allocation render_128_voices_1024_virtual --no-allocation render_moving_scene --no-allocation update_1152_instances"
+      NO_ALLOCATION: "--no-allocation render_64_voices --no-allocation render_64_voices_pitched --no-allocation render_64_voices_buses --no-allocation render_64_voices_3d --no-allocation render_64_voices_reverb --no-allocation render_64_voices_mp3 --no-allocation render_128_voices_1024_virtual --no-allocation render_moving_scene --no-allocation update_1152_instances"
     steps:
       - uses: actions/checkout@v7
         with:

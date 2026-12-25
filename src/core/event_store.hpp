@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codec/mp3_file.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
@@ -53,12 +54,14 @@ struct Sound {
     // The samples of the decoded mode, and of a PCM or float WAV file in the
     // compressed mode.
     codec::DecodedSound decoded;
-    // The bytes of a Vorbis file or an IMA ADPCM WAV file in the compressed
-    // mode, from the host file interface. The host gets them back when the
-    // sound is destroyed.
+    // The bytes of a Vorbis file, an MP3 file or an IMA ADPCM WAV file in the
+    // compressed mode, from the host file interface. The host gets them back
+    // when the sound is destroyed.
     std::string_view file;
     // The Vorbis file in `file`.
     codec::VorbisFile vorbis;
+    // The MP3 file in `file`, with 0 channels for another file.
+    codec::Mp3File mp3;
     // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
     ImaSound ima;
     // The file of a decoder plug-in in the compressed mode, in `file`.
@@ -507,6 +510,8 @@ class EventStore {
                                                         Sound& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    [[nodiscard]] std::expected<void, Error> read_mp3(std::string_view bytes, data::LoadMode mode,
+                                                      Sound& sound) const noexcept;
     // The setup for the Vorbis file `bytes`: one that fits, or a new one.
     [[nodiscard]] std::expected<const codec::VorbisSetup*, codec::VorbisFailure>
     find_or_make_setup(std::string_view bytes) noexcept;

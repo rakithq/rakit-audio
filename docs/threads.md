@@ -73,6 +73,13 @@ keep the start of the part after its loop. So `decode` can run on the two
 threads at the same time, with different voice memory.
 See [plug-ins](plugins.md).
 
+## The stack of the audio thread
+
+`rkau_context_render` needs the most stack when it decodes an MP3 file: about
+17 KB for one decoder call, and the calls of many voices do not add up. A game
+that makes the audio thread itself must give it enough stack for this. The
+threads of an audio device have much more on desktop systems.
+
 ## Streams on a thread of the game
 
 The stream interface lets a game read stream files on its own thread for

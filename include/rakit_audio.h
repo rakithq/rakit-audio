@@ -86,6 +86,14 @@ RKAU_API uint32_t rkau_get_version(void);
 #define RKAU_BUILD_OPTION_VORBIS RKAU_U32(0x1u)
 
 /**
+ * @brief The library has the MP3 decoder (the build option RKAU_MP3, on by
+ * default). Without it, an MP3 file is a file of no known format: its load
+ * gives the same warning as such a file. A decoder plug-in can still decode
+ * it.
+ */
+#define RKAU_BUILD_OPTION_MP3 RKAU_U32(0x2u)
+
+/**
  * @brief Gives the build options of the compiled library.
  *
  * Build options are choices that change the compiled library, for example a
@@ -95,7 +103,7 @@ RKAU_API uint32_t rkau_get_version(void);
  * a result code, because it cannot fail.
  *
  * @return A set of RKAU_BUILD_OPTION_* bits. A build with the default
- * options gives RKAU_BUILD_OPTION_VORBIS.
+ * options gives RKAU_BUILD_OPTION_VORBIS and RKAU_BUILD_OPTION_MP3.
  */
 RKAU_API uint32_t rkau_get_build_options(void);
 
@@ -687,10 +695,10 @@ typedef struct rkau_context_desc {
      */
     uint32_t stream_blocks_ahead;
     /**
-     * @brief The most Ogg Vorbis decoders that work at one time, from 1 to
-     * RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_DECODERS. Each instance
-     * of an Ogg Vorbis file with the load mode "compressed" uses one while it
-     * has a voice. When all work, the other instances of such files are
+     * @brief The most Ogg Vorbis and MP3 decoders that work at one time, from
+     * 1 to RKAU_MAX_POOL_SIZE. 0 gives RKAU_DEFAULT_MAX_DECODERS. Each instance
+     * of an Ogg Vorbis or MP3 file with the load mode "compressed" uses one
+     * while it has a voice. When all work, the other instances of such files are
      * virtual. A stream does not use one: it has its own.
      */
     uint32_t max_decoders;
@@ -1029,15 +1037,25 @@ RKAU_API rkau_result rkau_context_set_output_delay(rkau_context* context, float 
  * and the markers of the files have no effect.
  *
  * A sound file is a WAV file with 16-bit or 24-bit PCM, 32-bit float or
- * 4-bit IMA ADPCM samples, or an Ogg Vorbis file, with 1 or 2 channels and
- * 1000 to 384000 frames per second. The comment header of a Vorbis file
- * must fit in one Ogg page (about 64 KB, so no large cover image). A build
- * without RKAU_BUILD_OPTION_VORBIS cannot decode Ogg Vorbis files. The
- * markers of a WAV file are the cue points of its "cue " chunk, with the
+ * 4-bit IMA ADPCM samples, an Ogg Vorbis file or an MP3 file, with 1 or 2
+ * channels and 1000 to 384000 frames per second. The comment header of a
+ * Vorbis file must fit in one Ogg page (about 64 KB, so no large cover image).
+ * A build without RKAU_BUILD_OPTION_VORBIS cannot decode Ogg Vorbis files.
+ *
+ * An MP3 file has Layer III audio of MPEG 1, 2 or 2.5 with a constant or a
+ * variable bit rate, but not in free format. Tags of any size are left out,
+ * and so is the silence that the encoder added, when the file tells it (the
+ * header of LAME and FFmpeg). A damaged part is left out too: the sound goes
+ * on with the next good MP3 frame. An MP3 file cannot play with the load mode
+ * "stream": its play ends at once, with a warning. A decoder of an MP3 file
+ * uses about 17 KB of the stack of the thread that calls rkau_context_render.
+ * A build without RKAU_BUILD_OPTION_MP3 cannot decode MP3 files.
+ *
+ * The markers of a WAV file are the cue points of its "cue " chunk, with the
  * names ("labl") and region lengths ("ltxt") of its LIST "adtl" chunk
  * (RKAU_NOTIFICATION_MARKER). The diagnostics callback gets each warning
  * and error. A missing or broken sound file (also an IMA ADPCM block with a
- * step index above 88), or a Vorbis file that needs more than
+ * step index above 88), or a Vorbis or MP3 file that needs more than
  * decoder_memory_size, is a warning: the event loads without that variant.
  * Markers after the last frame, regions past it, marker names that are not
  * UTF-8 and a "cue " chunk or LIST "adtl" chunk that the end of the file
@@ -2218,8 +2236,8 @@ typedef struct rkau_decoder_info {
  * A sound file uses the first decoder plug-in, in register order, whose
  * extensions have the extension of the path and whose magic bytes are the
  * first bytes of the file. When no plug-in fits, the built-in decoders
- * (WAV, Ogg Vorbis) try the file. A decoder plug-in works in each load mode:
- * the decoded mode decodes the whole sound at the load, the compressed mode
+ * (WAV, Ogg Vorbis, MP3) try the file. A decoder plug-in works in each load
+ * mode: the decoded mode decodes the whole sound at the load, the compressed mode
  * keeps the file bytes in memory and decodes while the sound plays, and the
  * stream mode decodes the blocks of a stream. Sounds of decoder plug-ins
  * have no markers.

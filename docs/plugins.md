@@ -192,7 +192,7 @@ rkau_result example_bit_crusher_register(rkau_context* context) {
 A sound file uses the first decoder plug-in, in register order, whose
 extensions have the extension of the path (with no regard to the case of
 ASCII letters) and whose magic bytes are the first bytes of the file. When no
-plug-in fits, the built-in decoders (WAV and Ogg Vorbis) try the file.
+plug-in fits, the built-in decoders (WAV, Ogg Vorbis and MP3) try the file.
 
 A decoder plug-in has three callbacks, and one shape for all load modes:
 

@@ -80,7 +80,8 @@ compare the major and the minor version:
 `rkau_get_build_options` gives the build options of the compiled library:
 a set of `RKAU_BUILD_OPTION_*` bits. A build without the Ogg Vorbis decoder
 (the CMake option `RAKIT_AUDIO_VORBIS=OFF`) has no `RKAU_BUILD_OPTION_VORBIS`
-bit. A game that ships Ogg Vorbis files can check the bit at start:
+bit, and one without the MP3 decoder (`RAKIT_AUDIO_MP3=OFF`) has no
+`RKAU_BUILD_OPTION_MP3` bit. A game that ships Ogg Vorbis files can check the bit at start:
 
 ```c
     if ((rkau_get_build_options() & RKAU_BUILD_OPTION_VORBIS) == 0) {
@@ -170,7 +171,7 @@ fields that a game sets most:
 | `clock` | The clock of the input events, for [the beat of the music](#the-beat). | No beat. |
 
 The other fields set the sizes of the command queue, the streams, the Ogg
-Vorbis decoders and the marker queue; the header tells each one.
+Vorbis and MP3 decoders and the marker queue; the header tells each one.
 
 <!-- example: tests/docs/guide.c#create -->
 ```c

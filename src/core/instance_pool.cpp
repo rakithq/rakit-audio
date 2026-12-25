@@ -701,7 +701,7 @@ InstancePool::RankCounts InstancePool::rank_instances(std::span<const float> bus
 void InstancePool::choose_voices(std::span<const float> bus_gains) noexcept {
     const RankCounts counts = rank_instances(bus_gains);
     const std::span<VoiceRank> ranks = ranks_.first(counts.all);
-    // The Vorbis files that get no reader memory stay virtual. The other
+    // The files with a decoder that get no reader memory stay virtual. The other
     // ones compete with all instances for the voices: so a voice goes to the
     // next instance in the order that can use it.
     const std::size_t readers =
@@ -932,7 +932,7 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
     // For the next time that it is virtual: the new pitch can come in the
     // same update as the voice.
     voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
-    // Only a Vorbis file and a file of a decoder plug-in have reader memory.
+    // Only a file with a decoder has reader memory.
     const bool keeps_reader =
         !needs_decoder(plan.sound->kind) || instance.source.decoder != SourceTicket::none;
     if (!take_decoder(instance)) {
