@@ -136,3 +136,21 @@ for i in range(FRAMES):
     sweep.append(0.4 * math.sin(phase) + 0.05 * (noise / 1073741824.0 - 1.0))
 encode_samples_with_lame("mp3_sweep_mono", 1, RATE, sweep,
                          ["-b", "32", "-t", "--resample", "11.025"])
+
+# Long sounds for the streams, whose blocks have only a part of the file: a tone
+# whose loud and bright parts change with quiet ones, in mono at 44,100 Hz, 5
+# seconds. With one bit rate, a frame has 208 or 209 bytes: the frames at this
+# sample rate have no whole number of bytes. With a variable bit rate, the
+# sizes of the frames change a lot.
+RATE = 44100
+FRAMES = 5 * RATE
+long_sound = []
+noise = 1
+for i in range(FRAMES):
+    noise = (noise * 1103515245 + 12345) % 2147483648
+    bright = 0.5 - 0.5 * math.cos(2.0 * math.pi * i / (1.25 * RATE))
+    slow = 300.0 + 40.0 * (i // 11025 % 7)
+    long_sound.append(0.3 * tone(slow, RATE, i) +
+                      bright * bright * 0.25 * (noise / 1073741824.0 - 1.0))
+encode_samples_with_lame("mp3_long_cbr", 1, RATE, long_sound, ["-b", "64"])
+encode_samples_with_lame("mp3_long_vbr", 1, RATE, long_sound, ["-V", "5"])

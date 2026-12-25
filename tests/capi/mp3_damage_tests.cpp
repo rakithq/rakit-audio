@@ -4,6 +4,7 @@
 #include "mp3_support.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "range_context.hpp"
 #include "test_host.hpp"
 
 #include <algorithm>
@@ -19,11 +20,16 @@ using rakit::test::id3v1_tag;
 using rakit::test::id3v2_tag;
 using rakit::test::id3v2_tag_with_footer;
 using rakit::test::max_difference;
+using rakit::test::MemoryStreams;
 using rakit::test::mp3_frames;
 using rakit::test::mp3_packet;
 using rakit::test::Mp3FramePlace;
+using rakit::test::no_change;
 using rakit::test::peak;
 using rakit::test::play_mp3;
+using rakit::test::played_part;
+using rakit::test::RangeContext;
+using rakit::test::small_blocks;
 using rakit::test::TestContext;
 using rakit::test::TestHost;
 using rakit::test::without_mp3_header;
@@ -39,20 +45,42 @@ std::string plain_music() {
     return without_mp3_header(music());
 }
 
-// All frames that `bytes` play from the start, the same in each load mode.
-std::vector<float> play_file(const std::string& bytes) {
+// All frames that `bytes` play from the start, the same in both load modes of a
+// file in memory.
+std::vector<float> play_in_memory(const std::string& bytes) {
     std::vector<float> decoded = play_mp3(bytes, "decoded");
     CHECK(max_difference(play_mp3(bytes, "compressed"), decoded) < 1e-6F);
     return decoded;
 }
 
-// Checks a play of a file that lost `lost` of its MP3 frames from the frame
+// The first `frames` frames that `bytes` play as a stream, whose blocks do not
+// have the whole file and need an update each. The stream must end in them.
+std::vector<float> play_stream(const std::string& bytes, std::size_t frames) {
+    RangeContext range("sound.mp3", bytes, "load = 'stream'", small_blocks, no_change);
+    CHECK(range.ok());
+    range.host.streams.set_mode(MemoryStreams::Mode::deferred);
+    const rkau_instance instance = range.play_at(0.0);
+    std::vector<float> samples = range.render(frames);
+    CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
+    CHECK(range.host.streams.errors() == 0);
+    CHECK(range.host.diagnostics.text().empty());
+    return samples;
+}
+
+// All frames that `bytes` play from the start, the same in each load mode.
+std::vector<float> play_file(const std::string& bytes) {
+    std::vector<float> decoded = play_in_memory(bytes);
+    const std::size_t frames = (decoded.size() / 2) + 512;
+    CHECK(max_difference(play_stream(bytes, frames), played_part(decoded, 0, frames)) < 1e-6F);
+    return decoded;
+}
+
+// Checks a play `played` of a file that lost `lost` of its MP3 frames from the frame
 // `damaged` on: the start and the end are as before, and there is no silence for
 // the missing part. Up to 2 more frames need bytes of a lost one.
-void check_damage(const std::string& bytes, std::size_t damaged, std::size_t lost) {
+void check_damage(const std::vector<float>& played, std::size_t damaged, std::size_t lost) {
     constexpr std::size_t most_more = 2;
     const std::vector<float> whole = play_file(plain_music());
-    const std::vector<float> played = play_file(bytes);
     CHECK(played.size() <= whole.size() - (lost * mp3_packet * 2));
     CHECK(played.size() >= whole.size() - ((lost + most_more) * mp3_packet * 2));
     CHECK(played.size() % (mp3_packet * 2) == 0);
@@ -126,7 +154,13 @@ TEST_CASE("an MP3 file whose tag tells a wrong size still plays") {
     // An APE tag at the end that is larger than the file.
     std::string large = ape_tag(900);
     large[large.size() - 18] = '\x7F';
-    CHECK(max_difference(play_file(bytes + large), plain) == 0.0F);
+    CHECK(max_difference(play_in_memory(bytes + large), plain) == 0.0F);
+    // The bytes of the file do not fit its header, so a stream does not know where
+    // the silence of the encoder at the end starts: it plays it.
+    const std::size_t frames = plain.size() / 2;
+    std::vector<float> played = play_stream(bytes + large, frames + (2 * mp3_packet));
+    played.resize(plain.size());
+    CHECK(max_difference(played, plain) < 1e-6F);
 }
 
 TEST_CASE("an MP3 file with missing bytes in the middle plays to its end") {
@@ -136,13 +170,13 @@ TEST_CASE("an MP3 file with missing bytes in the middle plays to its end") {
     // the next.
     std::string cut = bytes;
     cut.erase(frames[15].offset + 100, 50);
-    check_damage(cut, 15, 1);
+    check_damage(play_file(cut), 15, 1);
     cut = bytes;
     cut.erase(frames[15].offset, frames[15].size);
-    check_damage(cut, 15, 1);
+    check_damage(play_file(cut), 15, 1);
     cut = bytes;
     cut.erase(frames[15].offset + 200, 300);
-    check_damage(cut, 15, 2);
+    check_damage(play_file(cut), 15, 2);
 }
 
 TEST_CASE("an MP3 file with changed bytes in the middle plays to its end") {
@@ -152,25 +186,42 @@ TEST_CASE("an MP3 file with changed bytes in the middle plays to its end") {
     // The header of a frame.
     changed.replace(frames[15].offset, 4, 4, '\0');
     // The frame before it has no header after it, but its bytes are right.
-    check_damage(changed, 15, 1);
+    check_damage(play_file(changed), 15, 1);
     // All bytes of 3 frames.
     changed = bytes;
     changed.replace(frames[15].offset, frames[15].size * 3, frames[15].size * 3, '\x5A');
-    check_damage(changed, 15, 3);
+    check_damage(play_file(changed), 15, 3);
     // The sound of a frame: its place stays.
     changed = bytes;
     changed.replace(frames[15].offset + 40, 300, 300, '\x5A');
-    check_damage(changed, 15, 0);
+    check_damage(play_file(changed), 15, 0);
 }
 
 TEST_CASE("an MP3 file with other bytes between two frames plays all its frames") {
     const std::string bytes = plain_music();
     const std::vector<Mp3FramePlace> frames = mp3_frames(bytes);
-    for (const std::size_t size : {std::size_t{1}, std::size_t{700}, std::size_t{100000}}) {
+    const auto with_bytes = [&](std::size_t size) {
         std::string file = bytes;
         file.insert(frames[15].offset, std::string(size, '\xFF'));
-        check_damage(file, 15, 0);
-    }
+        return file;
+    };
+    check_damage(play_file(with_bytes(1)), 15, 0);
+    check_damage(play_file(with_bytes(700)), 15, 0);
+    const std::string file = with_bytes(100000);
+    const std::vector<float> decoded = play_in_memory(file);
+    check_damage(decoded, 15, 0);
+    // A stream reads these bytes in the time of the sound: silence comes for them,
+    // and then the frames after them.
+    std::vector<float> played = play_stream(file, 96000);
+    const auto is_sound = [](float sample) { return sample != 0.0F; };
+    const auto last = std::ranges::find_if(played.rbegin(), played.rend(), is_sound);
+    played.erase(last.base(), played.end());
+    CHECK(played.size() > decoded.size());
+    constexpr std::size_t after = 12 * mp3_packet * 2;
+    REQUIRE(played.size() > after);
+    const auto end = std::ranges::find_if(decoded.rbegin(), decoded.rend(), is_sound);
+    CHECK(max_difference(std::span(played).last(after),
+                         std::span(decoded.data(), &*end + 1).last(after)) < 1e-6F);
 }
 
 TEST_CASE("a frame with another sample rate or channel count is damage") {
@@ -179,11 +230,11 @@ TEST_CASE("a frame with another sample rate or channel count is damage") {
     // Two frames of another file: mono, at 22,050 Hz.
     std::string file = bytes;
     file.insert(frames[15].offset, golden_bytes("input_mp3_tone_mono.mp3").substr(209, 200));
-    check_damage(file, 15, 0);
+    check_damage(play_file(file), 15, 0);
     // One frame that tells mono.
     file = bytes;
     file[frames[15].offset + 3] = '\xC4';
-    check_damage(file, 15, 1);
+    check_damage(play_file(file), 15, 1);
     // Right frames of silence, only in mono, and in stereo at 44,100 Hz.
     for (const std::string_view header : {"\xFF\xFB\x94\xC4", "\xFF\xFB\x90\x64"}) {
         std::string silence;
@@ -194,7 +245,7 @@ TEST_CASE("a frame with another sample rate or channel count is damage") {
         }
         file = bytes;
         file.insert(frames[15].offset, silence);
-        check_damage(file, 15, 0);
+        check_damage(play_file(file), 15, 0);
     }
 }
 

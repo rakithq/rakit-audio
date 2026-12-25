@@ -157,7 +157,10 @@ endif()
 # The same for a build with RAKIT_AUDIO_MP3=OFF.
 set(_capi_mp3_sources capi/no_mp3_tests.cpp)
 if(RAKIT_AUDIO_MP3)
-    set(_capi_mp3_sources capi/mp3_damage_tests.cpp capi/mp3_tests.cpp)
+    set(_capi_mp3_sources
+        capi/mp3_damage_tests.cpp
+        capi/mp3_stream_tests.cpp
+        capi/mp3_tests.cpp)
 endif()
 rakit_add_test(rakit_audio_capi_tests
     SOURCES

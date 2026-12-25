@@ -369,6 +369,7 @@ TEST_CASE("an MP3 layer of the music stays on the same frames as the WAV file") 
     for (const std::string_view name : music_files) {
         const std::vector<float> decoded = play(name, "decoded", frames);
         CHECK(max_difference(play(name, "compressed", frames), decoded) < 1e-5F);
+        CHECK(max_difference(play(name, "stream", frames), decoded) < 1e-5F);
         const std::vector<float> played = both_sides(decoded);
         for (std::size_t pass = 0; pass < 6; ++pass) {
             check_same_place(played, wav, (pass * length) + music_loop.start + jump_margin, 8000);
@@ -471,23 +472,6 @@ TEST_CASE("an MP3 load that runs out of memory gives back each host file and cha
         CHECK(result == RKAU_ERROR_OUT_OF_MEMORY);
         CHECK(host.files.live_files() == 0);
         CHECK(host.allocator.live_allocations(RKAU_MEMORY_TAG_SOUND) == 0);
-    }
-}
-
-TEST_CASE("an MP3 file as a stream gives a warning at its play and plays nothing") {
-    const std::string bytes = golden_bytes("input_mp3_intro_loop_cbr.mp3");
-    // With and without a tag, which can be larger than the blocks of a stream.
-    for (const std::string& file : {bytes, rakit::test::id3v2_tag(2000000) + bytes}) {
-        const RangeContext range("music.mp3", file, "load = 'stream'\nloop = true");
-        REQUIRE(range.ok());
-        CHECK(range.host.diagnostics.text().empty());
-        const rkau_instance instance = range.play_at(0.0);
-        CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
-        CHECK(range.host.diagnostics.text() ==
-              "warning music.mp3:0:0 an MP3 file cannot play as a stream; use the load mode "
-              "'compressed' or 'decoded'\n");
-        CHECK(peak(range.render(4800)) == 0.0F);
-        CHECK(range.host.streams.open_streams() == 0);
     }
 }
 
