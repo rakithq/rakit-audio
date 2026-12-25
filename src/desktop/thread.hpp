@@ -8,6 +8,7 @@
 #include <expected>
 
 #ifndef _WIN32
+// NOLINTNEXTLINE(misc-include-cleaner): it gives pthread_t, but from a private header.
 #include <pthread.h>
 #endif
 
@@ -49,6 +50,7 @@ class Thread {
 #ifdef _WIN32
     void* handle_ = nullptr;
 #else
+    // NOLINTNEXTLINE(misc-include-cleaner): pthread.h gives it, but from a private header.
     pthread_t handle_{};
 #endif
 };

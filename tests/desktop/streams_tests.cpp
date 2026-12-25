@@ -1,6 +1,7 @@
 // Tests of the desktop streams, with real files and their real read thread.
 #include "core/stream_ring.hpp"
 #include "golden_audio.hpp"
+#include "golden_wav.hpp"
 #include "rakit_audio.h"
 #include "rakit_audio_debug.h"
 #include "rakit_audio_desktop.h"

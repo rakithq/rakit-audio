@@ -1,9 +1,10 @@
 // Makes the file sizes and offsets 64-bit on a 32-bit Linux too. It must come
 // before the first system header.
 #if !defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
-// NOLINTNEXTLINE(bugprone-reserved-identifier,cppcoreguidelines-macro-usage): a name of the C
-// library.
+// NOLINTBEGIN(bugprone-reserved-identifier,readability-identifier-naming): a name of the C library.
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): the C library reads it as a macro.
 #define _FILE_OFFSET_BITS 64
+// NOLINTEND(bugprone-reserved-identifier,readability-identifier-naming)
 #endif
 
 #include "desktop/stream_file.hpp"
@@ -25,7 +26,6 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <unistd.h>
 #endif
 
@@ -72,12 +72,13 @@ std::size_t read_some(void* handle, std::uint64_t offset, void* buffer, std::siz
 int open_handle(const NativePath& name) noexcept {
     // With O_NONBLOCK, the open of a pipe does not wait for a writer. It
     // changes nothing for a regular file.
-    int handle = -1;
-    do {
+    while (true) {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): the function of the operating system.
-        handle = ::open(name.get(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
-    } while (handle < 0 && errno == EINTR);
-    return handle;
+        const int handle = ::open(name.get(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+        if (handle >= 0 || errno != EINTR) {
+            return handle;
+        }
+    }
 }
 
 bool is_open(int handle) noexcept {
@@ -85,11 +86,16 @@ bool is_open(int handle) noexcept {
 }
 
 std::size_t read_some(int handle, std::uint64_t offset, void* buffer, std::size_t size) noexcept {
-    ssize_t done = -1;
-    do {
-        done = ::pread(handle, buffer, size, static_cast<off_t>(offset));
-    } while (done < 0 && errno == EINTR);
-    return done < 0 ? 0 : static_cast<std::size_t>(done);
+    while (true) {
+        // NOLINTNEXTLINE(misc-include-cleaner): unistd.h gives off_t, but from a private header.
+        const auto done = ::pread(handle, buffer, size, static_cast<off_t>(offset));
+        if (done >= 0) {
+            return static_cast<std::size_t>(done);
+        }
+        if (errno != EINTR) {
+            return 0;
+        }
+    }
 }
 
 #endif
