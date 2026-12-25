@@ -162,7 +162,7 @@ fields that a game sets most:
 | `files` | The file interface. | No files. |
 | `diagnostics` | The callback for warnings and errors in files. | None. |
 | `notifications` | The callback for notifications. | None. |
-| `streams` | The stream interface for the load mode `stream`. | None. |
+| `streams` | The [stream interface](#streams) for the load mode `stream`. | None. |
 | `max_voices` | The most sounds that play at one time. | 64 |
 | `max_instances` | The most instances, with a voice or virtual. | 256 |
 | `random_seed` | The seed of the random values. | A fixed seed. |
@@ -723,7 +723,48 @@ the stream interface of the game (`rkau_stream_interface`): `open`, `read`
 and `close`. The library calls them on the game thread, in
 `rkau_event_file_load`, `rkau_file_changed`, `rkau_context_update` and
 `rkau_context_destroy`. The game does each read on any thread, and then calls
-`rkau_stream_read_complete` from any thread. This one reads at once:
+`rkau_stream_read_complete` from any thread.
+
+The desktop helpers have a stream interface on the file system, which does its
+reads on one thread:
+
+- `rkau_desktop_streams_create` makes the streams and starts the thread. Their
+  paths use the root folder of the desktop files.
+- `rkau_desktop_streams_get_interface` gives their functions for
+  `rkau_context_desc.streams`.
+- `rkau_desktop_streams_stop` ends the thread. Call it before
+  `rkau_context_destroy`, which does nothing while a read is not complete.
+- `rkau_desktop_streams_destroy` destroys them, after the contexts that use
+  them.
+
+<!-- example: tests/docs/streamed_music.c#create -->
+```c
+    rkau_desktop_files* files = NULL;
+    rkau_desktop_streams* streams = NULL;
+    check(rkau_desktop_files_create(folder, strlen(folder), &files), "rkau_desktop_files_create");
+    check(rkau_desktop_streams_create(files, &streams), "rkau_desktop_streams_create");
+    check(rkau_desktop_files_get_interface(files, &desc.files), "files");
+    check(rkau_desktop_streams_get_interface(streams, &desc.streams), "streams");
+
+    rkau_context* context = NULL;
+    check(rkau_context_create(&desc, &context), "rkau_context_create");
+```
+
+<!-- example: tests/docs/streamed_music.c#destroy -->
+```c
+    /* First close the audio device, so that no thread renders. */
+    check(rkau_desktop_streams_stop(streams), "rkau_desktop_streams_stop");
+    check(rkau_context_destroy(context), "rkau_context_destroy");
+    rkau_desktop_streams_destroy(streams);
+    rkau_desktop_files_destroy(files);
+```
+
+The watch of the desktop helpers does not watch these files. Each play opens
+its file again, so the next play uses a changed file. When the sound has a part
+after its loop, call `rkau_file_changed` for the changed file.
+
+A game with a package file writes its own stream interface. This one reads at
+once, in the `read` call:
 
 <!-- example: tests/docs/guide.c#streams -->
 ```c

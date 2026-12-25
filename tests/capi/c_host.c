@@ -110,10 +110,16 @@ int main(void) {
     }
     rkau_desktop_files* files = NULL;
     rkau_file_interface file_interface;
+    rkau_desktop_streams* streams = NULL;
+    rkau_stream_interface stream_interface;
     if (rkau_desktop_files_create("assets", 6, &files) != RKAU_OK ||
         rkau_desktop_files_get_interface(files, &file_interface) != RKAU_OK ||
-        file_interface.load == NULL || rkau_desktop_files_destroy(files) != RKAU_OK) {
-        fprintf(stderr, "the desktop file interface does not work from C\n");
+        file_interface.load == NULL || rkau_desktop_streams_create(files, &streams) != RKAU_OK ||
+        rkau_desktop_streams_get_interface(streams, &stream_interface) != RKAU_OK ||
+        stream_interface.open == NULL || rkau_desktop_streams_stop(streams) != RKAU_OK ||
+        rkau_desktop_streams_destroy(streams) != RKAU_OK ||
+        rkau_desktop_files_destroy(files) != RKAU_OK) {
+        fprintf(stderr, "the desktop files or streams do not work from C\n");
         return 1;
     }
     if (live_blocks != 0) {

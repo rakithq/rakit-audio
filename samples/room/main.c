@@ -153,47 +153,35 @@ static void counted_release(void* user_data, const void* data, size_t size) {
     counted->files.release(counted->files.user_data, data, size);
 }
 
-/* The stream interface: the music plays from its file a block at a time.
- * This simple host reads each block at once, inside the read call, on the
- * game thread. A game with large files reads them on a thread of its own and
- * completes each read from there. The user data is the counted files, which
- * count the files that do not open. */
-static rkau_result stream_open(void* user_data, const char* path, size_t path_length,
-                               void** out_stream, uint64_t* out_size) {
-    counted_files* counted = user_data;
-    char* full_path = NULL;
-    SDL_IOStream* stream = NULL;
-    Sint64 size;
-    if (SDL_asprintf(&full_path, "%s%.*s", SDL_GetBasePath(), (int)path_length, path) >= 0) {
-        stream = SDL_IOFromFile(full_path, "rb");
+/* The stream interface: the music plays from its file a block at a time. The
+ * desktop streams read the blocks on their own thread. The room only counts the
+ * files that do not open. */
+typedef struct counted_streams {
+    rkau_stream_interface streams;
+    counted_files* files;
+} counted_streams;
+
+static rkau_result counted_open(void* user_data, const char* path, size_t path_length,
+                                void** out_stream, uint64_t* out_size) {
+    const counted_streams* counted = user_data;
+    const rkau_result result =
+        counted->streams.open(counted->streams.user_data, path, path_length, out_stream, out_size);
+    if (result != RKAU_OK) {
+        ++counted->files->failed_loads;
+        SDL_Log("cannot open the stream %.*s", (int)path_length, path);
     }
-    SDL_free(full_path);
-    size = stream != NULL ? SDL_GetIOSize(stream) : -1;
-    if (size < 0) {
-        SDL_Log("cannot open the stream %.*s: %s", (int)path_length, path, SDL_GetError());
-        SDL_CloseIO(stream);
-        ++counted->failed_loads;
-        return RKAU_ERROR_NOT_FOUND;
-    }
-    *out_stream = stream;
-    *out_size = (uint64_t)size;
-    return RKAU_OK;
+    return result;
 }
 
-static rkau_result stream_read(void* user_data, void* stream, uint64_t offset, void* buffer,
-                               size_t size, rkau_stream_request* request) {
-    size_t read = 0;
-    (void)user_data;
-    if (SDL_SeekIO(stream, (Sint64)offset, SDL_IO_SEEK_SET) == (Sint64)offset) {
-        read = SDL_ReadIO(stream, buffer, size);
-    }
-    rkau_stream_read_complete(request, read == size ? RKAU_OK : RKAU_ERROR_FILE_READ, read);
-    return RKAU_OK;
+static rkau_result counted_read(void* user_data, void* stream, uint64_t offset, void* buffer,
+                                size_t size, rkau_stream_request* request) {
+    const counted_streams* counted = user_data;
+    return counted->streams.read(counted->streams.user_data, stream, offset, buffer, size, request);
 }
 
-static void stream_close(void* user_data, void* stream) {
-    (void)user_data;
-    SDL_CloseIO(stream);
+static void counted_close(void* user_data, void* stream) {
+    const counted_streams* counted = user_data;
+    counted->streams.close(counted->streams.user_data, stream);
 }
 
 /* ---- The audio side ---- */
@@ -201,7 +189,9 @@ static void stream_close(void* user_data, void* stream) {
 typedef struct audio_host {
     rkau_desktop_files* files;
     rkau_desktop_watch* watch;
+    rkau_desktop_streams* streams;
     counted_files counted;
+    counted_streams counted_streams;
     rkau_context* context;
     rkau_sdl3_device* device;
 } audio_host;
@@ -245,8 +235,11 @@ static int start_audio(audio_host* audio, room_state* room) {
     if (rkau_desktop_files_create(base, base == NULL ? 0 : strlen(base), &audio->files) !=
             RKAU_OK ||
         rkau_desktop_watch_create(audio->files, &audio->watch) != RKAU_OK ||
-        rkau_desktop_watch_get_interface(audio->watch, &audio->counted.files) != RKAU_OK) {
-        SDL_Log("cannot make the desktop file interface");
+        rkau_desktop_watch_get_interface(audio->watch, &audio->counted.files) != RKAU_OK ||
+        rkau_desktop_streams_create(audio->files, &audio->streams) != RKAU_OK ||
+        rkau_desktop_streams_get_interface(audio->streams, &audio->counted_streams.streams) !=
+            RKAU_OK) {
+        SDL_Log("cannot make the desktop file interface and streams");
         return 0;
     }
     SDL_zero(desc);
@@ -270,10 +263,11 @@ static int start_audio(audio_host* audio, room_state* room) {
         return 0;
     }
     room->clock = desc.clock;
-    desc.streams.user_data = &audio->counted;
-    desc.streams.open = stream_open;
-    desc.streams.read = stream_read;
-    desc.streams.close = stream_close;
+    audio->counted_streams.files = &audio->counted;
+    desc.streams.user_data = &audio->counted_streams;
+    desc.streams.open = counted_open;
+    desc.streams.read = counted_read;
+    desc.streams.close = counted_close;
     if (rkau_context_create(&desc, &audio->context) != RKAU_OK) {
         SDL_Log("cannot make the audio context");
         return 0;
@@ -302,7 +296,10 @@ static int start_audio(audio_host* audio, room_state* room) {
 static void stop_audio(audio_host* audio) {
     /* The device stops its renders before the context goes. */
     rkau_sdl3_device_close(audio->device);
+    /* The context can go only when all stream reads are complete. */
+    rkau_desktop_streams_stop(audio->streams);
     rkau_context_destroy(audio->context);
+    rkau_desktop_streams_destroy(audio->streams);
     rkau_desktop_watch_destroy(audio->watch);
     rkau_desktop_files_destroy(audio->files);
     SDL_zero(*audio);

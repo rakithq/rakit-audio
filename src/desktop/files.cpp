@@ -2,6 +2,7 @@
 
 #include "desktop/file_system.hpp"
 #include "desktop/native_path.hpp"
+#include "desktop/stream_file.hpp"
 #include "rakit_audio.h"
 #include "rakit_audio_desktop.h"
 
@@ -17,6 +18,7 @@ namespace {
 using rakit::audio::desktop::FileData;
 using rakit::audio::desktop::FileError;
 using rakit::audio::desktop::FileStamp;
+using rakit::audio::desktop::StreamFile;
 
 // Memory from the C heap that is freed at the end of a scope, unless the
 // owner takes it.
@@ -106,6 +108,19 @@ class DesktopFiles {
         return rakit::audio::desktop::stamp_file(full);
     }
 
+    [[nodiscard]] std::expected<StreamFile*, FileError> open(std::string_view path) const noexcept {
+        HeapBlock memory;
+        std::string_view full = path;
+        // An empty path names no file, not the root folder.
+        if (path.empty()) {
+            return std::unexpected(FileError::invalid_path);
+        }
+        if (!add_root(full, memory)) {
+            return std::unexpected(FileError::out_of_memory);
+        }
+        return StreamFile::open(full);
+    }
+
   private:
     // Puts the root folder in front of a relative `path`, in `memory`. Gives
     // false when the C heap has no memory.
@@ -127,14 +142,7 @@ class DesktopFiles {
                                  std::size_t* out_size) noexcept {
         const std::expected<FileData, FileError> file = rakit::audio::desktop::read_file(path);
         if (!file) {
-            switch (file.error()) {
-            case FileError::out_of_memory:
-                return RKAU_ERROR_OUT_OF_MEMORY;
-            case FileError::invalid_path:
-            case FileError::read_failed:
-                return RKAU_ERROR_FILE_READ;
-            }
-            return RKAU_ERROR_FILE_READ;
+            return rakit::audio::desktop::to_result(file.error());
         }
         *out_data = file->data;
         *out_size = file->size;
@@ -182,6 +190,22 @@ namespace rakit::audio::desktop {
 
 FileStamp stamp_desktop_file(const rkau_desktop_files* files, std::string_view path) noexcept {
     return from_handle(files)->stamp(path);
+}
+
+rkau_result to_result(FileError error) noexcept {
+    switch (error) {
+    case FileError::out_of_memory:
+        return RKAU_ERROR_OUT_OF_MEMORY;
+    case FileError::invalid_path:
+    case FileError::read_failed:
+        return RKAU_ERROR_FILE_READ;
+    }
+    return RKAU_ERROR_FILE_READ;
+}
+
+std::expected<StreamFile*, FileError> open_desktop_file(const rkau_desktop_files* files,
+                                                        std::string_view path) noexcept {
+    return from_handle(files)->open(path);
 }
 
 } // namespace rakit::audio::desktop

@@ -236,6 +236,10 @@ _Avoid_: Live edit, refresh
 An optional desktop helper that tells the game which of its files changed on the disk.
 _Avoid_: File monitor, file listener
 
+**Desktop streams**:
+An optional desktop helper that reads the streams from the disk, on one thread of its own: the read thread.
+_Avoid_: Streaming thread, I/O thread, loader
+
 **Effect plug-in**:
 Own sound processing of the host that the mix file puts on a bus, with number settings. It changes the frames of the bus in place.
 _Avoid_: Insert, DSP unit, filter plug-in
