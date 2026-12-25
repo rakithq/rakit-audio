@@ -21,6 +21,7 @@
 #include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ending.hpp"
+#include "core/stream_places.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
@@ -75,6 +76,8 @@ struct Sound {
     LoopPoints loop;
     // The endings of the loops of a stream, a list.
     StreamEnding* endings = nullptr;
+    // The places of the MP3 frames of a stream that loops, else null.
+    StreamPlaces* places = nullptr;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.
@@ -490,6 +493,9 @@ class EventStore {
                                                         const EventSettings& settings) noexcept;
     [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound, const LoopKey& loop,
                                                         std::size_t samples) noexcept;
+    // Takes the memory for the places of the MP3 frames of a stream sound that
+    // loops, when it has none. Only a play tells the format of its file.
+    [[nodiscard]] std::expected<void, Error> add_places(Sound& sound) const noexcept;
     // Marks the endings that an event or a section of music uses.
     void name_endings() noexcept;
     static void name_ending(const Sound& sound, const LoopKey& loop) noexcept;

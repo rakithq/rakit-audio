@@ -2,9 +2,12 @@
 
 #include "codec/ima_adpcm.hpp"
 #include "codec/mp3_file.hpp"
+#include "codec/mp3_frames.hpp"
+#include "codec/mp3_stream.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/plugins.hpp"
+#include "core/ring_cursor.hpp"
 #include "core/stream_ending.hpp"
 #include "core/stream_ring.hpp"
 
@@ -13,7 +16,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <span>
 #include <string_view>
 
@@ -63,8 +65,8 @@ void VoiceSource::start(const SourceStart& start, bool loop, std::uint64_t frame
     case SourceKind::stream:
         stream_ = start.stream;
         decoder_ = stream_->decoder;
-        block_ = stream_->start_block;
-        offset_ = stream_->start_offset;
+        mp3_decoder_ = stream_->mp3;
+        cursor_.start(*stream_, stream_->start_block, stream_->start_offset);
         channel_count_ = stream_->channel_count;
         reads_before_ = frame > 0;
         frame_ = reads_before_ ? frame - 1 : 0;
@@ -250,6 +252,7 @@ void VoiceSource::return_to_loop(std::uint64_t frame) noexcept {
 void VoiceSource::enter_ending(std::uint32_t index) noexcept {
     loop_ = false;
     leaves_loop_ = false;
+    pads_ = false;
     plays_ending_ = true;
     ending_index_ = index;
     frame_ = loop_end_ + index;
@@ -286,9 +289,7 @@ VoiceSource::Read VoiceSource::read_stream_ending(float* left, float* right,
         return Read::late;
     }
     plays_ending_ = false;
-    block_ = 0;
-    offset_ = 0;
-    mirror_valid_ = false;
+    cursor_.start(*stream_, 0, 0);
     start_part(stream_->ending_frame, stream_->ending_skip, stream_->ending_state);
     return read_on(left, right, count);
 }
@@ -339,8 +340,8 @@ SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexce
     if (reads_before_) {
         std::uint32_t count = 1;
         const Read result = read_run(&window_.front().left, &window_.front().right, count);
-        if (result == Read::late) {
-            return SourceRead{.frames = 0, .ended = false};
+        if (result == Read::late || result == Read::damaged) {
+            return SourceRead{.frames = 0, .ended = false, .damaged = result == Read::damaged};
         }
         reads_before_ = false;
         exhausted_ = result == Read::end;
@@ -353,8 +354,8 @@ SourceRead VoiceSource::read(SourceBuffer& buffer, std::uint32_t advance) noexce
         const Read result = cross_frames_ > 0
                                 ? read_crossfade(buffer, 1 + ahead_, count)
                                 : read_run(left + 1 + ahead_, right + 1 + ahead_, count);
-        if (result == Read::late) {
-            return SourceRead{.frames = ahead_, .ended = false};
+        if (result == Read::late || result == Read::damaged) {
+            return SourceRead{.frames = ahead_, .ended = false, .damaged = result == Read::damaged};
         }
         if (result == Read::end) {
             exhausted_ = true;
@@ -439,7 +440,7 @@ VoiceSource::Read VoiceSource::jump() noexcept {
     packet_index_ = 0;
     if (ima_frames_left_ > 0) {
         ima_frames_left_ = 0;
-        consume(ima_block_size_);
+        cursor_.consume(ima_block_size_);
     }
     if (const Read skipped = skip_to_pass_end(); skipped != Read::frame) {
         return skipped;
@@ -483,19 +484,24 @@ void VoiceSource::read_interleaved(float* left, float* right, std::uint32_t& cou
     frame_ += count;
 }
 
+bool VoiceSource::has_interleaved_packets() const noexcept {
+    return plugin_type_ != nullptr || kind_ == SourceKind::mp3 ||
+           (kind_ == SourceKind::stream && stream_->format == StreamFormat::mp3);
+}
+
+VoiceSource::Read VoiceSource::next_interleaved() noexcept {
+    if (plugin_type_ != nullptr) {
+        return next_plugin_frames();
+    }
+    return kind_ == SourceKind::mp3 ? next_mp3_packet() : next_mp3_stream_packet();
+}
+
 VoiceSource::Read VoiceSource::read_on(float* left, float* right, std::uint32_t& count) noexcept {
     if (kind_ == SourceKind::decoded) {
         return read_decoded(left, right, count);
     }
-    if (plugin_type_ != nullptr) {
-        if (const Read result = next_plugin_frames(); result != Read::frame) {
-            return result;
-        }
-        read_interleaved(left, right, count);
-        return Read::frame;
-    }
-    if (kind_ == SourceKind::mp3) {
-        if (const Read result = next_mp3_packet(); result != Read::frame) {
+    if (has_interleaved_packets()) {
+        if (const Read result = next_interleaved(); result != Read::frame) {
             return result;
         }
         read_interleaved(left, right, count);
@@ -617,112 +623,19 @@ VoiceSource::Read VoiceSource::read_ima(Frame& out) noexcept {
     return Read::frame;
 }
 
-std::uint32_t VoiceSource::block_bytes() const noexcept {
-    return static_cast<std::uint32_t>(
-        stream_->blocks[block_].state.load(std::memory_order_relaxed) & block_state::size_mask);
-}
-
-VoiceSource::Bytes VoiceSource::stream_bytes(ByteView& out) noexcept {
-    const Bytes bytes = view_stream_bytes(out);
-    if (bytes == Bytes::failed) {
+RingCursor::Bytes VoiceSource::stream_bytes(RingCursor::View& out) noexcept {
+    const RingCursor::Bytes bytes = cursor_.view(out);
+    if (bytes == RingCursor::Bytes::failed) {
         failed_ = true;
     }
     return bytes;
-}
-
-VoiceSource::Bytes VoiceSource::view_stream_bytes(ByteView& out) noexcept {
-    const StreamBlock& block = stream_->blocks[block_];
-    const std::uint64_t state = block.state.load(std::memory_order_acquire);
-    const std::uint64_t phase = state & block_state::phase_mask;
-    if (phase == block_state::failed) {
-        return Bytes::failed;
-    }
-    if (phase != block_state::done) {
-        return Bytes::late;
-    }
-    const std::uint64_t size = state & block_state::size_mask;
-    if (size != block.requested) {
-        // A short read in the middle of the file: the host could not read it.
-        return Bytes::failed;
-    }
-    const std::size_t block_size = stream_->block_size;
-    std::byte* block_start = stream_->ring.data() + (std::size_t{block_} * block_size);
-    out = ByteView{
-        .data = reinterpret_cast<const char*>(block_start) + offset_,
-        .size = static_cast<std::size_t>(size) - offset_,
-        .includes_next = false,
-    };
-    if (block.pass_end) {
-        return Bytes::ok;
-    }
-    // A block that does not end a pass is full, so the next block follows
-    // it in memory: right after it, or in the mirror after the last block.
-    const auto next_index = static_cast<std::uint32_t>((block_ + 1) % stream_->blocks.size());
-    const StreamBlock& next = stream_->blocks[next_index];
-    const std::uint64_t next_state = next.state.load(std::memory_order_acquire);
-    const std::uint64_t next_phase = next_state & block_state::phase_mask;
-    if (next_phase == block_state::failed) {
-        return Bytes::failed;
-    }
-    if (next_phase != block_state::done) {
-        return Bytes::ok;
-    }
-    const std::uint64_t next_size = next_state & block_state::size_mask;
-    if (next_size != next.requested) {
-        return Bytes::failed;
-    }
-    if (next_index == 0 && !mirror_valid_) {
-        std::memcpy(block_start + block_size, stream_->ring.data(), next_size);
-        mirror_valid_ = true;
-    }
-    out.size += static_cast<std::size_t>(next_size);
-    out.includes_next = true;
-    return Bytes::ok;
-}
-
-void VoiceSource::consume(std::size_t count) noexcept {
-    std::size_t offset = offset_ + count;
-    for (;;) {
-        StreamBlock& block = stream_->blocks[block_];
-        // The fields of a block that is not done belong to the game thread.
-        const std::uint64_t state = block.state.load(std::memory_order_acquire);
-        if ((state & block_state::phase_mask) != block_state::done) {
-            break;
-        }
-        const auto size = static_cast<std::uint32_t>(state & block_state::size_mask);
-        if (offset < size || block.pass_end) {
-            break;
-        }
-        // The voice is past this block: the game thread can fill it again.
-        block.state.store(block_state::empty, std::memory_order_release);
-        if (block_ + 1 == stream_->blocks.size()) {
-            mirror_valid_ = false;
-        }
-        offset -= size;
-        block_ = static_cast<std::uint32_t>((block_ + 1) % stream_->blocks.size());
-    }
-    offset_ = static_cast<std::uint32_t>(offset);
-}
-
-bool VoiceSource::at_pass_end() const noexcept {
-    const StreamBlock& block = stream_->blocks[block_];
-    const std::uint64_t state = block.state.load(std::memory_order_acquire);
-    if ((state & block_state::phase_mask) != block_state::done) {
-        return false;
-    }
-    return block.pass_end && offset_ >= (state & block_state::size_mask);
 }
 
 VoiceSource::Read VoiceSource::next_pass() noexcept {
     if (!loop_ || leaves_loop_ || pass_frames_ == 0) {
         return Read::end;
     }
-    stream_->blocks[block_].state.store(block_state::empty, std::memory_order_release);
-    if (block_ + 1 == stream_->blocks.size()) {
-        mirror_valid_ = false;
-    }
-    block_ = static_cast<std::uint32_t>((block_ + 1) % stream_->blocks.size());
-    offset_ = 0;
+    cursor_.next_pass();
     if (sound_length_ == 0) {
         sound_length_ = frame_;
     }
@@ -756,20 +669,27 @@ void VoiceSource::start_part(std::uint64_t frame, std::uint64_t skip,
     case StreamFormat::plugin:
         seek_plugin(frame);
         break;
+    case StreamFormat::mp3:
+        if (state.empty()) {
+            mp3_decoder_.restart();
+        } else {
+            mp3_decoder_.restore(state);
+        }
+        break;
     }
 }
 
 VoiceSource::Read VoiceSource::skip_to_pass_end() noexcept {
-    while (!at_pass_end()) {
-        ByteView view;
-        const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::late) {
+    while (!cursor_.at_pass_end()) {
+        RingCursor::View view;
+        const RingCursor::Bytes bytes = stream_bytes(view);
+        if (bytes == RingCursor::Bytes::late) {
             return Read::late;
         }
-        if (bytes == Bytes::failed) {
+        if (bytes == RingCursor::Bytes::failed) {
             return Read::end;
         }
-        consume(block_bytes() - offset_);
+        cursor_.consume_block();
     }
     return Read::frame;
 }
@@ -780,21 +700,21 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
         return read_stream_ima(out);
     }
     for (;;) {
-        if (at_pass_end()) {
+        if (cursor_.at_pass_end()) {
             if (const Read passed = end_bytes(); passed != Read::frame) {
                 return passed;
             }
             continue;
         }
-        ByteView view;
-        const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::late) {
+        RingCursor::View view;
+        const RingCursor::Bytes bytes = stream_bytes(view);
+        if (bytes == RingCursor::Bytes::late) {
             return Read::late;
         }
-        if (bytes == Bytes::failed) {
+        if (bytes == RingCursor::Bytes::failed) {
             return Read::end;
         }
-        const std::uint64_t position = stream_->blocks[block_].file_offset + offset_;
+        const std::uint64_t position = cursor_.file_offset();
         if (position + format.block_align > stream_->data_end) {
             // The samples of this pass end here. Bytes after them are other
             // chunks of the file.
@@ -806,16 +726,17 @@ VoiceSource::Read VoiceSource::read_stream_wav(Frame& out) noexcept {
             }
             continue;
         }
-        if (view.size < format.block_align) {
+        if (view.bytes.size() < format.block_align) {
             // The frame goes on in the next block, which is late.
             return Read::late;
         }
+        const char* const sample = &view.bytes.front();
         const std::size_t sample_size = format.bits / 8;
-        const float left = codec::wav_sample(view.data, format);
+        const float left = codec::wav_sample(sample, format);
         const float right =
-            format.channel_count == 2 ? codec::wav_sample(view.data + sample_size, format) : left;
+            format.channel_count == 2 ? codec::wav_sample(sample + sample_size, format) : left;
         out = Frame{.left = left, .right = right};
-        consume(format.block_align);
+        cursor_.consume(format.block_align);
         ++pass_frames_;
         ++frame_;
         return Read::frame;
@@ -834,23 +755,23 @@ void VoiceSource::ima_frame(Frame& out) noexcept {
 VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
     const codec::WavFormat& format = stream_->wav;
     while (ima_frames_left_ == 0) {
-        if (at_pass_end()) {
+        if (cursor_.at_pass_end()) {
             if (const Read passed = end_bytes(); passed != Read::frame) {
                 return passed;
             }
             continue;
         }
-        ByteView view;
-        const Bytes bytes = stream_bytes(view);
-        if (bytes == Bytes::late) {
+        RingCursor::View view;
+        const RingCursor::Bytes bytes = stream_bytes(view);
+        if (bytes == RingCursor::Bytes::late) {
             return Read::late;
         }
-        if (bytes == Bytes::failed) {
+        if (bytes == RingCursor::Bytes::failed) {
             return Read::end;
         }
         // The next block, which can be a part of a block at the end of the
         // samples, with at most the frames that the pass has left.
-        const std::uint64_t position = stream_->blocks[block_].file_offset + offset_;
+        const std::uint64_t position = cursor_.file_offset();
         const std::uint64_t size = std::min<std::uint64_t>(
             format.block_align, stream_->data_end - std::min(position, stream_->data_end));
         const std::uint64_t frames = std::min<std::uint64_t>(
@@ -867,20 +788,20 @@ VoiceSource::Read VoiceSource::read_stream_ima(Frame& out) noexcept {
             }
             continue;
         }
-        if (view.size < size) {
+        if (view.bytes.size() < size) {
             // The block goes on in the next stream block, which is late. A
             // block is never larger than one stream block (the header read
             // refuses such a file), so it fits in this block and the next.
             return Read::late;
         }
-        ima_.start(view.data, format.channel_count);
+        ima_.start(&view.bytes.front(), format.channel_count);
         ima_frames_left_ = static_cast<std::uint32_t>(frames);
         ima_block_size_ = static_cast<std::uint32_t>(size);
     }
     ima_frame(out);
     if (ima_frames_left_ == 0) {
         // The block is done: the ring can fill its bytes again.
-        consume(ima_block_size_);
+        cursor_.consume(ima_block_size_);
     }
     return Read::frame;
 }
@@ -919,22 +840,22 @@ VoiceSource::Read VoiceSource::decode_plugin_file() noexcept {
 }
 
 VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
-    if (at_pass_end()) {
+    if (cursor_.at_pass_end()) {
         return end_bytes();
     }
-    ByteView view;
-    const Bytes bytes = stream_bytes(view);
-    if (bytes == Bytes::late) {
+    RingCursor::View view;
+    const RingCursor::Bytes bytes = stream_bytes(view);
+    if (bytes == RingCursor::Bytes::late) {
         return Read::late;
     }
-    if (bytes == Bytes::failed) {
+    if (bytes == RingCursor::Bytes::failed) {
         return Read::end;
     }
     // The encoded audio of this pass ends at data_end. Bytes after it are
     // other parts of the file.
-    const std::uint64_t position = stream_->blocks[block_].file_offset + offset_;
+    const std::uint64_t position = cursor_.file_offset();
     const std::uint64_t left = stream_->data_end - std::min(position, stream_->data_end);
-    const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(view.size, left));
+    const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(view.bytes.size(), left));
     if (size == 0) {
         if (!loop_) {
             return Read::end;
@@ -943,11 +864,11 @@ VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
     }
     std::size_t used = 0;
     const std::uint32_t count = plugin_type_->decode(
-        plugin_voice_, *plugin_info_, std::string_view(view.data, size), plugin_frames_, used);
+        plugin_voice_, *plugin_info_, view.bytes.substr(0, size), plugin_frames_, used);
     if (used > size || count > max_decoder_frames) {
         return Read::end;
     }
-    consume(used);
+    cursor_.consume(used);
     if (count > 0) {
         set_packet(count);
         return Read::frame;
@@ -957,7 +878,7 @@ VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
     }
     if (size == left) {
         // The plug-in cannot use the last bytes of the encoded audio.
-        consume(size);
+        cursor_.consume(size);
         return Read::frame;
     }
     if (view.includes_next) {
@@ -968,33 +889,99 @@ VoiceSource::Read VoiceSource::decode_plugin_stream() noexcept {
 }
 
 VoiceSource::Read VoiceSource::next_stream_packet() noexcept {
-    if (at_pass_end()) {
+    if (cursor_.at_pass_end()) {
         return end_bytes();
     }
-    ByteView view;
-    const Bytes bytes = stream_bytes(view);
-    if (bytes == Bytes::late) {
+    RingCursor::View view;
+    const RingCursor::Bytes bytes = stream_bytes(view);
+    if (bytes == RingCursor::Bytes::late) {
         return Read::late;
     }
-    if (bytes == Bytes::failed) {
+    if (bytes == RingCursor::Bytes::failed) {
         return Read::end;
     }
-    const codec::VorbisPacket packet = decoder_.decode(std::string_view(view.data, view.size));
+    const codec::VorbisPacket packet = decoder_.decode(view.bytes);
     if (packet.bytes_used == 0) {
         if (view.includes_next) {
             // The packet is larger than a block: the stream cannot play.
             return Read::end;
         }
-        if (stream_->blocks[block_].pass_end) {
+        if (cursor_.in_last_block()) {
             // A last packet that is not complete: the pass ends here.
-            consume(view.size);
+            cursor_.consume(view.bytes.size());
             return Read::frame;
         }
         return Read::late;
     }
-    consume(packet.bytes_used);
+    cursor_.consume(packet.bytes_used);
     packet_ = packet.channels;
     set_packet(packet.frame_count);
+    return Read::frame;
+}
+
+VoiceSource::Read VoiceSource::next_mp3_stream_packet() noexcept {
+    // A damaged part of a file gives no sound, and its bytes must not cost the
+    // audio thread more time than a block of audio has.
+    constexpr std::size_t most_silent_bytes = 16384;
+    std::size_t silent_bytes = 0;
+    while (packet_index_ >= packet_frames_) {
+        if (cursor_.at_pass_end()) {
+            if (const Read passed = end_bytes(); passed != Read::frame) {
+                return passed;
+            }
+            continue;
+        }
+        if (silent_bytes >= most_silent_bytes) {
+            return Read::damaged;
+        }
+        if (const Read stepped = step_mp3_stream(silent_bytes); stepped != Read::frame) {
+            return stepped;
+        }
+    }
+    return Read::frame;
+}
+
+VoiceSource::Read VoiceSource::step_mp3_stream(std::size_t& silent_bytes) noexcept {
+    RingCursor::View view;
+    const RingCursor::Bytes bytes = stream_bytes(view);
+    if (bytes == RingCursor::Bytes::late) {
+        return Read::late;
+    }
+    if (bytes == RingCursor::Bytes::failed) {
+        return Read::end;
+    }
+    const std::uint64_t position = cursor_.file_offset();
+    const std::uint64_t left = stream_->data_end - std::min(position, stream_->data_end);
+    const std::uint64_t length = stream_->frame_count;
+    if (left == 0 || (length > 0 && frame_ >= length)) {
+        // The sound of this pass ends here. The frames after it are silence of
+        // the encoder.
+        return loop_ ? skip_to_pass_end() : Read::end;
+    }
+    // One step over junk looks at all bytes that it gets.
+    constexpr std::size_t most_bytes = 4096;
+    static_assert(most_bytes >= codec::mp3_step_bytes);
+    const auto size = static_cast<std::size_t>(
+        std::min({std::uint64_t{view.bytes.size()}, left, std::uint64_t{most_bytes}}));
+    const codec::Mp3StreamPacket packet =
+        mp3_decoder_.next(view.bytes.substr(0, size), size == left);
+    if (packet.bytes_used == 0) {
+        if (!view.includes_next && !cursor_.in_last_block()) {
+            return Read::late;
+        }
+        // The pass has no more whole frame.
+        cursor_.consume(size);
+        return Read::frame;
+    }
+    cursor_.consume(packet.bytes_used);
+    if (packet.frame_count == 0) {
+        silent_bytes += packet.bytes_used;
+        return Read::frame;
+    }
+    interleaved_ = packet.samples;
+    set_packet(length > 0 ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                                packet.frame_count, skip_ + length - frame_))
+                          : packet.frame_count);
     return Read::frame;
 }
 

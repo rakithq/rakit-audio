@@ -56,6 +56,7 @@ int rakit_audio_mp3_read_header(const unsigned char* bytes, RakitAudioMp3Header*
     out->frame_count = hdr_frame_samples(bytes);
     out->sample_rate = hdr_sample_rate_hz(bytes);
     out->channel_count = HDR_IS_MONO(bytes) ? 1 : 2;
+    out->bits_per_second = hdr_bitrate_kbps(bytes) * 1000;
     out->side_end = RAKIT_AUDIO_MP3_HEADER_SIZE + rakit_audio_mp3_checksum_size(bytes) + side_size;
     return 1;
 }
@@ -111,13 +112,64 @@ void rakit_audio_mp3_feed(void* state, const unsigned char* frame, int size) {
     decoder->reserv = kept + count;
 }
 
+int rakit_audio_mp3_peek(const void* state, const unsigned char* frame, int size) {
+    const mp3dec_t* decoder = (const mp3dec_t*)state;
+    RakitAudioMp3Header header;
+    RakitAudioMp3Side side;
+    return rakit_audio_mp3_read_header(frame, &header) &&
+                   rakit_audio_mp3_read_side(frame, size, &side) &&
+                   (int)side.bytes_before <= decoder->reserv
+               ? (int)header.frame_count
+               : 0;
+}
+
+int rakit_audio_mp3_skip(void* state, const unsigned char* frame, int size) {
+    mp3dec_t* decoder = (mp3dec_t*)state;
+    RakitAudioMp3Header header;
+    RakitAudioMp3Side side;
+    int sounds;
+    int before;
+    int count;
+    int rest;
+    int kept;
+    if (!rakit_audio_mp3_read_header(frame, &header) ||
+        !rakit_audio_mp3_read_side(frame, size, &side)) {
+        rakit_audio_mp3_reset(state);
+        return 0;
+    }
+    /* The main data that the decoder reads for this frame, and what stays of it
+       (L3_save_reservoir()). */
+    sounds = (int)side.bytes_before <= decoder->reserv;
+    before = sounds ? (int)side.bytes_before : decoder->reserv;
+    count = size - (int)header.side_end;
+    rest = before + count - (sounds ? (int)side.bytes_used : 0);
+    rest = MINIMP3_MIN(MINIMP3_MAX(rest, 0), MAX_BITRESERVOIR_BYTES);
+    count = MINIMP3_MIN(count, rest);
+    kept = rest - count;
+    memmove(decoder->reserv_buf, decoder->reserv_buf + decoder->reserv - kept, (size_t)kept);
+    memcpy(decoder->reserv_buf + kept, frame + size - count, (size_t)count);
+    decoder->reserv = rest;
+    return sounds ? (int)header.frame_count : 0;
+}
+
 int rakit_audio_mp3_decode(void* state, const unsigned char* frame, int size, float* samples) {
     mp3dec_t* decoder = (mp3dec_t*)state;
     mp3dec_frame_info_t info;
+    RakitAudioMp3Side side;
+    int count;
     /* With the header of this frame as the last one, minimp3 takes the frame as
        it is: it does not search, and it does not clear its state. */
     memcpy(decoder->header, frame, RAKIT_AUDIO_MP3_HEADER_SIZE);
-    return mp3dec_decode_frame(decoder, frame, size, samples, &info);
+    count = mp3dec_decode_frame(decoder, frame, size, samples, &info);
+    if (count == 0) {
+        if (rakit_audio_mp3_read_side(frame, size, &side)) {
+            memset(decoder->mdct_overlap, 0, sizeof(decoder->mdct_overlap));
+            memset(decoder->qmf_state, 0, sizeof(decoder->qmf_state));
+        } else {
+            rakit_audio_mp3_reset(state);
+        }
+    }
+    return count;
 }
 
 #endif

@@ -1046,9 +1046,13 @@ RKAU_API rkau_result rkau_context_set_output_delay(rkau_context* context, float 
  * variable bit rate, but not in free format. Tags of any size are left out,
  * and so is the silence that the encoder added, when the file tells it (the
  * header of LAME and FFmpeg). A damaged part is left out too: the sound goes
- * on with the next good MP3 frame. An MP3 file cannot play with the load mode
- * "stream": its play ends at once, with a warning. A decoder of an MP3 file
- * uses about 17 KB of the stack of the thread that calls rkau_context_render.
+ * on with the next good MP3 frame. With the load mode "stream" and a variable
+ * bit rate, a start position of a sound that does not loop is only near the
+ * frame, and the first play of a looped sound or of a layer of music counts the
+ * MP3 frames up to its loop end before it starts. With a constant bit rate, all
+ * places are exact, and a file with the header of LAME or FFmpeg needs no
+ * count. A decoder of an MP3 file uses about 17 KB of the stack of the thread
+ * that calls rkau_context_render.
  * A build without RKAU_BUILD_OPTION_MP3 cannot decode MP3 files.
  *
  * The markers of a WAV file are the cue points of its "cue " chunk, with the
@@ -1095,10 +1099,12 @@ RKAU_API rkau_result rkau_event_find(rkau_context* context, const char* name, si
                                      rkau_event_id* out_event);
 
 /**
- * @brief Plays a new instance of a sound event. The sound starts at the
- * next rkau_context_update, or at the next bar or beat of the music when the
- * event has the key `start_at`. A stream starts at the first update after its first blocks
- * are read. A WAV stream also reads the chunks after its samples
+ * @brief Plays a new instance of a sound event. The sound starts at the next
+ * rkau_context_update, or at the next bar or beat of the music when the event
+ * has the key `start_at`. A stream starts at the first update after its first
+ * blocks are read. The first play of a looped MP3 stream with a variable bit
+ * rate, or with no header of LAME or FFmpeg, starts later: it reads the file up
+ * to the loop end first. A WAV stream also reads the chunks after its samples
  * first, for its markers when the context has a notification callback
  * (rkau_context_desc.max_stream_markers), and for its loop points when the
  * event loops and has none.
@@ -1147,8 +1153,10 @@ RKAU_API rkau_result rkau_event_play(rkau_context* context, rkau_event_id event,
  * A marker region with the start position in it gives its start
  * (RKAU_NOTIFICATION_MARKER). The other markers before the start position give
  * nothing. A stream reads its first blocks again at the position, and for an
- * Ogg Vorbis file a few more to find it, so it can start some updates later
- * than from position 0.
+ * Ogg Vorbis or MP3 file a few more to find it, so it can start some updates
+ * later than from position 0. An MP3 stream with a variable bit rate that does
+ * not loop starts only near the position: the error can be more than one second
+ * in a long file.
  *
  * @param context The context.
  * @param event An id from rkau_event_find.

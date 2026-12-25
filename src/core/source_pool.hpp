@@ -1,13 +1,16 @@
 #pragma once
 
+#include "codec/mp3_stream.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/error.hpp"
 #include "core/loop_points.hpp"
+#include "core/mp3_search.hpp"
 #include "core/plugins.hpp"
 #include "core/prepare.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ending.hpp"
+#include "core/stream_places.hpp"
 #include "core/stream_ring.hpp"
 #include "core/stream_window.hpp"
 #include "core/voice_source.hpp"
@@ -88,15 +91,49 @@ struct StreamReader {
     // The stream has another sample rate than the first layer of its section
     // of music, for a warning at the same time.
     bool other_layer_rate = false;
-    // The stream did not open because its file is an MP3 file, for a warning at
-    // the same time. It stays after the close, with the path.
-    bool is_mp3 = false;
+    // Why the stream cannot play, for a warning at the same time, or empty. It
+    // stays after the close, with the path.
+    std::string_view failure;
     // The frames that the voice plays, and the byte where it starts.
     SourceStart start;
     std::uint64_t start_byte = 0;
     // The start of the samples or of the encoded audio.
     std::uint64_t data_offset = 0;
     VorbisSearch search;
+
+    // For an MP3 stream: the steps to its audio, before header_read.
+    enum class Mp3OpenStep : std::uint8_t {
+        // It can be another file.
+        none,
+        // The tags at the start.
+        tags,
+        // The first frame, right after the tags.
+        first_frame,
+        // The first frame at any place, as the size of a tag is wrong or other
+        // bytes come first.
+        scan,
+        // The tags at the end.
+        end_tags,
+    };
+    Mp3OpenStep mp3_step = Mp3OpenStep::none;
+    // It starts as an MP3 file.
+    bool is_mp3 = false;
+    // The byte of the file at the start of the ring, and the place that the step
+    // looks at.
+    std::uint64_t ring_offset = 0;
+    std::uint64_t mp3_offset = 0;
+    codec::Mp3Start mp3_start;
+    std::uint64_t mp3_end = 0;
+    StreamWindow end_window;
+    std::uint32_t end_tags_seen = 0;
+    Mp3Search mp3_search;
+    Mp3Count mp3_count;
+    // The play uses places that the bit rate told.
+    bool mp3_calculates = false;
+    // The table that this stream fills, or null.
+    StreamPlaces* counts = nullptr;
+    // The table of places that the play uses until it has its range.
+    StreamPlaces* uses = nullptr;
     // The ending of the loop that plays share, or null, and the byte of the
     // first frame after the ones that it has.
     StreamEnding* ending = nullptr;
@@ -113,9 +150,9 @@ struct StreamReader {
 using StreamWarning = void (*)(void* user_data, std::string_view path,
                                std::string_view message) noexcept;
 
-// The memory for the decoder states of a stream: one after the kept frames of
-// the ending and one at the loop start, which the voice uses, and two for the
-// search.
+// The memory for the Vorbis decoder states of a stream: one after the kept
+// frames of the ending and one at the loop start, which the voice uses, and two
+// for the search.
 [[nodiscard]] inline std::size_t stream_state_memory_size() noexcept {
     constexpr std::size_t state_count = 4;
     return state_count * codec::VorbisDecoder::state_size();
@@ -129,7 +166,8 @@ struct SourceMemory {
     std::size_t decoder_stride = 0;
     // The memory of the Vorbis decoders of the streams, one for each stream:
     // a stream has its own setup tables, as only its header tells them. Each
-    // one ends with stream_state_memory_size() bytes for decoder states.
+    // one ends with stream_state_memory_size() bytes for decoder states. An MP3
+    // stream uses all of it for its decoder and its states.
     std::span<std::byte> stream_decoders;
     std::size_t stream_decoder_stride = 0;
     std::span<std::uint32_t> free_decoders;
@@ -204,8 +242,35 @@ class SourcePool {
     [[nodiscard]] std::expected<void, Prepare> prepare_stream(const SourceTicket& ticket,
                                                               const SoundData& sound,
                                                               const PlayRange& range) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> read_header(const SourceTicket& ticket,
+                                                           StreamPlaces* places) const noexcept;
+    // read_header() for an MP3 file: finds its audio, and reads no tag before it
+    // as a whole.
+    [[nodiscard]] std::expected<void, Prepare> open_mp3(const SourceTicket& ticket,
+                                                        StreamPlaces* places) const noexcept;
+    // The bytes that the ring has of an MP3 file before its audio is known,
+    // without the tags at the end of the file.
+    struct Mp3Bytes {
+        std::string_view bytes;
+        // The byte of the file after them.
+        std::uint64_t end = 0;
+        // The ring has the end of the file.
+        bool has_end = false;
+    };
+    [[nodiscard]] static std::expected<Mp3Bytes, Prepare>
+    mp3_bytes(const StreamSlot& slot, const StreamReader& reader) noexcept;
+    // The steps of open_mp3(): the end of the tags at the start, the first frame,
+    // and the start of the tags at the end.
+    [[nodiscard]] std::expected<void, Prepare> pass_mp3_tags(StreamSlot& slot, StreamReader& reader,
+                                                             const Mp3Bytes& ring) const noexcept;
     [[nodiscard]] std::expected<void, Prepare>
-    read_header(const SourceTicket& ticket) const noexcept;
+    find_mp3_audio(StreamSlot& slot, StreamReader& reader, const Mp3Bytes& ring) const noexcept;
+    [[nodiscard]] std::expected<void, Prepare> find_mp3_end(StreamSlot& slot,
+                                                            StreamReader& reader) const noexcept;
+    // Lets the ring start at the byte `offset` of the file. Gives Prepare::wait
+    // until the next update.
+    [[nodiscard]] std::unexpected<Prepare> move_ring(StreamSlot& slot, StreamReader& reader,
+                                                     std::uint64_t offset) const noexcept;
     // Reads the markers and the loop points of a WAV stream: sends the read of
     // the chunks after its samples, and makes the markers when it is done.
     // Gives Prepare::wait while the read is pending.
@@ -229,10 +294,32 @@ class SourcePool {
     // an Ogg Vorbis file or in another file.
     [[nodiscard]] std::expected<void, Prepare> find_frames(const SourceTicket& ticket,
                                                            const PlayRange& range) noexcept;
+    // prepare_range() up to the start of the ring.
+    [[nodiscard]] std::expected<void, Prepare> find_range(const SourceTicket& ticket,
+                                                          const PlayRange& range) noexcept;
+    // The last step of find_range(): the ring goes on, or it starts again at the
+    // first frame.
+    [[nodiscard]] std::expected<void, Prepare> start_range(const SourceTicket& ticket) noexcept;
+    // The steps for a file that does not tell the bytes of its frames: Ogg
+    // Vorbis and MP3.
     [[nodiscard]] std::expected<void, Prepare>
-    find_vorbis_loop(const SourceTicket& ticket) noexcept;
+    find_packed_loop(const SourceTicket& ticket) noexcept;
     [[nodiscard]] std::expected<void, Prepare>
-    find_vorbis_start(const SourceTicket& ticket) noexcept;
+    find_packed_start(const SourceTicket& ticket) noexcept;
+    // The place for a decode from `frame`. The state of the decoder there goes
+    // into `state`, unless that is empty.
+    [[nodiscard]] std::expected<StreamPlace, Prepare>
+    find_place(const SourceTicket& ticket, std::uint64_t frame,
+               std::span<std::byte> state) const noexcept;
+    // The same with the state in the decoder of the stream.
+    [[nodiscard]] std::expected<StreamPlace, Prepare>
+    find_start_place(const SourceTicket& ticket, std::uint64_t frame) noexcept;
+    // find_frames() for an MP3 file. It counts the frames of the file when only
+    // that tells the frames of a loop.
+    [[nodiscard]] std::expected<void, Prepare> find_mp3_frames(const SourceTicket& ticket,
+                                                               const PlayRange& range) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> count_mp3(const SourceTicket& ticket,
+                                                         std::uint64_t packet) noexcept;
     [[nodiscard]] static std::expected<void, Prepare> find_loop(StreamSlot& slot,
                                                                 StreamReader& reader) noexcept;
     static void find_start(StreamSlot& slot, StreamReader& reader) noexcept;
