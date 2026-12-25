@@ -140,8 +140,8 @@ room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
 ## Files
 
 - `main.c`: the window, the audio device, the files, the input and the frame
-  loop. Its stream interface reads each block at once on the game thread; a
-  game with large files reads them on a thread of its own.
+  loop. The desktop streams read the blocks of the music on a thread of their
+  own.
 - `room.c`, `room.h`: the game side, with no SDL: the actions of the
   controls, their sounds, the logic of each frame, the marker notifications
   and the values that the page shows.

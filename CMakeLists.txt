@@ -140,22 +140,28 @@ target_include_directories(rakit_audio PRIVATE src)
 target_compile_definitions(rakit_audio PRIVATE ${RAKIT_AUDIO_BUILD_OPTIONS})
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 
-# Desktop helpers: the WAV writer for offline renders. The only module that
-# calls the operating system, so it is a library of its own. The generic file
-# code comes from the desktop family files
+# Desktop helpers: files, streams, the file watch, the clock and the WAV writer
+# for offline renders. The only module that calls the operating system, so it is
+# a library of its own. The generic file code comes from the desktop family files
 # (docs/adr/0021-desktop-helpers-as-family-files.md).
 add_library(rakit_audio_desktop
     src/desktop/clock.cpp
     src/desktop/file_system.cpp
     src/desktop/files.cpp
     src/desktop/native_path.cpp
+    src/desktop/read_thread.cpp
+    src/desktop/stream_file.cpp
+    src/desktop/streams.cpp
+    src/desktop/thread.cpp
     src/desktop/watch.cpp
     src/desktop/watch_list.cpp
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
 target_include_directories(rakit_audio_desktop PRIVATE src)
 rakit_configure_library(rakit_audio_desktop PREFIX RKAU_DESKTOP VERSION ${PROJECT_VERSION})
-target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
+# The desktop streams have a read thread.
+find_package(Threads REQUIRED)
+target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio PRIVATE Threads::Threads)
 
 # SDL3 backend adapter: plays the output of a context on the default audio
 # device of SDL3. A library of its own, so that the core does not depend on

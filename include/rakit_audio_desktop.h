@@ -167,6 +167,102 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_watch_poll(rkau_desktop_watch* watch,
                                                      size_t* out_path_length);
 
 /**
+ * @brief Streams from the file system: a stream interface that reads the
+ * sound files with the load mode "stream" on a thread of its own, so that a
+ * slow disk does not stop the game thread.
+ *
+ * rkau_desktop_streams_create starts one thread, which does the reads of all
+ * streams one after the other, in the order in which the context asks for
+ * them. It is the only function of the library that starts a thread. More than
+ * one context can use the streams, also from game threads that run at the same
+ * time.
+ *
+ * A path follows the rules of rkau_desktop_files, but only a regular file
+ * opens: a folder, a pipe or a device gives RKAU_ERROR_FILE_READ at once. The
+ * file opens on the game thread, so a slow disk can still delay that call.
+ *
+ * Other programs can change, replace or delete a file while it plays. After a
+ * replace or a delete, a stream that is open goes on with the old file. (Only
+ * the move of a new file over an open one, in one step, fails on Windows: the
+ * other program gets the error.) A program that writes into the same file
+ * changes the bytes that the stream reads next. When the file gets shorter, the
+ * read of the lost part fails. A failed read ends the sound.
+ *
+ * rkau_desktop_watch does not watch the files of streams. Each play opens its
+ * file again, so the next play uses a new file with no more work. When the
+ * sound has a part after its loop, call rkau_file_changed with the path of the
+ * changed file.
+ *
+ * At the end of the game, call these functions in this order:
+ *
+ * @code
+ * rkau_sdl3_device_close(device); // or stop the calls of rkau_context_render
+ * rkau_desktop_streams_stop(streams);
+ * rkau_context_destroy(context);
+ * rkau_desktop_streams_destroy(streams);
+ * rkau_desktop_files_destroy(files);
+ * @endcode
+ */
+typedef struct rkau_desktop_streams rkau_desktop_streams;
+
+/**
+ * @brief Makes desktop streams and starts their read thread. They get their
+ * memory from the C heap.
+ *
+ * @param files The file interface whose root folder the paths use. Destroy it
+ * after the streams.
+ * @param out_streams Gets the new streams on success, and null on failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT or
+ * RKAU_ERROR_OUT_OF_MEMORY (also when the operating system cannot start a
+ * thread).
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_streams_create(rkau_desktop_files* files,
+                                                         rkau_desktop_streams** out_streams);
+
+/**
+ * @brief Gives the callbacks of the streams, for rkau_context_desc.streams.
+ *
+ * `open` gives RKAU_ERROR_FILE_READ when the operating system cannot open the
+ * file, when it is not a regular file, and after rkau_desktop_streams_stop,
+ * and RKAU_ERROR_OUT_OF_MEMORY when the C heap has no memory. `read` gives the
+ * read to the thread and returns at once. When 256 reads wait, it gives
+ * RKAU_ERROR_POOL_FULL and does not take the read: the context asks again at a
+ * later update.
+ *
+ * @param streams The streams.
+ * @param out_interface Gets the callbacks. On failure, it gets all zero.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_streams_get_interface(
+    rkau_desktop_streams* streams, rkau_stream_interface* out_interface);
+
+/**
+ * @brief Ends the read thread, so that the contexts that use the streams have
+ * no read that is not complete.
+ *
+ * rkau_context_destroy does nothing while a read is not complete, so call this
+ * function before it. The function waits for the read that runs, and completes
+ * the reads that wait as failed, with no more work of the disk. After it, the
+ * streams open no file and take no read, and the sounds of the streams end. A
+ * second stop does nothing. Call it from one thread at a time, and not from a
+ * stream callback.
+ *
+ * @param streams The streams, or null. Null does nothing.
+ * @return RKAU_OK.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_streams_stop(rkau_desktop_streams* streams);
+
+/**
+ * @brief Destroys the streams. Destroy the contexts that use them first: a
+ * context closes its open files through the streams. Also does the work of
+ * rkau_desktop_streams_stop when the game did not call it.
+ *
+ * @param streams The streams, or null. Null does nothing.
+ * @return RKAU_OK.
+ */
+RKAU_DESKTOP_API rkau_result rkau_desktop_streams_destroy(rkau_desktop_streams* streams);
+
+/**
  * @brief A WAV file that gets frames block by block, for example from an
  * offline render with rkau_context_render.
  *

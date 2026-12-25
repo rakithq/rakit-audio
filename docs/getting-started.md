@@ -40,7 +40,7 @@ The libraries are:
 | Target | Header | What it does |
 | --- | --- | --- |
 | `rakit::audio` | `rakit_audio.h`, `rakit_audio_debug.h` | The library: events, mix, 3D sound, hot reload, plug-ins, debug data. It calls no function of the operating system. |
-| `rakit::audio_desktop` | `rakit_audio_desktop.h` | Optional helpers for Windows, Linux and macOS: a file interface on the file system, a file watch for hot reload, a WAV writer and a clock. |
+| `rakit::audio_desktop` | `rakit_audio_desktop.h` | Optional helpers for Windows, Linux and macOS: a file interface on the file system, streams from the disk, a file watch for hot reload, a WAV writer and a clock. |
 | `rakit::audio_sdl3` | `rakit_audio_sdl3.h` | Optional: plays a context on the default audio device of SDL3. |
 
 CMake finds SDL3 with `find_package(SDL3)`. Set `SDL3_DIR` or `SDL3_ROOT`
@@ -219,6 +219,52 @@ driver of SDL3), so the code on this page works with this version. The tiny
 sample ([samples/tiny/main.c](../samples/tiny/main.c)) is a larger program
 of the same kind, with keys and hot reload, and the sound test room
 ([samples/room](../samples/room/README.md)) uses all parts of the library.
+
+## Stream music from the disk
+
+By default, a sound file stays in memory. Long music takes much memory, so let
+it stream: the library then keeps only some blocks of the file, and reads the
+next ones while the music plays. Give the event the load mode `stream`:
+
+<!-- example: tests/docs/data/streamed_music.toml -->
+```toml
+[events.music]
+sounds = ["sounds/music.wav"]
+load = "stream"
+loop = true
+```
+
+The desktop streams read the blocks on a thread of their own, so a slow disk
+does not stop the game thread. Make them after the desktop files, and give
+their interface to the context:
+
+<!-- example: tests/docs/streamed_music.c#create -->
+```c
+    rkau_desktop_files* files = NULL;
+    rkau_desktop_streams* streams = NULL;
+    check(rkau_desktop_files_create(folder, strlen(folder), &files), "rkau_desktop_files_create");
+    check(rkau_desktop_streams_create(files, &streams), "rkau_desktop_streams_create");
+    check(rkau_desktop_files_get_interface(files, &desc.files), "files");
+    check(rkau_desktop_streams_get_interface(streams, &desc.streams), "streams");
+
+    rkau_context* context = NULL;
+    check(rkau_context_create(&desc, &context), "rkau_context_create");
+```
+
+At the end of the game, stop the streams before you destroy the context:
+
+<!-- example: tests/docs/streamed_music.c#destroy -->
+```c
+    /* First close the audio device, so that no thread renders. */
+    check(rkau_desktop_streams_stop(streams), "rkau_desktop_streams_stop");
+    check(rkau_context_destroy(context), "rkau_context_destroy");
+    rkau_desktop_streams_destroy(streams);
+    rkau_desktop_files_destroy(files);
+```
+
+A context with a stream read that is not complete cannot be destroyed. The stop
+completes all reads. [Threads](threads.md#streams-on-the-read-thread-of-the-desktop-helpers)
+tells more.
 
 ## Next steps
 

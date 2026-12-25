@@ -197,13 +197,15 @@ target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_TEST_BUILD_OPTIONS=${_build_options})
 target_include_directories(rakit_audio_capi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
 
-# The stress test of the two thread roles. CI runs it with ThreadSanitizer
-# too (the ci-tsan preset builds and runs only this test). It plays Ogg Vorbis
-# sounds, so a build without the decoder leaves it out.
+# The stress test of the two thread roles, and of the read thread of the
+# desktop streams. CI runs it with ThreadSanitizer too (the ci-tsan preset
+# builds and runs only this test). It plays Ogg Vorbis sounds, so a build
+# without the decoder leaves it out.
 if(RAKIT_AUDIO_VORBIS)
     rakit_add_test(rakit_audio_thread_tests
-        SOURCES capi/thread_tests.cpp
-        LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav Threads::Threads)
+        SOURCES capi/thread_tests.cpp desktop/streams_stress_tests.cpp
+        LIBRARIES rakit::audio rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav
+            Threads::Threads)
     # The stress test needs the processor for its threads, so no other test
     # runs with it.
     set_tests_properties(rakit_audio_thread_tests PROPERTIES RUN_SERIAL ON)
@@ -217,6 +219,8 @@ rakit_add_test(rakit_audio_desktop_tests
         desktop/clock_tests.cpp
         desktop/file_system_tests.cpp
         desktop/files_tests.cpp
+        desktop/read_thread_tests.cpp
+        desktop/streams_tests.cpp
         desktop/watch_list_tests.cpp
         desktop/watch_tests.cpp
         desktop/wav_writer_tests.cpp
@@ -237,7 +241,7 @@ add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 # The example programs of the user docs, with the files of docs/data
 # (docs/data/make_sounds.py makes the sounds). Each one must exit with 0:
 # a failed call or a warning about a file fails it.
-foreach(_example guide voice_languages)
+foreach(_example guide streamed_music voice_languages)
     add_executable(rakit_audio_docs_${_example} docs/${_example}.c)
     target_link_libraries(rakit_audio_docs_${_example} PRIVATE rakit::audio rakit::audio_desktop)
     set_target_properties(rakit_audio_docs_${_example} PROPERTIES LINKER_LANGUAGE CXX)
@@ -252,6 +256,11 @@ add_test(NAME rakit_audio_docs_guide
         "-DEXPECTED=subtitle: hello;subtitle: there;the car is stopping"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/docs/check_output.cmake
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME rakit_audio_docs_streamed_music
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:rakit_audio_docs_streamed_music>
+        "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/docs/data"
+        "-DEXPECTED=the music plays"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/docs/check_output.cmake)
 add_test(NAME rakit_audio_docs_voice_languages
     COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:rakit_audio_docs_voice_languages>
         "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/docs/data"
