@@ -327,7 +327,8 @@ blocks of `stream_block_size` bytes (`rkau_context_desc`). With `now`, it also
 takes 8 bytes for each frame of `loop_exit_fade` at 48 kHz: 4 KB for the
 default, and 375 KB for one second. An event with a `loop_start` and no
 `loop_end` takes none
-([adr/0025-loop-ending.md](adr/0025-loop-ending.md)).
+([adr/0025-loop-ending.md](adr/0025-loop-ending.md)). Each looped stream sound
+also takes about 4 KB for the places of the MP3 frames of an [MP3 file](#mp3-streams).
 
 ### `priority`, `max_instances` and `at_limit`
 
@@ -363,8 +364,8 @@ How the sound files of the event come into memory:
   game (`rkau_context_desc.streams`) while it plays. Use it for music and
   long sounds. A stream always has a voice, and starts when its first blocks
   are read. With no stream interface, the file loads with `compressed`, with
-  a warning. An MP3 file cannot play as a stream: its play ends at once, with a
-  warning. Use `compressed` for it.
+  a warning. An MP3 file with a variable bit rate has some limits as a stream:
+  see [MP3 streams](#mp3-streams).
 
 One file with two load modes loads twice.
 
@@ -661,7 +662,8 @@ gives the same warning as for a file of no known format.
   this problem, and it can have its loop points itself.
 - **Tags** (ID3v1, ID3v2, APE) can have any size, also with a large cover
   picture. They stay in memory with the file in the mode `compressed`, so remove
-  a picture that the game does not need.
+  a picture that the game does not need. A stream does not read a large tag: it
+  goes on after it.
 - **A damaged part** of a file is left out: the sound goes on with the next good
   MP3 frame, and the file is shorter. A frame with another sample rate or channel
   count than the first one is damage too. A file with no MP3 frame gives a
@@ -669,9 +671,64 @@ gives the same warning as for a file of no known format.
 - **The stack:** each decoder call uses about 17 KB of the stack of the audio
   thread. Most systems give an audio thread much more. A game that makes this
   thread itself must give it enough.
-- An MP3 file cannot play with the load mode `stream`.
 
-[adr/0028-minimp3-for-mp3.md](adr/0028-minimp3-for-mp3.md) has the reasons.
+#### MP3 streams
+
+With the load mode `stream`, the library does not know the place of each MP3
+frame in the file. It depends on the bit rate and on the loop how it finds one:
+
+| MP3 stream | Start position | Loop points, bars of music | First play |
+| --- | --- | --- | --- |
+| constant bit rate, with the header of LAME or FFmpeg | exact | exact | starts at once |
+| constant bit rate, no header or a cut file, `loop = true` or a layer of music | exact | exact | [counts the MP3 frames first](#the-count-of-an-mp3-stream) |
+| constant bit rate, no header or a cut file, no loop | exact | no loop | starts at once |
+| variable bit rate, `loop = true` or a layer of music | exact | exact | [counts the MP3 frames first](#the-count-of-an-mp3-stream) |
+| variable bit rate, no loop | **near the position** | no loop | starts at once |
+
+- **A near start position** can be wrong by more than one second in a song of
+  four minutes. The sound has no click there, and it plays to the end of the file.
+  With the silence that the encoder added at the end, it can be up to 0.1 seconds
+  longer. `rkau_instance_get_play_position` counts from the position that the game
+  asked for. When the position must be exact, use a constant bit rate, Ogg
+  Vorbis, or the load mode `compressed`.
+- **When the first frames are much larger than the others** and the file has no
+  header of LAME or FFmpeg, the calculated place can come after the end of the
+  file. The library then reads the file from its start to find the position, so
+  the play starts late. For the same reason, a start position after the end of a
+  file with no header reads the whole file before the play ends.
+- **Some MP3 files in one file** (joined, each with its header) play as one
+  sound. Only the first header counts, so a start position in the other parts is
+  near when their bit rate is about the same.
+- **Files joined from parts with different bit rates** can look like one bit
+  rate at their start. A loop is exact, because it counts. A start position with
+  no loop can then be wrong.
+- **Damage and a constant bit rate:** the places of a damaged file come from its
+  bit rate, as if no MP3 frame was missing. So a start position and the loop
+  points after the damage can differ from the same file in memory by the frames
+  that are missing. When the damage is right before a place, the library sees it.
+  It then counts the MP3 frames of a loop, and a start position is only near.
+- A stream with no audio gives a warning when it plays, and not at the load. A
+  file that does not start with a tag or an MP3 frame gives no warning, and its
+  audio must start in the first blocks.
+
+##### The count of an MP3 stream
+
+The library counts the MP3 frames: it reads the file from its start to the end of
+the loop, so the first play of the sound starts late. It is about half a second
+for a loop of four minutes at 128 kbit/s, with 60 updates for each second and the
+default size of the blocks. A slow disk makes it longer. The sound keeps the
+places, so the next plays start at once. A change of the file or of the event file
+starts a new count.
+
+A loop of the whole file, with no loop points and no start position, needs no
+count when the header of LAME or FFmpeg tells the length of the sound.
+
+For music that must start on time, use a constant bit rate with the header of
+LAME or FFmpeg, or Ogg Vorbis. Or play the event once with no volume before the
+game needs it.
+
+[adr/0028-minimp3-for-mp3.md](adr/0028-minimp3-for-mp3.md) and
+[adr/0030-mp3-streams.md](adr/0030-mp3-streams.md) have the reasons.
 
 ### Markers
 
