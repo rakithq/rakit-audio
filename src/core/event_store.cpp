@@ -1,6 +1,7 @@
 #include "core/event_store.hpp"
 
 #include "codec/file_loop.hpp"
+#include "codec/mp3_file.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
@@ -86,6 +87,9 @@ void link_data(Sound& sound) noexcept {
     } else if (sound.ima.frame_count > 0) {
         data.kind = SourceKind::ima;
         data.ima = sound.ima;
+    } else if (sound.mp3.channel_count() > 0) {
+        data.kind = SourceKind::mp3;
+        data.mp3 = &sound.mp3;
     } else if (!sound.file.empty()) {
         data.kind = SourceKind::vorbis;
         data.vorbis = &sound.vorbis;
@@ -112,6 +116,16 @@ std::size_t folder_length(std::string_view path) noexcept {
 // The index of `number` in `values`, or the size of `values`.
 std::uint32_t index_of_value(std::span<const std::uint32_t> values, std::uint32_t number) noexcept {
     return static_cast<std::uint32_t>(std::ranges::find(values, number) - values.begin());
+}
+
+// Keeps the bytes of the host in `file` when `sound` uses them after its read,
+// as in the compressed mode. Gives the result of the read.
+std::expected<void, Error> keep_used(std::expected<void, Error> read, const Sound& sound,
+                                     HostFile& file) noexcept {
+    if (read && !sound.file.empty()) {
+        file.keep();
+    }
+    return read;
 }
 
 } // namespace
@@ -1212,21 +1226,14 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
                                 ? nullptr
                                 : settings_.plugins->find_decoder(path, file.bytes());
         type != nullptr) {
-        const std::expected<void, Error> read = read_plugin(*type, file.bytes(), mode, sound);
-        if (read && !sound.file.empty()) {
-            // The compressed mode keeps the bytes of the host.
-            file.keep();
-        }
-        return read;
+        return keep_used(read_plugin(*type, file.bytes(), mode, sound), sound, file);
     }
     sound.loop = codec::read_file_loop(file.bytes());
     if (codec::is_vorbis_file(file.bytes())) {
-        const std::expected<void, Error> read = read_vorbis(file.bytes(), mode, sound);
-        if (read && !sound.file.empty()) {
-            // The compressed mode keeps the bytes of the host.
-            file.keep();
-        }
-        return read;
+        return keep_used(read_vorbis(file.bytes(), mode, sound), sound, file);
+    }
+    if (codec::is_mp3_file(file.bytes())) {
+        return keep_used(read_mp3(file.bytes(), mode, sound), sound, file);
     }
     if (mode == data::LoadMode::compressed && read_ima(file.bytes(), sound)) {
         const std::expected<void, Error> markers =
@@ -1546,6 +1553,38 @@ std::expected<void, Error> EventStore::read_vorbis(std::string_view bytes, data:
     }
     allocator_.deallocate_array(*memory, units, RKAU_MEMORY_TAG_TEMPORARY);
     return result;
+}
+
+std::expected<void, Error> EventStore::read_mp3(std::string_view bytes, data::LoadMode mode,
+                                                Sound& sound) const noexcept {
+    codec::Mp3Failure failure;
+    if (mode == data::LoadMode::decoded) {
+        std::expected<codec::DecodedSound, codec::Mp3Failure> decoded =
+            codec::decode_mp3(bytes, allocator_, RKAU_MEMORY_TAG_SOUND);
+        if (decoded) {
+            sound.decoded = std::move(*decoded);
+            return {};
+        }
+        failure = decoded.error();
+    } else if (codec::Mp3Reader::memory_size() >
+               codec::vorbis_reader_slot_size(settings_.decoder_memory_size)) {
+        failure.message = codec::vorbis_memory_message;
+    } else {
+        std::expected<codec::Mp3File, codec::Mp3Failure> file =
+            codec::Mp3File::open(bytes, allocator_, RKAU_MEMORY_TAG_SOUND);
+        if (file) {
+            sound.file = bytes;
+            sound.mp3 = std::move(*file);
+            return {};
+        }
+        failure = file.error();
+    }
+    if (failure.error != Error::invalid_file) {
+        return std::unexpected(failure.error);
+    }
+    sound.problem = SoundProblem::undecodable;
+    sound.reason = failure.message;
+    return {};
 }
 
 std::expected<const codec::VorbisSetup*, codec::VorbisFailure>

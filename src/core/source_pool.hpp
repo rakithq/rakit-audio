@@ -88,6 +88,9 @@ struct StreamReader {
     // The stream has another sample rate than the first layer of its section
     // of music, for a warning at the same time.
     bool other_layer_rate = false;
+    // The stream did not open because its file is an MP3 file, for a warning at
+    // the same time. It stays after the close, with the path.
+    bool is_mp3 = false;
     // The frames that the voice plays, and the byte where it starts.
     SourceStart start;
     std::uint64_t start_byte = 0;
@@ -105,8 +108,8 @@ struct StreamReader {
     StreamFile search_file;
 };
 
-// Gets a warning about the markers or the loop points of the stream sound at
-// `path`.
+// Gets a warning about the markers, the loop points or the format of the stream
+// sound at `path`.
 using StreamWarning = void (*)(void* user_data, std::string_view path,
                                std::string_view message) noexcept;
 
@@ -120,8 +123,8 @@ using StreamWarning = void (*)(void* user_data, std::string_view path,
 
 // The fixed-size memory of the source pool, from the host allocator.
 struct SourceMemory {
-    // The memory of the readers of the Vorbis files in memory: max_decoders
-    // slots of decoder_stride bytes.
+    // The memory of the readers of the Vorbis and MP3 files in memory:
+    // max_decoders slots of decoder_stride bytes.
     std::span<std::byte> decoders;
     std::size_t decoder_stride = 0;
     // The memory of the Vorbis decoders of the streams, one for each stream:
@@ -146,7 +149,7 @@ class SourcePool {
     SourcePool(const SourceMemory& memory, StreamCalls& streams, std::uint32_t max_stream_markers,
                const PluginRegistry& plugins) noexcept;
 
-    // The decoders of Vorbis files in memory that voices use.
+    // The decoders of files in memory that voices use.
     [[nodiscard]] std::uint32_t used_decoders() const noexcept {
         return static_cast<std::uint32_t>(memory_.free_decoders.size()) - free_decoder_count_;
     }
@@ -161,7 +164,7 @@ class SourcePool {
     // Takes the stream that a play of `sound` needs, if any. Gives
     // Error::pool_full when no stream is free.
     [[nodiscard]] std::expected<SourceTicket, Error> reserve(const SoundData& sound) noexcept;
-    // Takes a decoder for `ticket`, for a real voice of a Vorbis file in
+    // Takes a decoder for `ticket`, for a real voice of a Vorbis or MP3 file in
     // memory, when it has none. Gives false when no decoder is free.
     [[nodiscard]] bool reserve_decoder(SourceTicket& ticket) noexcept;
     // Gives the decoder of `ticket` back, when it has one. The mixer must
@@ -191,10 +194,10 @@ class SourcePool {
             memory_.readers[ticket.stream].other_layer_rate = true;
         }
     }
-    // Gives the warnings about the markers and the loop points of the streams
-    // that opened since the last call. Call it when no stream callback and no change of the
-    // instances is in progress: the warning callback of the host can play
-    // and stop events.
+    // Gives the warnings about the streams that opened since the last call, and
+    // about the MP3 files among them. Call it when no stream callback and no
+    // change of the instances is in progress: the warning callback of the host
+    // can play and stop events.
     void report_stream_problems(StreamWarning warn, void* user_data) noexcept;
 
   private:

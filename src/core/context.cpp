@@ -61,8 +61,8 @@ std::size_t stream_decoder_size(const ContextSettings& settings) noexcept {
     return decoder_slot_size(settings) + stream_state_memory_size();
 }
 
-// The bytes of the reader slot of a Vorbis file in memory, in whole memory
-// units.
+// The bytes of the reader slot of a Vorbis or MP3 file in memory, in whole
+// memory units.
 std::size_t reader_slot_size(const ContextSettings& settings) noexcept {
     return codec::vorbis_memory_units(codec::vorbis_reader_slot_size(decoder_slot_size(settings))) *
            sizeof(codec::VorbisMemoryUnit);

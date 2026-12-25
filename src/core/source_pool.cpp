@@ -1,6 +1,7 @@
 #include "core/source_pool.hpp"
 
 #include "codec/file_loop.hpp"
+#include "codec/mp3_file.hpp"
 #include "codec/riff.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
@@ -437,6 +438,8 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
         return start;
     case SourceKind::vorbis:
     case SourceKind::plugin:
+    case SourceKind::mp3:
+        start.mp3 = sound.mp3;
         start.vorbis = sound.vorbis;
         start.plugin = sound.plugin;
         if (ticket.decoder != SourceTicket::none) {
@@ -579,6 +582,10 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket)
     constexpr std::size_t magic_size = 4;
     if (bytes.size() < magic_size) {
         return std::unexpected(can_grow ? Prepare::wait : Prepare::failed);
+    }
+    if (codec::starts_as_mp3(bytes)) {
+        reader.is_mp3 = true;
+        return std::unexpected(Prepare::failed);
     }
     const std::expected<std::uint64_t, Prepare> header =
         codec::is_vorbis_file(bytes) ? read_vorbis_header(bytes, decoder_memory, slot, reader)
@@ -1190,6 +1197,11 @@ void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noe
             message.append("the stream has ").append(other_layer_rate_text);
             warn(user_data, reader.path, message.view());
         }
+        if (std::exchange(reader.is_mp3, false)) {
+            warn(user_data, reader.path,
+                 "an MP3 file cannot play as a stream; use the load mode 'compressed' or "
+                 "'decoded'");
+        }
         if (!reader.report_markers) {
             continue;
         }
@@ -1258,8 +1270,11 @@ void SourcePool::close(std::uint32_t stream) noexcept {
     }
     slot.tail.state.store(block_state::empty, std::memory_order_relaxed);
     slot.markers = {};
-    reader = StreamReader{};
-    reader.next_free = first_free_stream_;
+    StreamReader closed;
+    closed.is_mp3 = reader.is_mp3;
+    closed.path = reader.is_mp3 ? reader.path : std::string_view();
+    closed.next_free = first_free_stream_;
+    reader = closed;
     first_free_stream_ = stream;
     ++free_stream_count_;
 }

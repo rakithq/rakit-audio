@@ -24,6 +24,7 @@ TEXT.
 | `render_64_voices_buses` | the voices of `render_64_voices` on four buses of a mix file (two below a parent bus with a high-pass filter, low-pass filters and volumes) and the limiter of the master bus | no allocation |
 | `render_64_voices_reverb` | the mix of `render_64_voices_buses`, where each of the four buses also sends to a bus with a reverb | no allocation |
 | `render_64_voices_3d` | the voices of `render_64_voices_pitched` as 3D events on a circle around the listener, at distances from 1 to 8: each voice mixes to mono and pans to the output | no allocation |
+| `render_64_voices_mp3` | the same with a stereo MP3 file at 48 kHz and 128 kbit/s that each voice decodes | no allocation |
 | `render_128_voices_1024_virtual` | 20 render blocks of the full scene: 128 real voices of a looped 44.1 kHz mono Vorbis file as 3D events, each with a low-pass filter of its own, and 1,024 virtual voices farther away | no allocation; 10 ms (0.5 ms for each block) |
 | `render_moving_scene` | 20 render blocks of the full scene, where each sound moved before the block, so that all volumes and pans ramp | no allocation |
 | `update_1152_instances` | 20 calls of `rkau_context_update` for the full scene, where each sound moved before the call: the choice of the real voices and the new pans | no allocation |
@@ -80,6 +81,18 @@ machine in its performance power profile (2026-12-16), against 1.00 ms for
 `render_64_voices_buses` in the same runs: a stereo reverb with four sends
 adds about 0.02 ms to each block of 512 frames. When the tail has ended, the
 reverb does no work.
+
+## MP3
+
+`render_64_voices_mp3` takes 8.2 ms for 20 blocks on the reference machine in
+its performance power profile (GCC release build, 2026-12-25): 0.41 ms for each
+block, so one voice takes about 0.6 ms for each second of stereo sound. The same
+sound as an Ogg Vorbis file with about the same bit rate takes 4.8 ms, so an MP3
+voice costs about 1.7 times as much.
+
+One call of the MP3 decoder uses 17,024 bytes of the stack (GCC, x64; 16,704
+bytes without the SIMD instructions). The memory of a voice has 15,888 bytes, in
+its decoder slot.
 
 ## Full scene
 

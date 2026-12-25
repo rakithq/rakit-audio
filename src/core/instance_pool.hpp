@@ -247,8 +247,8 @@ struct VoiceRank {
     std::uint8_t priority = 0;
 };
 
-// The most real voices: in all, and of Vorbis files in memory, which need
-// reader memory.
+// The most real voices: in all, and of files in memory with a decoder, which
+// need reader memory.
 struct VoiceLimits {
     std::uint32_t voices = 0;
     std::uint32_t decoders = 0;
@@ -490,8 +490,8 @@ class InstancePool {
     // first ones in the order of VoiceRank. Plans a change command for each
     // virtual instance that gets one.
     void choose_voices(std::span<const float> bus_gains) noexcept;
-    // Puts the instances that can have a real voice in ranks_, the Vorbis
-    // files first, and gives the counts of those and of all.
+    // Puts the instances that can have a real voice in ranks_, the files with
+    // a decoder first, and gives the counts of those and of all.
     struct RankCounts {
         std::size_t vorbis = 0;
         std::size_t all = 0;

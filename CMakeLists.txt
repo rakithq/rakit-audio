@@ -29,15 +29,21 @@ option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Cl
 # The build options of the library (src/rkau_build_options.h). CMake gives each
 # one to the compiler as RKAU_CMAKE_<NAME>.
 option(RAKIT_AUDIO_VORBIS "Build the Ogg Vorbis decoder (stb_vorbis)" ON)
+option(RAKIT_AUDIO_MP3 "Build the MP3 decoder (minimp3)" ON)
 option(RAKIT_AUDIO_SIMD "Build the mixer loops with SIMD instructions too" ON)
 set(RAKIT_AUDIO_BUILD_OPTIONS
     RKAU_CMAKE_VORBIS=$<BOOL:${RAKIT_AUDIO_VORBIS}>
+    RKAU_CMAKE_MP3=$<BOOL:${RAKIT_AUDIO_MP3}>
     RKAU_CMAKE_SIMD=$<BOOL:${RAKIT_AUDIO_SIMD}>)
 # The sound test room plays Ogg Vorbis files, and the fuzzer starts from Ogg
-# Vorbis files too.
+# Vorbis and MP3 files.
 if(NOT RAKIT_AUDIO_VORBIS AND (RAKIT_AUDIO_BUILD_ROOM OR RAKIT_AUDIO_BUILD_FUZZER))
     message(FATAL_ERROR "RAKIT_AUDIO_BUILD_ROOM and RAKIT_AUDIO_BUILD_FUZZER need the Ogg Vorbis "
         "decoder: set RAKIT_AUDIO_VORBIS to ON")
+endif()
+if(NOT RAKIT_AUDIO_MP3 AND RAKIT_AUDIO_BUILD_FUZZER)
+    message(FATAL_ERROR
+        "RAKIT_AUDIO_BUILD_FUZZER needs the MP3 decoder: set RAKIT_AUDIO_MP3 to ON")
 endif()
 if(RAKIT_AUDIO_BUILD_FUZZER)
     # Coverage marks in all code, so that libFuzzer sees which paths a file
@@ -50,6 +56,8 @@ endif()
 add_library(rakit_audio_core OBJECT
     src/codec/file_loop.cpp
     src/codec/ima_adpcm.cpp
+    src/codec/mp3_dec.c
+    src/codec/mp3_file.cpp
     src/codec/vorbis.cpp
     src/codec/vorbis_file.cpp
     src/codec/vorbis_stb.c
@@ -120,6 +128,10 @@ if("undefined" IN_LIST RAKIT_SANITIZE)
 endif()
 set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
     COMPILE_OPTIONS "${_vorbis_stb_options}")
+# The build of the third-party MP3 decoder (third_party/minimp3) gets no
+# warnings too, and all checks of the sanitizers.
+set_source_files_properties(src/codec/mp3_dec.c PROPERTIES
+    COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>")
 
 # The public library: the stable C API over the core.
 add_library(rakit_audio

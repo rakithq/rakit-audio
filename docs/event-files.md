@@ -262,6 +262,8 @@ The sound file can have the loop points itself. The event then needs only
 - an Ogg Vorbis file: its comments `LOOPSTART` with `LOOPLENGTH` or `LOOPEND`,
   in frames.
 
+An MP3 file has no loop points of its own: use the keys of the event.
+
 The keys of the event win over the loop points of the file. They apply to all
 variants of the event, so variants with different loops must have them in their
 files.
@@ -352,8 +354,8 @@ what a play at the limit does:
 How the sound files of the event come into memory:
 
 - `compressed`: the file stays in memory, and decodes while it plays. An Ogg
-  Vorbis file then uses one decoder of `rkau_context_desc.max_decoders`
-  while it has a voice. A PCM or float WAV file decodes at the load, and an
+  Vorbis or MP3 file then uses one decoder of
+  `rkau_context_desc.max_decoders` while it has a voice. A PCM or float WAV file decodes at the load, and an
   IMA ADPCM WAV file decodes while it plays with no decoder.
 - `decoded`: the file decodes at the load. This uses the most memory and the
   least time while it plays.
@@ -361,7 +363,8 @@ How the sound files of the event come into memory:
   game (`rkau_context_desc.streams`) while it plays. Use it for music and
   long sounds. A stream always has a voice, and starts when its first blocks
   are read. With no stream interface, the file loads with `compressed`, with
-  a warning.
+  a warning. An MP3 file cannot play as a stream: its play ends at once, with a
+  warning. Use `compressed` for it.
 
 One file with two load modes loads twice.
 
@@ -635,10 +638,40 @@ frames per second:
   64 KB, so no large cover image). A build without the Ogg Vorbis decoder
   (the CMake option `RAKIT_AUDIO_VORBIS=OFF`) cannot decode it: its load
   gives the same warning as a file of no known format.
+- An MP3 file: see [MP3 files](#mp3-files).
 - A file of a decoder plug-in ([plug-ins](plugins.md)).
 
 The library changes the sample rate of each sound to the rate of the
 context while it plays.
+
+### MP3 files
+
+An MP3 file has Layer III audio of MPEG 1, 2 or 2.5, with a constant or a
+variable bit rate, in mono, stereo or joint stereo. The library finds the format
+from the content of the file, not from its name. It cannot play Layer I and
+Layer II files, and files in free format (their frames do not tell the bit
+rate). A build without the MP3 decoder (the CMake option `RAKIT_AUDIO_MP3=OFF`)
+gives the same warning as for a file of no known format.
+
+- **Prefer Ogg Vorbis for music that loops.** An MP3 encoder adds silence at the
+  start and at the end of the sound. LAME and FFmpeg write the length of this
+  silence into the file, and the library removes it: the sound then has exactly
+  the frames of its source, and a loop has no gap. A file from another encoder
+  can keep the silence, and then a loop has a gap. An Ogg Vorbis file never has
+  this problem, and it can have its loop points itself.
+- **Tags** (ID3v1, ID3v2, APE) can have any size, also with a large cover
+  picture. They stay in memory with the file in the mode `compressed`, so remove
+  a picture that the game does not need.
+- **A damaged part** of a file is left out: the sound goes on with the next good
+  MP3 frame, and the file is shorter. A frame with another sample rate or channel
+  count than the first one is damage too. A file with no MP3 frame gives a
+  warning.
+- **The stack:** each decoder call uses about 17 KB of the stack of the audio
+  thread. Most systems give an audio thread much more. A game that makes this
+  thread itself must give it enough.
+- An MP3 file cannot play with the load mode `stream`.
+
+[adr/0028-minimp3-for-mp3.md](adr/0028-minimp3-for-mp3.md) has the reasons.
 
 ### Markers
 

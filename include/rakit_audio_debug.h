@@ -344,7 +344,7 @@ enum {
      */
     RKAU_DEBUG_POOL_COMMANDS = 2,
     /**
-     * @brief The Ogg Vorbis decoders of sound files in memory:
+     * @brief The Ogg Vorbis and MP3 decoders of sound files in memory:
      * rkau_context_desc.max_decoders.
      */
     RKAU_DEBUG_POOL_DECODERS = 3,

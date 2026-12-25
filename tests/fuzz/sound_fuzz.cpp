@@ -1,5 +1,6 @@
 #include "sound_fuzz.hpp"
 
+#include "codec/mp3_file.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
@@ -183,6 +184,54 @@ bool check_vorbis(std::string_view bytes) {
            (!decoder || (check_reader(*decoder, bytes) && decode_like_a_stream(*decoder, bytes)));
 }
 
+// The samples of an MP3 reader up to the end of the file.
+std::vector<float> all_samples(audio::codec::Mp3Reader& reader, std::uint32_t channels) {
+    std::vector<float> samples;
+    for (;;) {
+        const audio::codec::Mp3Packet packet = reader.next();
+        if (packet.frame_count == 0) {
+            return samples;
+        }
+        for (std::size_t index = 0; index < std::size_t{packet.frame_count} * channels; ++index) {
+            samples.push_back(audio::codec::safe_sample(packet.samples[index]));
+        }
+    }
+}
+
+// A reader gives the samples of the decoded file, and a seek gives exactly the
+// rest of a play from the start, also for a broken file.
+bool check_mp3(std::string_view bytes) {
+    CountingAllocator allocator;
+    const rkau_allocator callbacks = allocator.interface();
+    bool passed = true;
+    {
+        const auto sound = audio::codec::decode_mp3(bytes, HostAllocator(callbacks), 3);
+        const auto file = audio::codec::Mp3File::open(bytes, HostAllocator(callbacks), 3);
+        passed = sound.has_value() == file.has_value();
+        if (passed && file) {
+            const std::uint32_t channels = file->channel_count();
+            const std::size_t count = sound->frame_count() * channels;
+            const std::vector<float> wanted(sound->samples(), sound->samples() + count);
+            std::vector<audio::codec::VorbisMemoryUnit> memory(
+                audio::codec::vorbis_memory_units(audio::codec::Mp3Reader::memory_size()));
+            audio::codec::Mp3Reader reader;
+            reader.start(*file, std::as_writable_bytes(std::span(memory)));
+            passed = samples_are_safe(*sound) && file->frame_count() == sound->frame_count() &&
+                     all_samples(reader, channels) == wanted;
+            for (const std::uint64_t part : {1U, 2U, 5U, 7U, 8U}) {
+                const std::uint64_t frame = file->frame_count() * part / 8;
+                const std::uint64_t before = reader.seek(frame);
+                const std::vector<float> rest = all_samples(reader, channels);
+                passed =
+                    passed && before <= frame &&
+                    std::ranges::equal(rest, std::span(wanted).subspan(static_cast<std::size_t>(
+                                                 (frame - before) * channels)));
+            }
+        }
+    }
+    return passed && allocator.live_allocations() == 0 && allocator.errors() == 0;
+}
+
 // A piece of music with one section of 12000 frames at 48 kHz.
 std::string music_piece(const std::string& name, const std::string& mode) {
     return "[music." + name + "]\nbpm = 240\nbeats_per_bar = 1\nload = '" + mode + "'\n[music." +
@@ -259,8 +308,9 @@ bool check_context(std::string_view bytes) {
 bool check_sound_bytes(std::string_view bytes) {
     const bool wav = check_wav(bytes);
     const bool vorbis = check_vorbis(bytes);
+    const bool mp3 = check_mp3(bytes);
     const bool context = check_context(bytes);
-    return wav && vorbis && context;
+    return wav && vorbis && mp3 && context;
 }
 
 } // namespace rakit::test

@@ -1,4 +1,4 @@
-// The fuzz test of the decoders: broken Vorbis and WAV files, made from the
+// The fuzz test of the decoders: broken Vorbis, MP3 and WAV files, made from the
 // fixtures with a fixed seed, give an error or a safe sound, and no crash.
 // CI runs it in each job, with the sanitizers in the sanitizer jobs. The
 // libFuzzer program (libfuzzer_main.cpp) runs the same check for longer.
@@ -37,12 +37,15 @@ class Random {
 
 std::vector<std::string> seed_files() {
     std::vector<std::string> files;
-    constexpr std::array<std::string_view, 9> names = {
+    constexpr std::array<std::string_view, 15> names = {
         "input_vorbis_tone_mono.ogg",    "input_vorbis_chord_stereo.ogg",
         "input_vorbis_loop_stereo.ogg",  "input_vorbis_three_channels.ogg",
         "input_tone_16bit_mono.wav",     "input_stereo_24bit.wav",
         "input_tone_24k_float_mono.wav", "input_vorbis_intro_loop.ogg",
-        "input_intro_loop_stereo.wav",
+        "input_intro_loop_stereo.wav",   "input_mp3_chord_stereo.mp3",
+        "input_mp3_intro_loop_cbr.mp3",  "input_mp3_intro_loop_crc.mp3",
+        "input_mp3_intro_loop_vbr.mp3",  "input_mp3_sweep_mono.mp3",
+        "input_mp3_tone_mono.mp3",
     };
     for (const std::string_view name : names) {
         std::string bytes = rakit::test::golden_bytes(name);
@@ -104,18 +107,18 @@ std::string mutate(std::string file, Random& random) {
 
 TEST_CASE("fuzz: the decoders take each fixture") {
     const std::vector<std::string> files = seed_files();
-    REQUIRE(files.size() == 9);
+    REQUIRE(files.size() == 15);
     for (const std::string& file : files) {
         CHECK(rakit::test::check_sound_bytes(file));
     }
 }
 
-TEST_CASE("fuzz: broken Vorbis and WAV files give an error or a safe sound, and no crash") {
+TEST_CASE("fuzz: broken sound files give an error or a safe sound, and no crash") {
     const std::vector<std::string> files = seed_files();
     REQUIRE(!files.empty());
     Random random(0x52414B4954415544U);
     // Sanitizers make the decoders slow, so they run fewer files.
-    const int count = RAKIT_TEST_SANITIZED ? 800 : 3000;
+    const int count = RAKIT_TEST_SANITIZED ? 1200 : 5000;
     int failures = 0;
     for (int index = 0; index < count; ++index) {
         const std::string broken = mutate(files[random.below(files.size())], random);
@@ -125,7 +128,7 @@ TEST_CASE("fuzz: broken Vorbis and WAV files give an error or a safe sound, and 
         }
     }
     CHECK(failures == 0);
-    // Random bytes with the start of an Ogg file and of a WAV file.
+    // Random bytes with the start of an Ogg, a WAV and an MP3 file.
     for (int index = 0; index < 50; ++index) {
         std::string bytes(random.below(9000), '\0');
         for (char& byte : bytes) {
@@ -133,5 +136,11 @@ TEST_CASE("fuzz: broken Vorbis and WAV files give an error or a safe sound, and 
         }
         CHECK(rakit::test::check_sound_bytes("OggS" + bytes));
         CHECK(rakit::test::check_sound_bytes(std::string("RIFF\x10\x00\x00\x00WAVE", 12) + bytes));
+        CHECK(rakit::test::check_sound_bytes("ID3" + bytes));
+        // Frames of random bytes: each has a header of 128 kbit/s and 384 bytes.
+        for (std::size_t offset = 0; offset + 4 <= bytes.size(); offset += 384) {
+            bytes.replace(offset, 4, "\xFF\xFB\x94\x64");
+        }
+        CHECK(rakit::test::check_sound_bytes(bytes));
     }
 }
