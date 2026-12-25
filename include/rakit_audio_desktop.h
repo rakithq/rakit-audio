@@ -175,7 +175,8 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_watch_poll(rkau_desktop_watch* watch,
  * streams one after the other, in the order in which the context asks for
  * them. It is the only function of the library that starts a thread. More than
  * one context can use the streams, also from game threads that run at the same
- * time.
+ * time. rkau_desktop_streams_stop ends the streams of all of them, so contexts
+ * that do not end together need desktop streams of their own.
  *
  * A path follows the rules of rkau_desktop_files, but only a regular file
  * opens: a folder, a pipe or a device gives RKAU_ERROR_FILE_READ at once. The
@@ -227,7 +228,8 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_streams_create(rkau_desktop_files* fil
  * and RKAU_ERROR_OUT_OF_MEMORY when the C heap has no memory. `read` gives the
  * read to the thread and returns at once. When 256 reads wait, it gives
  * RKAU_ERROR_POOL_FULL and does not take the read: the context asks again at a
- * later update.
+ * later update. After rkau_desktop_streams_stop, `read` completes each read as
+ * failed before it returns.
  *
  * @param streams The streams.
  * @param out_interface Gets the callbacks. On failure, it gets all zero.
@@ -243,9 +245,10 @@ RKAU_DESKTOP_API rkau_result rkau_desktop_streams_get_interface(
  * rkau_context_destroy does nothing while a read is not complete, so call this
  * function before it. The function waits for the read that runs, and completes
  * the reads that wait as failed, with no more work of the disk. After it, the
- * streams open no file and take no read, and the sounds of the streams end. A
- * second stop does nothing. Call it from one thread at a time, and not from a
- * stream callback.
+ * streams open no file, and each new read fails at once. So the sounds of the
+ * streams end, in all contexts that use the streams, when these contexts still
+ * update and render. A second stop does nothing. Call it from one thread at a
+ * time, and not from a stream callback.
  *
  * @param streams The streams, or null. Null does nothing.
  * @return RKAU_OK.

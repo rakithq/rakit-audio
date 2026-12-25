@@ -142,14 +142,7 @@ class DesktopFiles {
                                  std::size_t* out_size) noexcept {
         const std::expected<FileData, FileError> file = rakit::audio::desktop::read_file(path);
         if (!file) {
-            switch (file.error()) {
-            case FileError::out_of_memory:
-                return RKAU_ERROR_OUT_OF_MEMORY;
-            case FileError::invalid_path:
-            case FileError::read_failed:
-                return RKAU_ERROR_FILE_READ;
-            }
-            return RKAU_ERROR_FILE_READ;
+            return rakit::audio::desktop::to_result(file.error());
         }
         *out_data = file->data;
         *out_size = file->size;
@@ -197,6 +190,17 @@ namespace rakit::audio::desktop {
 
 FileStamp stamp_desktop_file(const rkau_desktop_files* files, std::string_view path) noexcept {
     return from_handle(files)->stamp(path);
+}
+
+rkau_result to_result(FileError error) noexcept {
+    switch (error) {
+    case FileError::out_of_memory:
+        return RKAU_ERROR_OUT_OF_MEMORY;
+    case FileError::invalid_path:
+    case FileError::read_failed:
+        return RKAU_ERROR_FILE_READ;
+    }
+    return RKAU_ERROR_FILE_READ;
 }
 
 std::expected<StreamFile*, FileError> open_desktop_file(const rkau_desktop_files* files,

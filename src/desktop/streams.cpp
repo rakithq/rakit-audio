@@ -41,17 +41,6 @@ struct rkau_desktop_streams {
 
 namespace {
 
-rkau_result to_result(FileError error) noexcept {
-    switch (error) {
-    case FileError::out_of_memory:
-        return RKAU_ERROR_OUT_OF_MEMORY;
-    case FileError::invalid_path:
-    case FileError::read_failed:
-        return RKAU_ERROR_FILE_READ;
-    }
-    return RKAU_ERROR_FILE_READ;
-}
-
 // NOLINTNEXTLINE(misc-const-correctness): the type must be the type of rkau_stream_interface.open.
 rkau_result open(void* user_data, const char* path, std::size_t path_length, void** out_stream,
                  std::uint64_t* out_size) noexcept {
@@ -96,7 +85,10 @@ rkau_result read(void* user_data, void* stream, std::uint64_t offset, void* buff
         case ReadThread::Refusal::queue_full:
             return RKAU_ERROR_POOL_FULL;
         case ReadThread::Refusal::stopped:
-            return RKAU_ERROR_FILE_READ;
+            // An error here would tell the context to ask again at each
+            // update, so the sound would never end. A failed read ends it.
+            complete_read(request, RKAU_ERROR_FILE_READ, 0);
+            return RKAU_OK;
         }
     }
     return RKAU_OK;

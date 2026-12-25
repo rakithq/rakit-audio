@@ -63,11 +63,15 @@ desktop streams.
    file got shorter after its open. It ends the sound.
 7. `rkau_desktop_streams_stop` ends the thread before the game destroys its
    context. It waits for the read that runs, completes the reads that wait as
-   failed with no more work of the disk, and lets the streams take no more
-   opens and reads. Without it, the game would need to update the context and
-   try the destroy again until no read is left. The destroy of the streams
-   cannot do this work: the context closes its files through the streams, so
-   the streams must live longer than the context.
+   failed with no more work of the disk, and lets the streams open no more
+   files. A read after the stop also completes as failed, inside the `read`
+   call. An error of that call would mean "not now": the context would ask again
+   at each update, and a looped sound would never end. Without the stop, the
+   game would need to try the destroy again until the thread did all reads that
+   wait. The destroy of the streams cannot do this work: the context closes its
+   files through the streams, so the streams must live longer than the context.
+   The stop ends the streams of all contexts that use them, so contexts that do
+   not end together need desktop streams of their own.
 8. The paths follow the rules of the desktop files, with the same code. The
    file watch does not watch the files of streams: each play opens its file
    again.

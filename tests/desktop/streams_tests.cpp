@@ -168,15 +168,16 @@ std::string sweep_wav() {
 }
 
 // A context that reads all its files from a folder on the disk, with the
-// events "stream" and "memory" of one sound file.
+// events "stream", "loop" and "memory" of one sound file.
 class DiskHost {
   public:
     DiskHost(const TemporaryFolder& folder, const std::string& sound) : streams(folder.path()) {
         std::ignore = folder.write(u8"fence.bin", "x");
-        std::ignore =
-            folder.write(u8"events.toml", "[events.stream]\nsounds = ['" + sound +
-                                              "']\nload = 'stream'\n[events.memory]\n" +
-                                              "sounds = ['" + sound + "']\nload = 'compressed'\n");
+        std::ignore = folder.write(u8"events.toml",
+                                   "[events.stream]\nsounds = ['" + sound +
+                                       "']\nload = 'stream'\n[events.loop]\nsounds = ['" + sound +
+                                       "']\nload = 'stream'\nloop = true\n[events.memory]\n" +
+                                       "sounds = ['" + sound + "']\nload = 'compressed'\n");
         desc = host.context_desc();
         rkau_desktop_files_get_interface(streams.files(), &desc.files);
         desc.streams = streams.interface();
@@ -198,10 +199,10 @@ class DiskHost {
                rkau_event_file_load(context, "events.toml", 11) == RKAU_OK;
     }
 
-    rkau_result play(std::string_view name) const {
+    rkau_result play(std::string_view name) {
         rkau_event_id event = 0;
         rkau_event_find(context, name.data(), name.size(), &event);
-        return rkau_event_play(context, event, nullptr);
+        return rkau_event_play(context, event, &instance);
     }
 
     // Updates, then waits until the reads that the update asked for are
@@ -214,7 +215,7 @@ class DiskHost {
     }
 
     // Plays an event, and gives its first `frames` frames.
-    std::vector<float> render(std::string_view name, std::size_t frames) const {
+    std::vector<float> render(std::string_view name, std::size_t frames) {
         CHECK(play(name) == RKAU_OK);
         // A stream starts some updates after the play, when it knows its file.
         for (int round = 0; round < 8; ++round) {
@@ -241,6 +242,8 @@ class DiskHost {
     DesktopStreams streams;
     rkau_context_desc desc{};
     rkau_context* context = nullptr;
+    // The last play.
+    rkau_instance instance = 0;
 };
 
 // Checks that an event with the load mode stream plays the same frames as one
@@ -541,7 +544,31 @@ TEST_CASE("after a stop of the desktop streams a context with reads can be destr
     CHECK(refused);
 }
 
-TEST_CASE("desktop streams take no open and no read after their stop") {
+TEST_CASE("a looped stream ends after a stop of the desktop streams when no read waits") {
+    const TemporaryFolder folder("streams_stop_loop");
+    std::ignore = folder.write(u8"music.wav", sweep_wav());
+    DiskHost disk(folder, "music.wav");
+    REQUIRE(disk.start());
+    // All reads of the updates are complete after each round.
+    const std::vector<float> samples = disk.render("loop", 1024);
+    CHECK(rakit::test::peak(samples) > 0.1F);
+    CHECK(rkau_desktop_streams_stop(disk.streams.get()) == RKAU_OK);
+
+    std::vector<float> block(std::size_t{256} * 2);
+    std::uint32_t voices = 1;
+    // The blocks ahead hold much less than 400 blocks.
+    for (int round = 0; round < 400 && voices > 0; ++round) {
+        rkau_context_update(disk.context, 0.0F);
+        rkau_context_render(disk.context, block.data(), 256);
+        REQUIRE(rkau_debug_get_voices(disk.context, nullptr, 0, &voices) == RKAU_OK);
+    }
+    CHECK(voices == 0);
+    rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+    CHECK(rkau_instance_get_state(disk.context, disk.instance, &state) == RKAU_OK);
+    CHECK(state == RKAU_INSTANCE_STATE_ENDED);
+}
+
+TEST_CASE("desktop streams fail each open and each read after their stop") {
     const TemporaryFolder folder("streams_stopped");
     std::ignore = folder.write(u8"music.bin", "music");
     const DesktopStreams streams(folder.path());
@@ -553,8 +580,10 @@ TEST_CASE("desktop streams take no open and no read after their stop") {
         CHECK(rkau_desktop_streams_stop(streams.get()) == RKAU_OK);
         std::string buffer(5, '\0');
         Request request;
-        CHECK(request.send(stream, 0, buffer.data(), 5) == RKAU_ERROR_FILE_READ);
-        CHECK(request.pending());
+        // The read is complete, and failed, when the call returns.
+        CHECK(request.send(stream, 0, buffer.data(), 5) == RKAU_OK);
+        CHECK(!request.pending());
+        CHECK(request.failed());
         CHECK(OpenStream(streams.interface(), "music.bin").result() == RKAU_ERROR_FILE_READ);
         // The close of the stream still works here.
     }

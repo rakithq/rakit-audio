@@ -117,7 +117,9 @@ the disk
   its next update.
 - `rkau_desktop_streams_stop` ends the thread: it waits for the read that runs,
   and the reads that wait fail. Call it on the game thread, but not from a stream
-  callback. After it, no stream plays any more.
+  callback. After it, each new read fails at once, so the sounds of the streams
+  end. This is true for all contexts that use the streams: contexts that do not
+  end together need desktop streams of their own, each with its own thread.
 
 ## Stop and destroy
 
