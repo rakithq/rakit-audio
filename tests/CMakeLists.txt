@@ -359,7 +359,8 @@ if(RAKIT_AUDIO_VORBIS AND RAKIT_AUDIO_MP3)
     target_link_libraries(rakit_audio_sound_fuzz PUBLIC rakit_audio_core rakit_audio_test_host)
     rakit_add_test(rakit_audio_fuzz_tests
         SOURCES fuzz/fuzz_tests.cpp
-        LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav)
+        LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav
+        SHARDS 8)
     target_compile_definitions(rakit_audio_fuzz_tests PRIVATE
         RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
         RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)
