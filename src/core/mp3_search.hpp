@@ -9,6 +9,7 @@
 #include "core/stream_places.hpp"
 #include "core/stream_ring.hpp"
 #include "core/stream_window.hpp"
+#include "core/voice_source.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,9 @@ class Mp3Search {
 
     // The frames of the sound, or 0 when only a count tells them.
     [[nodiscard]] std::uint64_t length() const noexcept;
+    // The length for the game: with no count, an estimate from the size of the
+    // audio and the bit rate of its first frames.
+    [[nodiscard]] FileLength file_length() const noexcept;
     // The frames of silence before the sound, in the first MP3 frames.
     [[nodiscard]] std::uint64_t silence_before() const noexcept { return silence().before; }
     // The encoder added silence at the end, and only a count tells where.

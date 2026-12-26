@@ -98,6 +98,9 @@ struct StreamReader {
     // The frames that the voice plays, and the byte where it starts.
     SourceStart start;
     std::uint64_t start_byte = 0;
+    // The length of the whole sound, for the game. It is not known before
+    // header_read.
+    FileLength length;
     // The start of the samples or of the encoded audio.
     std::uint64_t data_offset = 0;
     VorbisSearch search;
@@ -195,6 +198,9 @@ class SourcePool {
     // report_stream_problems() tells why a stream gives Prepare::failed.
     [[nodiscard]] std::expected<SourceStart, Prepare>
     prepare(const SourceTicket& ticket, const SoundData& sound, const PlayRange& range) noexcept;
+    // The length of `sound`, which plays with `ticket`.
+    [[nodiscard]] FileLength length(const SourceTicket& ticket,
+                                    const SoundData& sound) const noexcept;
     // Gives back the slots of a play that ended. A stream closes when its
     // last read is done.
     void release(SourceTicket& ticket) noexcept;

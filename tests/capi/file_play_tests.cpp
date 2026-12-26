@@ -507,14 +507,14 @@ TEST_CASE("file play: a file plays on over the loads of event files and of the m
     files.add("ramp.wav", ramp_wav(48000));
     REQUIRE(load_mix(files, "[bus.music]\n") == RKAU_OK);
     constexpr std::string_view events = "events.toml";
-    files.host.files.add("events.toml", "[event.a]\nsounds = ['ramp.wav']\n");
+    files.host.files.add("events.toml", "[events.a]\nsounds = ['ramp.wav']\n");
     REQUIRE(rkau_event_file_load(files.get(), events.data(), events.size()) == RKAU_OK);
     rkau_file_play_desc desc = file_desc("ramp.wav", RKAU_LOAD_MODE_COMPRESSED);
     desc.bus = files.bus("music");
     const rkau_instance instance = files.play(desc);
     files.update();
     CHECK(count_differences(files.render_left(256), ramp(0, 256, 48000), 0.0F) == 0);
-    files.host.files.add("events.toml", "[event.b]\nsounds = ['ramp.wav']\n");
+    files.host.files.add("events.toml", "[events.b]\nsounds = ['ramp.wav']\n");
     CHECK(rkau_file_changed(files.get(), events.data(), events.size()) == RKAU_OK);
     // The bus of the file is gone: it plays on the master bus.
     files.host.files.add("mix.toml", "[bus.other]\n");

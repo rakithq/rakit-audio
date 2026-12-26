@@ -259,6 +259,12 @@ class Context {
                                                                  double start_seconds) noexcept;
     // Game thread: plays a file by its path (rkau_file_play).
     [[nodiscard]] std::expected<std::uint64_t, Error> play_file(const FilePlay& play) noexcept;
+    // Game thread: the length of the sound of an instance
+    // (rkau_instance_get_length).
+    [[nodiscard]] std::expected<FileLength, Error>
+    instance_length(std::uint64_t instance) noexcept {
+        return instances_.length(instance);
+    }
     [[nodiscard]] std::expected<double, Error>
     instance_play_position(std::uint64_t instance) noexcept {
         return instances_.play_position(instance);

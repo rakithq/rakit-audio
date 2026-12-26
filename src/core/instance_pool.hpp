@@ -440,6 +440,9 @@ class InstancePool {
     // Error::invalid_argument for a handle that was never given, and
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<double, Error> play_position(std::uint64_t handle) noexcept;
+    // The length of the sound file of the instance. Gives the errors of
+    // play_position().
+    [[nodiscard]] std::expected<FileLength, Error> length(std::uint64_t handle) noexcept;
     // The same for the instance with the index `index`.
     [[nodiscard]] double play_position_at(std::uint32_t index) const noexcept;
 

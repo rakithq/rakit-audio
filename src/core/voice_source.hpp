@@ -196,6 +196,19 @@ struct SoundLength {
     return {.sample_rate = sample_rate_of(source), .frame_count = frame_count_of(source)};
 }
 
+// The length of a sound for the game (rkau_instance_get_length).
+struct FileLength {
+    enum class Kind : std::uint8_t { unknown, exact, estimate };
+    double seconds = 0.0;
+    Kind kind = Kind::unknown;
+
+    // The length of `frames` frames.
+    [[nodiscard]] static FileLength make(Kind kind, double frames,
+                                         std::uint32_t sample_rate) noexcept {
+        return {.seconds = frames / static_cast<double>(sample_rate), .kind = kind};
+    }
+};
+
 // The shortest loop of a sound that is not a stream, in frames.
 [[nodiscard]] inline std::uint64_t min_loop_frames_of(SourceKind kind,
                                                       std::uint32_t sample_rate) noexcept {

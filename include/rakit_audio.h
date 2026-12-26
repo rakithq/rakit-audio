@@ -1409,6 +1409,60 @@ RKAU_API rkau_result rkau_instance_get_state(rkau_context* context, rkau_instanc
 RKAU_API rkau_result rkau_instance_get_play_position(rkau_context* context, rkau_instance instance,
                                                      double* out_seconds);
 
+/** @brief How well the library knows the length of a sound. */
+typedef uint32_t rkau_length_kind;
+enum {
+    /**
+     * @brief The length is not known: the first blocks of the stream are not
+     * there yet, or its file does not tell it.
+     */
+    RKAU_LENGTH_UNKNOWN = 0,
+    /** @brief The length is right to the sample. */
+    RKAU_LENGTH_EXACT = 1,
+    /**
+     * @brief The length can be wrong: the file does not tell it, and the
+     * library calculated it from the size of the file. For a progress bar, and
+     * not for the end of the sound.
+     */
+    RKAU_LENGTH_ESTIMATE = 2
+};
+
+/**
+ * @brief Gives the length of the sound file of an event instance, for example
+ * to show the time that is left.
+ *
+ * It is the length of the whole file in seconds, as
+ * rkau_instance_get_play_position counts them: a pitch change, a loop and the
+ * start position do not change it. The silence that an MP3 encoder adds does
+ * not count, when the file tells it.
+ *
+ * A sound in memory has an exact length. A stream has the kind
+ * RKAU_LENGTH_UNKNOWN until its first blocks are there, some updates after the
+ * play. Then:
+ *
+ * - WAV: exact.
+ * - Ogg Vorbis: exact. The first play of the file reads the end of the file for
+ *   it. When that read fails, the length stays unknown, and a file that lost its
+ *   end gives an estimate.
+ * - MP3: exact when the header of the encoder has the count of the frames, or
+ *   when the first blocks have the whole file. Else it is an estimate from the
+ *   size of the file and the bit rate of its first frames, which can be far off
+ *   for a variable bit rate. It gets exact when a loop needs a count of all
+ *   frames.
+ * - A decoder plug-in: exact when it gives a frame count, else unknown.
+ *
+ * @param context The context.
+ * @param instance A handle from rkau_event_play or rkau_file_play.
+ * @param out_seconds Gets the length, or 0 on failure and for
+ * RKAU_LENGTH_UNKNOWN.
+ * @param out_kind Gets the kind of the length, or RKAU_LENGTH_UNKNOWN on
+ * failure.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for the handle 0 and
+ * for a handle that the library never gave) or RKAU_ERROR_STALE_HANDLE.
+ */
+RKAU_API rkau_result rkau_instance_get_length(rkau_context* context, rkau_instance instance,
+                                              double* out_seconds, rkau_length_kind* out_kind);
+
 /* ------------------------------------------------------------------------
  * 3D sound
  * ------------------------------------------------------------------------ */

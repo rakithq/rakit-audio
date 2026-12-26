@@ -141,6 +141,17 @@ class FileContext {
         CHECK(rkau_instance_get_play_position(context, instance, &seconds) == RKAU_OK);
         return seconds;
     }
+    struct Length {
+        double seconds = -1.0;
+        rkau_length_kind kind = 99;
+        [[nodiscard]] bool operator==(const Length&) const = default;
+    };
+    [[nodiscard]] Length length(rkau_instance instance) const {
+        Length length;
+        CHECK(rkau_instance_get_length(context, instance, &length.seconds, &length.kind) ==
+              RKAU_OK);
+        return length;
+    }
     // The instances whose "ended" notification came.
     [[nodiscard]] std::vector<rkau_instance> ended() const {
         std::vector<rkau_instance> instances;

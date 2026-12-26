@@ -117,6 +117,14 @@ std::expected<std::size_t, Prepare> done_prefix(const StreamSlot& slot) noexcept
     return prefix;
 }
 
+// The length that a file tells, or an unknown one for a file that does not.
+FileLength known_length(std::uint64_t frame_count, std::uint32_t sample_rate) noexcept {
+    if (frame_count == 0) {
+        return {};
+    }
+    return FileLength::make(FileLength::Kind::exact, static_cast<double>(frame_count), sample_rate);
+}
+
 // Opens the decoder of a Vorbis stream from the start of its file, and gives
 // the size of the headers. Gives Prepare::wait when the headers need more
 // bytes.
@@ -673,6 +681,7 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
             if (!header) {
                 return std::unexpected(header.error());
             }
+            reader.length = known_length(slot.frame_count, slot.sample_rate);
             start_after(slot, *header);
             reader.header_read = true;
             return {};
@@ -698,6 +707,8 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
     start_after(slot, *header);
     if (slot.format == StreamFormat::vorbis) {
         reader.file_loop = codec::read_vorbis_loop(bytes);
+    } else {
+        reader.length = known_length(slot.frame_count, slot.sample_rate);
     }
     reader.header_read = true;
     return {};
@@ -754,6 +765,7 @@ std::expected<void, Prepare> SourcePool::open_mp3(const SourceTicket& ticket,
         reader.uses = places;
     }
     reader.mp3_search.start(start, opening.audio_end(), places, opening.knows_all());
+    reader.length = reader.mp3_search.file_length();
     slot.format = StreamFormat::mp3;
     slot.mp3.start(memory, start.header);
     slot.data_end = opening.audio_end();
@@ -1109,6 +1121,8 @@ std::expected<void, Prepare> SourcePool::find_mp3_frames(const SourceTicket& tic
             return counted;
         }
     }
+    // A count can have told all frames.
+    reader.length = search.file_length();
     slot.frame_count = start.frame_count;
     slot.start_skip = search.silence_before();
     slot.loop_skip = slot.start_skip;
@@ -1557,6 +1571,15 @@ void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noe
             warn(user_data, reader.path, message.view());
         });
     }
+}
+
+FileLength SourcePool::length(const SourceTicket& ticket, const SoundData& sound) const noexcept {
+    if (sound.kind != SourceKind::stream) {
+        const SoundLength known = length_of(sound);
+        return known_length(known.frame_count, known.sample_rate);
+    }
+    return ticket.stream != SourceTicket::none ? memory_.readers[ticket.stream].length
+                                               : FileLength();
 }
 
 void SourcePool::release(SourceTicket& ticket) noexcept {
