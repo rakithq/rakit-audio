@@ -310,6 +310,11 @@ bool check_context(std::string_view bytes) {
 // end, also when parts of the file are broken, and no play reads for ever
 // without a sound.
 bool check_mp3_stream(std::string_view bytes) {
+    // An Ogg or a WAV file can have MP3 frames in it. It plays in its own format,
+    // with another length.
+    if (!audio::codec::is_mp3_file(bytes)) {
+        return true;
+    }
     std::size_t frames = 0;
     {
         CountingAllocator allocator;

@@ -114,6 +114,15 @@ TEST_CASE("fuzz: the decoders take each fixture") {
     }
 }
 
+TEST_CASE("fuzz: an Ogg file with MP3 frames in it plays as Vorbis") {
+    // The Vorbis audio is longer than the MP3 frames after it.
+    const std::string vorbis = rakit::test::golden_bytes("input_vorbis_intro_loop.ogg");
+    const std::string mp3 = rakit::test::golden_bytes("input_mp3_tone_mono.mp3");
+    REQUIRE(!vorbis.empty());
+    REQUIRE(!mp3.empty());
+    CHECK(rakit::test::check_sound_bytes(vorbis + mp3));
+}
+
 TEST_CASE("fuzz: broken sound files give an error or a safe sound, and no crash") {
     const std::vector<std::string> files = seed_files();
     REQUIRE(!files.empty());
