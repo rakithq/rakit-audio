@@ -127,6 +127,15 @@ static void keep_problem(room_state* room, const char* source, size_t source_len
     show_problems(room);
 }
 
+/* Takes the problem of `source` out of the panel. */
+static void clear_problem(room_state* room, const char* source, size_t source_length) {
+    room_problem* slot = find_problem(room, source, source_length);
+    if (slot != NULL && slot->used) {
+        slot->used = false;
+        show_problems(room);
+    }
+}
+
 /* The problem of the music: the stream stopped before the music ended. */
 static const char music_source[] = "music";
 /* The start of the source of a UI sound problem: room.css names an event that
@@ -207,6 +216,10 @@ int room_start(room_state* room, rkau_context* audio) {
         write_log(room, "events.toml does not have all of the music and the card sounds");
         ok = 0;
     }
+    if (ok && !files_tab_start(&room->files, audio)) {
+        write_log(room, "mix.toml has no bus \"music\"");
+        ok = 0;
+    }
     if (ok) {
         /* The listener stands at 0,0,0 and looks to -Z, with +Y up: the top
          * view of room.html shows -Z up and +X right. */
@@ -251,9 +264,26 @@ static void play_line(void* user_data, const rkui_call* call) {
 
 static void show_tab(void* user_data, const rkui_call* call) {
     if (call->argument_count == 1 && call->arguments[0].type == RKUI_VALUE_STRING) {
-        const bool music =
-            is_text(call->arguments[0].string, call->arguments[0].string_length, "music");
-        do_action((room_state*)user_data, music ? ROOM_SHOW_MUSIC : ROOM_SHOW_SOUNDS);
+        const char* name = call->arguments[0].string;
+        const size_t length = call->arguments[0].string_length;
+        const room_action other =
+            is_text(name, length, "files") ? ROOM_SHOW_FILES : ROOM_SHOW_SOUNDS;
+        do_action((room_state*)user_data, is_text(name, length, "music") ? ROOM_SHOW_MUSIC : other);
+    }
+}
+
+static void toggle_file(void* user_data, const rkui_call* call) {
+    (void)call;
+    do_action((room_state*)user_data, ROOM_TOGGLE_FILE);
+}
+
+static void set_file_mode(void* user_data, const rkui_call* call) {
+    if (call->argument_count == 1 && call->arguments[0].type == RKUI_VALUE_STRING) {
+        const files_mode mode =
+            files_tab_find_mode(call->arguments[0].string, call->arguments[0].string_length);
+        if (mode != FILES_MODES) {
+            do_action((room_state*)user_data, (room_action)(ROOM_FILE_STREAM + (int)mode));
+        }
     }
 }
 
@@ -296,10 +326,25 @@ static void set_surface(void* user_data, const rkui_call* call) {
 }
 
 /* Plays a section of the interactive music. The music loop of the Sounds tab
- * stops: the two would play over each other. */
+ * and the file of the Files tab stop: they would play over each other. */
 static void play_interactive_music(room_state* room, music_section section) {
     room->music_on = false;
+    files_tab_stop(&room->files);
     music_tab_play(&room->tab, section);
+}
+
+/* Plays the file of the Files tab in place of the other music. */
+static void play_file(room_state* room) {
+    room->music_on = false;
+    music_tab_stop(&room->tab);
+    clear_problem(room, room->files.path, strlen(room->files.path));
+    files_tab_play(&room->files);
+    write_log(room, room->files.playing ? "file: on" : "file: cannot play");
+}
+
+static void show_page(room_state* room, bool music, bool files) {
+    room->music_page = music;
+    room->files_page = files;
 }
 
 /* Opens or closes the calibration. The music loop is silent while it is
@@ -311,7 +356,8 @@ static void toggle_calibration_screen(room_state* room) {
     } else {
         room->music_after = room->music_on;
         room->music_on = false;
-        room->music_page = true;
+        files_tab_stop(&room->files);
+        show_page(room, true, false);
         music_tab_open_calibration(&room->tab);
     }
 }
@@ -327,6 +373,7 @@ void room_do(room_state* room, room_action action) {
         room->music_on = !room->music_on;
         if (room->music_on) {
             music_tab_stop(&room->tab);
+            files_tab_stop(&room->files);
         }
         break;
     case ROOM_TOGGLE_PAUSE:
@@ -382,13 +429,17 @@ void room_do(room_state* room, room_action action) {
         break;
     }
     case ROOM_SWITCH_TAB:
-        room->music_page = !room->music_page;
+        /* From the sounds to the music, then to the files. */
+        show_page(room, !room->music_page && !room->files_page, room->music_page);
         break;
     case ROOM_SHOW_SOUNDS:
-        room->music_page = false;
+        show_page(room, false, false);
         break;
     case ROOM_SHOW_MUSIC:
-        room->music_page = true;
+        show_page(room, true, false);
+        break;
+    case ROOM_SHOW_FILES:
+        show_page(room, false, true);
         break;
     case ROOM_MUSIC_CALM:
     case ROOM_MUSIC_BATTLE:
@@ -413,6 +464,35 @@ void room_do(room_state* room, room_action action) {
     case ROOM_RESET_CORRECTION:
         music_tab_reset_correction(&room->tab);
         break;
+    case ROOM_TOGGLE_FILE:
+        if (room->files.playing) {
+            files_tab_stop(&room->files);
+        } else {
+            play_file(room);
+        }
+        break;
+    case ROOM_TOGGLE_FILE_LOOP:
+        room->files.loop = !room->files.loop;
+        break;
+    case ROOM_FILE_STREAM:
+    case ROOM_FILE_COMPRESSED:
+    case ROOM_FILE_DECODED:
+        files_tab_set_mode(&room->files, (files_mode)(action - ROOM_FILE_STREAM));
+        break;
+    }
+}
+
+void room_play_file(room_state* room, const char* path) {
+    /* The calibration is over the page. */
+    if (room->tab.calibrating) {
+        return;
+    }
+    files_tab_stop(&room->files);
+    show_page(room, false, true);
+    if (files_tab_choose(&room->files, path)) {
+        play_file(room);
+    } else {
+        write_log(room, "file: the path is too long");
     }
 }
 
@@ -447,11 +527,7 @@ static void apply_controls(room_state* room) {
     if (room->music_on != room->music_applied) {
         room->music_applied = room->music_on;
         if (room->music_on) {
-            room_problem* slot = find_problem(room, music_source, sizeof(music_source) - 1);
-            if (slot != NULL && slot->used) {
-                slot->used = false;
-                show_problems(room);
-            }
+            clear_problem(room, music_source, sizeof(music_source) - 1);
             check(room,
                   rkau_event_play_at(room->audio, room->music_event, room->music_position,
                                      &room->music),
@@ -640,7 +716,10 @@ static void read_voices(room_state* room) {
     for (index = 0; index < room->voice_rows; ++index) {
         const rkau_debug_voice* voice = &voices[index];
         room_voice_row* row = &room->voices[index];
-        copy_text(row->event, sizeof(row->event), voice->event_name, voice->event_name_length);
+        /* The name of a file by path is its path. */
+        const size_t name = files_tab_name_start(voice->event_name, voice->event_name_length);
+        copy_text(row->event, sizeof(row->event), voice->event_name + name,
+                  voice->event_name_length - name);
         copy_text(row->bus, sizeof(row->bus), voice->bus_name, voice->bus_name_length);
         copy_text(row->state, sizeof(row->state), state_name(voice->state),
                   strlen(state_name(voice->state)));
@@ -755,14 +834,14 @@ static void read_debug_data(room_state* room) {
     read_memory(room);
 }
 
-/* Adds the failed calls of the Music tab to the ones of the room. */
-static void count_tab_failures(room_state* room) {
+/* Adds the failed calls of a tab to the ones of the room. */
+static void count_tab_failures(room_state* room, const char* tab, int* failures, const char* call) {
     char text[96];
-    if (room->tab.failures != 0) {
-        snprintf(text, sizeof(text), "Music tab: cannot %s", room->tab.failed_call);
+    if (*failures != 0) {
+        snprintf(text, sizeof(text), "%s tab: cannot %s", tab, call);
         write_log(room, text);
-        room->failures += room->tab.failures;
-        room->tab.failures = 0;
+        room->failures += *failures;
+        *failures = 0;
     }
 }
 
@@ -781,7 +860,9 @@ void room_update(room_state* room, float delta_time) {
     music_tab_apply(&room->tab);
     check(room, rkau_context_update(room->audio, delta_time), "rkau_context_update");
     music_tab_read_beat(&room->tab, room->clock.now(room->clock.user_data));
-    count_tab_failures(room);
+    files_tab_read(&room->files);
+    count_tab_failures(room, "Music", &room->tab.failures, room->tab.failed_call);
+    count_tab_failures(room, "Files", &room->files.failures, room->files.failed_call);
     room->debug_wait -= dt;
     if (room->debug_wait <= 0.0) {
         room->debug_wait = DEBUG_INTERVAL;
@@ -860,6 +941,9 @@ void room_notify(void* user_data, const rkau_notification* notification) {
                      "Play music to start it again.");
         write_log(room, "music: stopped, the stream cannot read its file");
         return;
+    }
+    if (notification->type == RKAU_NOTIFICATION_ENDED) {
+        files_tab_ended(&room->files, notification->instance);
     }
     if (notification->instance != room->line || room->line == 0) {
         return;
@@ -1085,6 +1169,20 @@ static int bind_music_tab(room_state* room, rkui_context* ui, rkui_model model) 
     return ok && bind_list(ui, model, "taps", room, tap_count, bind_tap);
 }
 
+/* The values of the Files tab. */
+static int bind_files_tab(room_state* room, rkui_context* ui, rkui_model model) {
+    files_tab* tab = &room->files;
+    return bind_value(ui, model, "files_page", RKUI_BINDING_BOOLEAN, &room->files_page, 0) &&
+           bind_value(ui, model, "file_playing", RKUI_BINDING_BOOLEAN, &tab->playing, 0) &&
+           bind_value(ui, model, "file_loop", RKUI_BINDING_BOOLEAN, &tab->loop,
+                      RKUI_BINDING_WRITABLE) &&
+           bind_value(ui, model, "file_mode", RKUI_BINDING_STRING, tab->mode, 0) &&
+           bind_value(ui, model, "file_name", RKUI_BINDING_STRING, tab->name, 0) &&
+           bind_value(ui, model, "file_time", RKUI_BINDING_STRING, tab->time_text, 0) &&
+           bind_value(ui, model, "file_length", RKUI_BINDING_STRING, tab->length_text, 0) &&
+           bind_value(ui, model, "file_progress", RKUI_BINDING_DOUBLE, &tab->progress, 0);
+}
+
 int room_attach_ui(room_state* room, rkui_context* ui) {
     static const struct {
         const char* name;
@@ -1098,6 +1196,8 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
         {"stop_section", stop_section},
         {"toggle_calibration", toggle_calibration},
         {"reset_correction", reset_correction},
+        {"toggle_file", toggle_file},
+        {"set_file_mode", set_file_mode},
     };
     const uint32_t writable = RKUI_BINDING_WRITABLE;
     rkui_model model = 0;
@@ -1140,7 +1240,7 @@ int room_attach_ui(room_state* room, rkui_context* ui) {
     ok = ok && bind_value(ui, model, "counter_text", RKUI_BINDING_STRING, room->counter_text, 0);
     ok =
         ok && bind_value(ui, model, "live_instances", RKUI_BINDING_INT32, &room->live_instances, 0);
-    ok = ok && bind_music_tab(room, ui, model);
+    ok = ok && bind_music_tab(room, ui, model) && bind_files_tab(room, ui, model);
     ok = ok && bind_list(ui, model, "voices", room, voice_count, bind_voice);
     ok = ok && bind_list(ui, model, "meters", room, meter_count, bind_meter);
     return ok;

@@ -68,10 +68,6 @@ bool is_stream(const Instance& instance) noexcept {
     return instance.source.stream != SourceTicket::none;
 }
 
-bool is_music(const Instance& instance) noexcept {
-    return instance.start.music.group != 0;
-}
-
 // True for an instance that has a real voice for its whole life. A stream
 // would have to read its file again after a time with no voice, and the
 // layers of the music must stay together.
@@ -616,6 +612,14 @@ std::expected<InstanceState, Error> InstancePool::state(std::uint64_t handle) co
 std::expected<double, Error> InstancePool::play_position(std::uint64_t handle) noexcept {
     return find(handle).transform([this](const Instance* instance) noexcept {
         return play_position_at(static_cast<std::uint32_t>(instance - instances_.data()));
+    });
+}
+
+std::expected<FileLength, Error> InstancePool::length(std::uint64_t handle) noexcept {
+    return find(handle).transform([this](const Instance* instance) noexcept {
+        const SoundData* const sound = instance->start.voice.sound;
+        // An event with no sound that can play still gives an instance.
+        return sound != nullptr ? sources_->length(instance->source, *sound) : FileLength();
     });
 }
 

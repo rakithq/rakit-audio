@@ -175,4 +175,23 @@ class Mp3LeadFinder {
     Mp3Reservoir reservoir_;
 };
 
+// The place of an MP3 frame that gives sound, in 8 bytes: its byte in the file,
+// and the bytes from the frame where a decoder must start for it.
+struct Mp3Place {
+    std::uint64_t offset : 48 = 0;
+    std::uint64_t lead : 16 = 0;
+
+    // A lead is at most 9 frames of MPEG 1 or 257 small ones of MPEG 2, which are
+    // about 10000 bytes.
+    [[nodiscard]] static constexpr Mp3Place make(std::uint64_t offset,
+                                                 std::uint64_t lead) noexcept {
+        constexpr std::uint64_t offset_mask = (std::uint64_t{1} << 48U) - 1;
+        constexpr std::uint64_t lead_mask = 0xFFFF;
+        Mp3Place place;
+        place.offset = offset & offset_mask;
+        place.lead = lead & lead_mask;
+        return place;
+    }
+};
+
 } // namespace rakit::audio::codec

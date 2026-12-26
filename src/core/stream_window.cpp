@@ -33,14 +33,18 @@ StreamWindow::get(const StreamFile& file, std::uint64_t offset, std::size_t size
         if (phase == block_state::done) {
             size_ += request.requested;
         }
+        const std::uint64_t rest = file.size - std::min(offset, file.size);
+        const std::uint64_t needed = std::min<std::uint64_t>(size, rest);
+        if (offset < file.front.size() && needed <= file.front.size() - offset) {
+            return file.front.substr(static_cast<std::size_t>(offset));
+        }
         if (offset < offset_ || offset > offset_ + size_) {
             offset_ = offset;
             size_ = 0;
         }
         const auto before = static_cast<std::size_t>(offset - offset_);
         const std::size_t have = size_ - before;
-        const std::uint64_t rest = file.size - std::min(offset, file.size);
-        if (have >= std::min<std::uint64_t>(size, rest)) {
+        if (have >= needed) {
             return std::string_view(reinterpret_cast<const char*>(memory.data()) + before, have);
         }
         if (memory.size() - size_ < file.slot->block_size && before > 0) {

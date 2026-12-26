@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <expected>
 #include <utility>
 
 namespace rakit::audio::capi {
@@ -69,6 +70,19 @@ inline rkau_instance_state to_state(InstanceState state) noexcept {
         return RKAU_INSTANCE_STATE_STOPPING;
     }
     return RKAU_INSTANCE_STATE_ENDED;
+}
+
+// Copies the fields of a host description that its struct_size covers into a
+// description of the size that this library knows. Fields that the host does
+// not know are zero.
+template <class Desc>
+std::expected<Desc, Error> read_desc(const Desc& from_host, std::size_t first_size) noexcept {
+    if (from_host.struct_size < first_size || from_host.struct_size > sizeof(Desc)) {
+        return std::unexpected(Error::invalid_struct_size);
+    }
+    Desc out{};
+    std::memcpy(&out, &from_host, from_host.struct_size);
+    return out;
 }
 
 // Writes the output struct `out` of the host: checks its struct_size, then

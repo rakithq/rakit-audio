@@ -3,6 +3,7 @@
 #include "capi/capi.hpp"
 #include "core/error.hpp"
 #include "core/instance_pool.hpp"
+#include "core/voice_source.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -10,8 +11,25 @@
 #include <string_view>
 
 using rakit::audio::Error;
+using rakit::audio::FileLength;
 using rakit::audio::capi::from_handle;
 using rakit::audio::capi::to_result;
+
+namespace {
+
+rkau_length_kind to_kind(FileLength::Kind kind) noexcept {
+    switch (kind) {
+    case FileLength::Kind::unknown:
+        break;
+    case FileLength::Kind::exact:
+        return RKAU_LENGTH_EXACT;
+    case FileLength::Kind::estimate:
+        return RKAU_LENGTH_ESTIMATE;
+    }
+    return RKAU_LENGTH_UNKNOWN;
+}
+
+} // namespace
 
 extern "C" rkau_result rkau_event_file_load(rkau_context* context, const char* path,
                                             std::size_t path_length) {
@@ -108,6 +126,26 @@ extern "C" rkau_result rkau_instance_get_state(rkau_context* context, rkau_insta
         return to_result(state.error());
     }
     *out_state = rakit::audio::capi::to_state(*state);
+    return RKAU_OK;
+}
+
+extern "C" rkau_result rkau_instance_get_length(rkau_context* context, rkau_instance instance,
+                                                double* out_seconds, rkau_length_kind* out_kind) {
+    if (out_seconds != nullptr) {
+        *out_seconds = 0.0;
+    }
+    if (out_kind != nullptr) {
+        *out_kind = RKAU_LENGTH_UNKNOWN;
+    }
+    if (context == nullptr || out_seconds == nullptr || out_kind == nullptr) {
+        return RKAU_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<FileLength, Error> length = from_handle(context)->instance_length(instance);
+    if (!length) {
+        return to_result(length.error());
+    }
+    *out_seconds = length->seconds;
+    *out_kind = to_kind(length->kind);
     return RKAU_OK;
 }
 

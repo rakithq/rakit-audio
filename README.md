@@ -8,7 +8,8 @@
 Rakit Audio is a game audio library in C++23 with a stable C API. It gives a
 mixer and data-driven sound events: a sound designer writes the events and the
 mix in TOML files, and the game plays an event by name. A change to a TOML
-file applies while the game runs (hot reload).
+file applies while the game runs (hot reload). The game can also play a sound
+file by its path, with no event file.
 
 > **Status: 0.4.0.** Milestone 1 (the sound test room) and milestone 2
 > (interactive music) are done. Before 1.0, each minor version can break the

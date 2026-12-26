@@ -391,7 +391,7 @@ TEST_CASE("the callbacks of a decoder plug-in cannot load, play, update or destr
             RKAU_OK);
     decoder.reenter = context.get();
     REQUIRE(context.load_events("[events.a]\nsounds = ['a.tst']\n") == RKAU_OK);
-    CHECK(decoder.reentry_results == std::vector<rkau_result>(6, RKAU_ERROR_INVALID_ARGUMENT));
+    CHECK(decoder.reentry_results == std::vector<rkau_result>(7, RKAU_ERROR_INVALID_ARGUMENT));
 }
 
 TEST_CASE("the sounds of decoder plug-ins give all their memory back") {

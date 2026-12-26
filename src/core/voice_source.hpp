@@ -66,6 +66,8 @@ struct PluginSound {
     std::string_view data;
 };
 
+struct VorbisLength;
+
 // What a loaded sound gives to a play: its kind and where its data is. The
 // event store keeps one for each sound, at an address that does not change.
 struct SoundData {
@@ -74,7 +76,7 @@ struct SoundData {
     const codec::DecodedSound* decoded = nullptr;
     // For vorbis.
     const codec::VorbisFile* vorbis = nullptr;
-    // For stream: the path for the host stream interface.
+    // The path of the file, for the host stream interface and the debug tools.
     std::string_view path;
     // For ima.
     ImaSound ima;
@@ -90,6 +92,8 @@ struct SoundData {
     StreamEnding* endings = nullptr;
     // For stream: the places of its MP3 frames, or null for a sound with no loop.
     StreamPlaces* places = nullptr;
+    // For stream: what the plays know about the length of its Ogg Vorbis file.
+    VorbisLength* vorbis_length = nullptr;
 };
 
 // What the game thread gives to the audio thread to start a voice.
@@ -195,6 +199,19 @@ struct SoundLength {
     source.ima = &sound.ima;
     return {.sample_rate = sample_rate_of(source), .frame_count = frame_count_of(source)};
 }
+
+// The length of a sound for the game (rkau_instance_get_length).
+struct FileLength {
+    enum class Kind : std::uint8_t { unknown, exact, estimate };
+    double seconds = 0.0;
+    Kind kind = Kind::unknown;
+
+    // The length of `frames` frames.
+    [[nodiscard]] static FileLength make(Kind kind, double frames,
+                                         std::uint32_t sample_rate) noexcept {
+        return {.seconds = frames / static_cast<double>(sample_rate), .kind = kind};
+    }
+};
 
 // The shortest loop of a sound that is not a stream, in frames.
 [[nodiscard]] inline std::uint64_t min_loop_frames_of(SourceKind kind,

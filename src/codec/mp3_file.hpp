@@ -6,6 +6,7 @@
 // of a play from the start.
 #pragma once
 
+#include "codec/mp3_frames.hpp"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -63,18 +64,13 @@ class Mp3File {
   private:
     friend class Mp3Reader;
 
-    // The place of one MP3 frame that gives sound: its offset in the file, and
-    // the bytes from the frame where a decoder must start for it.
-    struct Place {
-        std::uint64_t offset : 48 = 0;
-        std::uint64_t lead : 16 = 0;
-    };
-
-    [[nodiscard]] std::span<const Place> places() const noexcept { return {places_, place_count_}; }
+    [[nodiscard]] std::span<const Mp3Place> places() const noexcept {
+        return {places_, place_count_};
+    }
 
     HostAllocator allocator_{rkau_allocator{}};
     rkau_memory_tag tag_ = 0;
-    Place* places_ = nullptr;
+    Mp3Place* places_ = nullptr;
     std::size_t place_count_ = 0;
     std::string_view bytes_;
     // The samples of one channel in an MP3 frame.

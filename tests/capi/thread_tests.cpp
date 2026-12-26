@@ -174,6 +174,56 @@ std::size_t play_and_stop_streams(rkau_context* context, const std::vector<rkau_
     return unexpected_results;
 }
 
+// The game thread of the stress test of files by path: plays the files of
+// `paths` in turns, in each load mode, reads their lengths, and stops some, until
+// the audio thread rendered enough blocks. Gives the count of results that are
+// not allowed.
+std::size_t play_and_stop_files(rkau_context* context, const std::vector<std::string>& paths,
+                                const std::atomic<std::size_t>& blocks,
+                                std::vector<rkau_instance>& recent) {
+    std::size_t unexpected_results = 0;
+    const auto is_allowed = [](rkau_result result) {
+        // The handle 0 is an invalid argument.
+        return result == RKAU_OK || result == RKAU_ERROR_STALE_HANDLE ||
+               result == RKAU_ERROR_INVALID_ARGUMENT;
+    };
+    for (std::size_t step = 0; step < 3000 || blocks.load(std::memory_order_relaxed) < 1500;
+         ++step) {
+        const std::string& path = paths[step % paths.size()];
+        rkau_file_play_desc desc{};
+        desc.struct_size = sizeof(desc);
+        desc.path = path.data();
+        desc.path_length = path.size();
+        desc.load_mode = static_cast<rkau_load_mode>((step / 2) % 3);
+        desc.loop = step % 4 == 0 ? 1U : 0U;
+        desc.start_seconds = static_cast<double>(step % 5) * 0.13;
+        rkau_instance instance = 0;
+        const rkau_result played = rkau_file_play(context, &desc, &instance);
+        if (played == RKAU_OK) {
+            recent[step % recent.size()] = instance;
+        } else if (played != RKAU_ERROR_POOL_FULL) {
+            ++unexpected_results;
+        }
+        double seconds = 0.0;
+        rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
+        const rkau_instance target = recent[(step / 3) % recent.size()];
+        if (!is_allowed(rkau_instance_get_length(context, target, &seconds, &kind)) ||
+            seconds < 0.0 || seconds > 10.0) {
+            ++unexpected_results;
+        }
+        if (step % 3 == 0 && !is_allowed(rkau_instance_stop(context, target, 0.001F))) {
+            ++unexpected_results;
+        }
+        if (rkau_context_update(context, 1.0F / 60.0F) != RKAU_OK) {
+            ++unexpected_results;
+        }
+        if (step % 16 == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    }
+    return unexpected_results;
+}
+
 // The game thread of the parameter stress test: plays `event` now and
 // then, sets the two `params` of the recent instances at each step, stops
 // some, and updates, until the audio thread rendered enough blocks. Gives
@@ -462,6 +512,59 @@ TEST_CASE("thread stress: MP3 streams play, loop and stop while a third thread c
     check_stream_threads(rakit::test::golden_bytes("input_mp3_long_cbr.mp3"));
     // The first plays of a loop count the frames of the file.
     check_stream_threads(rakit::test::golden_bytes("input_mp3_long_vbr.mp3"));
+}
+
+// The last instance of a file releases it, while the audio thread renders.
+TEST_CASE("thread stress: files by path play, share and go while a third thread completes reads") {
+    TestHost host;
+    std::vector<std::string> paths;
+    for (const std::string_view name :
+         {"input_vorbis_sweep_mono.ogg", "input_tone_16bit_mono.wav", "input_mp3_long_vbr.mp3"}) {
+        const std::string bytes = rakit::test::golden_bytes(name);
+        // A build without the MP3 decoder does not play the last one.
+        if (name.ends_with(".mp3") && (rkau_get_build_options() & RKAU_BUILD_OPTION_MP3) == 0) {
+            continue;
+        }
+        REQUIRE(!bytes.empty());
+        host.files.add(std::string(name), bytes);
+        host.streams.add(std::string(name), bytes);
+        paths.emplace_back(name);
+    }
+    host.streams.set_mode(MemoryStreams::Mode::threaded);
+    rkau_context_desc desc = host.context_desc();
+    desc.max_streams = 4;
+    desc.max_voices = 6;
+    desc.max_instances = 12;
+    desc.max_decoders = 3;
+    desc.max_commands = 8;
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    rkau_context* context = nullptr;
+    REQUIRE(rkau_context_create(&desc, &context) == RKAU_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> bad_samples{0};
+    std::atomic<std::size_t> blocks{0};
+    std::thread audio(render_until, context, std::cref(stop), std::ref(bad_samples),
+                      std::ref(blocks));
+    std::vector<rkau_instance> recent(8);
+    const std::size_t unexpected_results = play_and_stop_files(context, paths, blocks, recent);
+    CHECK(rkau_bus_stop_all(context, 1, 0.0F) == RKAU_OK);
+    const bool all_ended = wait_for_no_instance(context);
+    // Each file went back to the host.
+    CHECK(host.files.live_files() == 0);
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    const bool destroyed = destroy_when_reads_are_done(context);
+
+    CHECK(unexpected_results == 0);
+    CHECK(bad_samples.load() == 0);
+    CHECK(all_ended);
+    CHECK(destroyed);
+    CHECK(host.streams.total_reads() > 0);
+    CHECK(host.streams.open_streams() == 0);
+    CHECK(host.streams.errors() + host.files.errors() + host.allocator.errors() == 0);
+    CHECK(host.allocator.live_allocations() == 0);
 }
 
 TEST_CASE("thread stress: music starts, changes and stops while a third thread completes reads") {

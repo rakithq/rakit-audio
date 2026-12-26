@@ -381,6 +381,85 @@ The sound still plays until its ending is over: a stop fades it out, and it
 counts for the `max_instances` of its event. A paused sound leaves its loop
 after the resume. The call does nothing for a sound with no loop.
 
+## Play a file by its path
+
+A game does not know each file when the sound designer writes the event files:
+the player can have music files of their own, or a list of recordings.
+`rkau_file_play` plays a file by its path, with no event file. Fill
+`rkau_file_play_desc`: when all of it is zero but `struct_size` and the path, the
+file is a stream on the master bus, at full volume, from its start and once.
+
+<!-- example: tests/docs/streamed_music.c#play-file -->
+```c
+    /* A file that the player chose: a stream on the master bus. */
+    const char* path = "sounds/music.wav";
+    rkau_file_play_desc play;
+    memset(&play, 0, sizeof(play));
+    play.struct_size = sizeof(play);
+    play.path = path;
+    play.path_length = strlen(path);
+    play.volume_db = -3.0f;
+    play.fade_in_seconds = 0.5f;
+    rkau_instance song = 0;
+    check(rkau_file_play(context, &play, &song), "rkau_file_play");
+```
+
+| Field | What it does |
+| --- | --- |
+| `path`, `path_length` | The path, as the stream interface or the file interface of the game gets it. |
+| `load_mode` | `RKAU_LOAD_MODE_STREAM`, `RKAU_LOAD_MODE_COMPRESSED` or `RKAU_LOAD_MODE_DECODED`: see the key [`load`](event-files.md#load). |
+| `bus` | An id from `rkau_bus_find`, or 0 for the master bus. |
+| `volume_db` | The volume in decibels, from -96 to 24. |
+| `loop` | 1 to repeat the sound: its loop is the one in a WAV or an Ogg Vorbis file, or else the whole file. |
+| `start_seconds` | The start position in seconds of the file. |
+| `fade_in_seconds` | The time of the fade in. |
+
+- The result is an instance: stop it, pause it, end its loop, and read its state
+  and its position as for an event. It gives the "ended" notification too, with
+  the event 0. It has the priority 128 and no instance limit. It has no
+  `fade_out`, so give `rkau_instance_stop` a time.
+- The files can be WAV, Ogg Vorbis and MP3 files, and files of a decoder plug-in
+  ([sound files](event-files.md#sound-files)).
+- The call reads a file in memory on the game thread. For a long file, use a
+  stream, or call it while a loading screen shows.
+- Plays of one path at the same time share the file. After the last one ended,
+  the next `rkau_context_update` releases it. So a sound that plays often is
+  better in an event file, which keeps it in memory.
+- `RKAU_ERROR_FILE_READ` tells that the game cannot open the file, and
+  `RKAU_ERROR_INVALID_FILE` that a file in memory has no known audio. A stream
+  finds this out after its first read: its instance then ends, and the
+  diagnostics callback gets a warning with the path.
+- With no stream interface, a stream plays with the load mode `compressed`, and
+  the diagnostics callback gets a warning.
+
+`rkau_instance_get_length` gives the length of the file of an instance in
+seconds, also for an event. A pitch change and a loop do not change it, and the
+silence that an MP3 encoder adds does not count. Its kind tells how good it is:
+
+| Kind | When |
+| --- | --- |
+| `RKAU_LENGTH_EXACT` | A sound in memory. A stream of a WAV or an Ogg Vorbis file, of an MP3 file with the header of LAME or FFmpeg, or of a decoder plug-in that gives a frame count. |
+| `RKAU_LENGTH_ESTIMATE` | A long MP3 stream with no such header, or one that was cut, calculated from the size of the file and the bit rate of its first frames. An Ogg Vorbis stream that lost its end. |
+| `RKAU_LENGTH_UNKNOWN` | A stream before its first blocks are there, and a file that does not tell its length. |
+
+<!-- example: tests/docs/streamed_music.c#length -->
+```c
+/* Shows the time of a sound that plays, for example "12.5 of 180.0 s". */
+static void print_time(rkau_context* context, rkau_instance instance) {
+    double position = 0.0;
+    double length = 0.0;
+    rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
+    check(rkau_instance_get_play_position(context, instance, &position), "position");
+    check(rkau_instance_get_length(context, instance, &length, &kind), "length");
+    if (kind == RKAU_LENGTH_UNKNOWN) {
+        printf("%.1f s\n", position);
+    } else {
+        const char* about = kind == RKAU_LENGTH_ESTIMATE ? "about " : "";
+        printf("%.1f of %s%.1f s\n", position, about, length);
+    }
+}
+```
+
 ## Music
 
 A [piece of music](event-files.md#music) has sections, for example "calm" and
@@ -546,6 +625,7 @@ The notification callback (`rkau_context_desc.notifications`) gets an
 `rkau_notification` on the game thread, in `rkau_context_update`:
 
 - `RKAU_NOTIFICATION_ENDED`: an instance ended. Each instance gives it once.
+  A music player starts the next file here.
 - `RKAU_NOTIFICATION_MARKER`: an instance reached a marker of its WAV file,
   or the start of a region. The fields give its id, name, place and length.
 - `RKAU_NOTIFICATION_MARKER_END`: an instance reached the end of a region, or
@@ -722,8 +802,9 @@ music play on:
 The load mode `stream` reads a sound file in blocks while it plays, through
 the stream interface of the game (`rkau_stream_interface`): `open`, `read`
 and `close`. The library calls them on the game thread, in
-`rkau_event_file_load`, `rkau_file_changed`, `rkau_context_update` and
-`rkau_context_destroy`. The game does each read on any thread, and then calls
+`rkau_event_file_load`, `rkau_file_play`, `rkau_file_changed`,
+`rkau_context_update` and `rkau_context_destroy`. The game does each read on any
+thread, and then calls
 `rkau_stream_read_complete` from any thread.
 
 The desktop helpers have a stream interface on the file system, which does its
@@ -830,7 +911,8 @@ more.
 A stream with a start position or with loop points can read some blocks again
 before it starts, to find the place in the file. So with slow reads it starts
 some updates later than a stream from the start of its file. The first play of
-a stream with a part after its loop also reads the start of that part, and
+an Ogg Vorbis stream reads the end of the file for its length, so it starts about
+one update later. The first play of a stream with a part after its loop also reads the start of that part, and
 keeps it in memory for all plays of the sound. With the default blocks, it
 lasts 0.43 seconds in stereo at 48 kHz: when the reads for the rest take longer
 than that, the part after the loop has a gap.

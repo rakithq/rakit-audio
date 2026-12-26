@@ -10,6 +10,8 @@ enum class Prepare : std::uint8_t {
     wait,
     // The sound cannot play.
     failed,
+    // The play starts after the end of its sound.
+    ended,
 };
 
 } // namespace rakit::audio

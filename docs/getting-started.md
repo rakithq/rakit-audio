@@ -266,6 +266,9 @@ A context with a stream read that is not complete cannot be destroyed. The stop
 completes all reads. [Threads](threads.md#streams-on-the-read-thread-of-the-desktop-helpers)
 tells more.
 
+A file that no event file names, such as a music file of the player, plays by its
+path: see [Play a file by its path](c-api.md#play-a-file-by-its-path).
+
 ## Next steps
 
 - [Event files](event-files.md): variants, random volume and pitch, loops,
