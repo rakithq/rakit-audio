@@ -106,6 +106,7 @@ void link_data(Sound& sound) noexcept {
     data.markers = sound.marker_points.points();
     data.loop = sound.loop;
     data.endings = sound.endings;
+    data.vorbis_length = &sound.vorbis_length;
     data.places = sound.places;
     sound.data = data;
 }

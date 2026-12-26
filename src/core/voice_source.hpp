@@ -66,6 +66,8 @@ struct PluginSound {
     std::string_view data;
 };
 
+struct VorbisLength;
+
 // What a loaded sound gives to a play: its kind and where its data is. The
 // event store keeps one for each sound, at an address that does not change.
 struct SoundData {
@@ -90,6 +92,8 @@ struct SoundData {
     StreamEnding* endings = nullptr;
     // For stream: the places of its MP3 frames, or null for a sound with no loop.
     StreamPlaces* places = nullptr;
+    // For stream: what the plays know about the length of its Ogg Vorbis file.
+    VorbisLength* vorbis_length = nullptr;
 };
 
 // What the game thread gives to the audio thread to start a voice.

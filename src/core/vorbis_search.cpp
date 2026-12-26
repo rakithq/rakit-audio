@@ -18,14 +18,27 @@
 namespace rakit::audio {
 
 void VorbisSearch::start(const codec::VorbisDecoder& decoder, std::span<std::byte> states,
-                         std::size_t ring_bytes) noexcept {
+                         std::string_view front, std::uint64_t file_size,
+                         const VorbisLength& kept) noexcept {
     *this = VorbisSearch();
     decoder_ = decoder;
     states_ = states;
-    window_.start(ring_bytes);
+    window_.start(front.size());
     decoder_.restart();
     offset_ = decoder_.header_size();
     page_offset_ = offset_;
+    file_size_ = file_size;
+    if (const std::optional<codec::OggPage> page = codec::read_ogg_page(front)) {
+        file_serial_ = page->serial;
+    }
+    if (kept.file_size == file_size && kept.serial == file_serial_) {
+        serial_ = kept.serial;
+        base_ = kept.base;
+        frame_count_ = kept.frame_count;
+        data_end_ = kept.data_end;
+        cut_ = kept.cut;
+        step_ = Step::begin;
+    }
 }
 
 std::span<std::byte> VorbisSearch::state(std::size_t index) const noexcept {
@@ -79,7 +92,8 @@ std::expected<void, Prepare> VorbisSearch::open_page(const StreamFile& file) noe
     return {};
 }
 
-std::expected<void, Prepare> VorbisSearch::count_first_page(const StreamFile& file) noexcept {
+std::expected<void, Prepare>
+VorbisSearch::count_first_page(const StreamFile& file, std::uint64_t most_bytes) noexcept {
     // The frames that the decoder gives start at 0, and the positions of the
     // pages can start at another number. The first page in which a packet
     // ends tells the difference.
@@ -109,6 +123,9 @@ std::expected<void, Prepare> VorbisSearch::count_first_page(const StreamFile& fi
         }
         page_offset_ = page_end_;
         page_end_ = 0;
+        if (page_offset_ - decoder_.header_size() > most_bytes) {
+            return std::unexpected(Prepare::failed);
+        }
     }
 }
 
@@ -131,7 +148,8 @@ std::size_t VorbisSearch::find_page(std::string_view bytes, bool fresh,
     return std::string_view::npos;
 }
 
-std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file) noexcept {
+std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file,
+                                                          std::uint64_t most_bytes) noexcept {
     const std::uint64_t first = decoder_.header_size();
     for (;;) {
         const std::uint64_t part =
@@ -168,7 +186,7 @@ std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file
             frame_count_ = static_cast<std::uint64_t>(last - base_);
             return {};
         }
-        if (start == first) {
+        if (start == first || file.size - start > most_bytes) {
             return std::unexpected(Prepare::failed);
         }
         // A page header can go over the start of this part.
@@ -176,16 +194,17 @@ std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file
     }
 }
 
-std::expected<std::uint64_t, Prepare> VorbisSearch::length(const StreamFile& file) noexcept {
+std::expected<std::uint64_t, Prepare> VorbisSearch::length(const StreamFile& file,
+                                                           std::uint64_t most_bytes) noexcept {
     if (step_ == Step::first_page) {
-        if (const std::expected<void, Prepare> counted = count_first_page(file); !counted) {
+        if (const std::expected<void, Prepare> counted = count_first_page(file, most_bytes); !counted) {
             return std::unexpected(counted.error());
         }
         step_ = Step::last_page;
         scan_end_ = file.size;
     }
     if (step_ == Step::last_page) {
-        if (const std::expected<void, Prepare> found = find_last_page(file); !found) {
+        if (const std::expected<void, Prepare> found = find_last_page(file, most_bytes); !found) {
             return std::unexpected(found.error());
         }
         step_ = Step::begin;

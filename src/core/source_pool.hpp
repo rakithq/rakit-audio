@@ -104,6 +104,8 @@ struct StreamReader {
     // The start of the samples or of the encoded audio.
     std::uint64_t data_offset = 0;
     VorbisSearch search;
+    // What the plays of an Ogg Vorbis file share about its length, in the sound.
+    VorbisLength* vorbis_length = nullptr;
 
     // For an MP3 stream: the steps to its audio, before header_read, and to its
     // frames.
@@ -278,6 +280,16 @@ class SourcePool {
     // The same with the state in the decoder of the stream.
     [[nodiscard]] std::expected<StreamPlace, Prepare>
     find_start_place(const SourceTicket& ticket, std::uint64_t frame) noexcept;
+    // Starts the search in an Ogg Vorbis file. The ring has `front`, its first
+    // bytes.
+    void start_search(const SourceTicket& ticket, std::string_view front) noexcept;
+    // Finds the length of an Ogg Vorbis file for a play of the whole file, which
+    // does not need it: the ring keeps its bytes, and a broken file only has no
+    // length.
+    [[nodiscard]] std::expected<void, Prepare>
+    find_vorbis_length(const SourceTicket& ticket) noexcept;
+    // Keeps the length that the search found.
+    static void keep_vorbis_length(const StreamSlot& slot, StreamReader& reader) noexcept;
     // find_frames() for an MP3 file. It counts the frames of the file when only
     // that tells the frames of a loop.
     [[nodiscard]] std::expected<void, Prepare> find_mp3_frames(const SourceTicket& ticket,

@@ -23,6 +23,7 @@
 #include "core/stream_ending.hpp"
 #include "core/stream_places.hpp"
 #include "core/voice_source.hpp"
+#include "core/vorbis_search.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
 #include "data/param_reader.hpp"
@@ -78,6 +79,8 @@ struct Sound {
     StreamEnding* endings = nullptr;
     // The places of the MP3 frames of a stream that loops, else null.
     StreamPlaces* places = nullptr;
+    // What the plays of a stream know about the length of its Ogg Vorbis file.
+    VorbisLength vorbis_length;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.

@@ -145,6 +145,7 @@ if(RAKIT_AUDIO_VORBIS)
     set(_capi_vorbis_sources
         capi/adpcm_tests.cpp
         capi/debug_tests.cpp
+        capi/file_play_vorbis_tests.cpp
         capi/load_mode_tests.cpp
         capi/mix_source_tests.cpp
         capi/music_vorbis_tests.cpp
@@ -158,6 +159,7 @@ endif()
 set(_capi_mp3_sources capi/no_mp3_tests.cpp)
 if(RAKIT_AUDIO_MP3)
     set(_capi_mp3_sources
+        capi/file_play_mp3_tests.cpp
         capi/mp3_damage_tests.cpp
         capi/mp3_stream_tests.cpp
         capi/mp3_tests.cpp)

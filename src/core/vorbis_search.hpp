@@ -10,10 +10,25 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 
 namespace rakit::audio {
+
+// What a search found out about the length of an Ogg Vorbis file. The later plays
+// of the file use it, so that they do not read its end again.
+struct VorbisLength {
+    // The file that it is for. The size is 0 for nothing.
+    std::uint64_t file_size = 0;
+    std::uint32_t serial = 0;
+    // The position of the first frame.
+    std::int64_t base = 0;
+    std::uint64_t frame_count = 0;
+    // See VorbisSearch.
+    std::uint64_t data_end = 0;
+    bool cut = false;
+};
 
 // The search of one stream, on the game thread. Each function gives
 // Prepare::wait while the host reads: call it again with the same values, and
@@ -22,13 +37,29 @@ namespace rakit::audio {
 class VorbisSearch {
   public:
     // `states` is memory for two decoder states, each of
-    // codec::VorbisDecoder::state_size() bytes. The ring has the first
-    // `ring_bytes` bytes of the file.
+    // codec::VorbisDecoder::state_size() bytes. The ring has `front`, the first
+    // bytes of the file, whose size is `file_size`. `kept` is what an earlier
+    // search found: the search uses it when it is for the same file.
     void start(const codec::VorbisDecoder& decoder, std::span<std::byte> states,
-               std::size_t ring_bytes) noexcept;
+               std::string_view front, std::uint64_t file_size, const VorbisLength& kept) noexcept;
+    [[nodiscard]] bool has_started() const noexcept { return !states_.empty(); }
 
-    // The frames of the file.
-    [[nodiscard]] std::expected<std::uint64_t, Prepare> length(const StreamFile& file) noexcept;
+    // The frames of the file. Gives Prepare::failed when the first page or the
+    // last one is more than `most_bytes` bytes from its end of the file.
+    [[nodiscard]] std::expected<std::uint64_t, Prepare>
+    length(const StreamFile& file,
+           std::uint64_t most_bytes = std::numeric_limits<std::uint64_t>::max()) noexcept;
+    // After length(): what it found, for the later plays.
+    [[nodiscard]] VorbisLength found() const noexcept {
+        return {
+            .file_size = file_size_,
+            .serial = file_serial_,
+            .base = base_,
+            .frame_count = frame_count_,
+            .data_end = data_end_,
+            .cut = cut_,
+        };
+    }
 
     // The end of the last whole page, which has the last of these frames.
     [[nodiscard]] std::uint64_t data_end() const noexcept { return data_end_; }
@@ -53,10 +84,12 @@ class VorbisSearch {
     // for `fresh`, that starts with a packet: gives its offset, or npos.
     [[nodiscard]] std::size_t find_page(std::string_view bytes, bool fresh,
                                         std::int64_t& position) const noexcept;
-    [[nodiscard]] std::expected<void, Prepare> count_first_page(const StreamFile& file) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> count_first_page(const StreamFile& file,
+                                                                std::uint64_t most_bytes) noexcept;
     // Reads the header of the page at page_offset_, unless it is read.
     [[nodiscard]] std::expected<void, Prepare> open_page(const StreamFile& file) noexcept;
-    [[nodiscard]] std::expected<void, Prepare> find_last_page(const StreamFile& file) noexcept;
+    [[nodiscard]] std::expected<void, Prepare> find_last_page(const StreamFile& file,
+                                                              std::uint64_t most_bytes) noexcept;
     // Moves low_ near the last page that ends at or before `frame`.
     [[nodiscard]] std::expected<void, Prepare> go_near(const StreamFile& file,
                                                        std::uint64_t frame) noexcept;
@@ -76,6 +109,11 @@ class VorbisSearch {
     codec::VorbisDecoder decoder_;
     std::span<std::byte> states_;
     Step step_ = Step::first_page;
+
+    // The size of the file, and the serial number of its first page: another
+    // file has other ones.
+    std::uint64_t file_size_ = 0;
+    std::uint32_t file_serial_ = 0;
 
     // The serial number of the stream, and the position of its first frame.
     std::uint32_t serial_ = 0;
