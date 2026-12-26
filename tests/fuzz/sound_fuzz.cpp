@@ -355,9 +355,21 @@ bool check_mp3_stream(std::string_view bytes) {
         host.streams.complete_reads();
         passed = passed && rkau_context_update(context, 0.01F) == RKAU_OK;
     };
+    const auto has_ended = [&](rkau_instance instance) {
+        rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
+        passed = passed && rkau_instance_get_state(context, instance, &state) == RKAU_OK;
+        return state == RKAU_INSTANCE_STATE_ENDED;
+    };
+    const std::array<rkau_instance, 2> once{play("a", 0.0), play("a", 0.19)};
+    const std::array<rkau_instance, 3> looped{play("b", 0.0), play("b", 0.19), play("c", 0.0)};
+    // Renders `count` frames, or fewer when all instances ended: the rest is
+    // silence.
     const auto render = [&](std::size_t count) {
         std::vector<float> block(std::size_t{512} * 2);
         for (std::size_t frame = 0; passed && frame < count; frame += 512) {
+            if (std::ranges::all_of(once, has_ended) && std::ranges::all_of(looped, has_ended)) {
+                return;
+            }
             passed = rkau_context_render(context, block.data(), 512) == RKAU_OK &&
                      std::ranges::all_of(block, [](float sample) {
                          return std::isfinite(sample) && std::fabs(sample) <= 10.0F * max_resampled;
@@ -365,8 +377,6 @@ bool check_mp3_stream(std::string_view bytes) {
             update();
         }
     };
-    const std::array<rkau_instance, 2> once{play("a", 0.0), play("a", 0.19)};
-    const std::array<rkau_instance, 3> looped{play("b", 0.0), play("b", 0.19), play("c", 0.0)};
     // The updates that a start needs. Each start reads the file at most a few
     // times.
     const std::size_t start_updates = 64 + (16 * (bytes.size() / RKAU_MIN_STREAM_BLOCK_SIZE));
@@ -383,11 +393,7 @@ bool check_mp3_stream(std::string_view bytes) {
         static_cast<void>(rkau_instance_end_loop(context, instance));
     }
     render(frames);
-    for (const rkau_instance instance : once) {
-        rkau_instance_state state = RKAU_INSTANCE_STATE_PLAYING;
-        passed = passed && rkau_instance_get_state(context, instance, &state) == RKAU_OK &&
-                 state == RKAU_INSTANCE_STATE_ENDED;
-    }
+    passed = std::ranges::all_of(once, has_ended) && passed;
     while (host.streams.pending_reads() > 0) {
         host.streams.complete_reads();
     }
