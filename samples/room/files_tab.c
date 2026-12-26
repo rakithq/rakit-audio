@@ -16,6 +16,9 @@ static const struct {
                         {"compressed", RKAU_LOAD_MODE_COMPRESSED},
                         {"decoded", RKAU_LOAD_MODE_DECODED}};
 
+/* The longest time that the tab shows: 9999 minutes. */
+#define MAX_SHOWN_SECONDS (9999.0 * 60.0)
+
 /* Counts a failed call of the C API. */
 static void check(files_tab* tab, rkau_result result, const char* what) {
     if (result != RKAU_OK) {
@@ -24,10 +27,12 @@ static void check(files_tab* tab, rkau_result result, const char* what) {
     }
 }
 
-/* Writes a time such as "1:05.3". */
+/* Writes a time such as "1:05.3". The limit keeps the text in the buffer, also
+ * for a file whose header gives a length that cannot be true. */
 static void write_time(char* out, size_t capacity, double seconds) {
-    const long tenths = (long)(seconds * 10.0);
-    snprintf(out, capacity, "%ld:%02ld.%ld", tenths / 600, tenths / 10 % 60, tenths % 10);
+    const double shown = seconds < MAX_SHOWN_SECONDS ? seconds : MAX_SHOWN_SECONDS;
+    const unsigned tenths = shown > 0.0 ? (unsigned)(shown * 10.0) : 0U;
+    snprintf(out, capacity, "%u:%02u.%u", tenths / 600U, tenths / 10U % 60U, tenths % 10U);
 }
 
 static void show_time(files_tab* tab) {
