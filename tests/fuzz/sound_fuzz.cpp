@@ -441,7 +441,9 @@ bool check_file_play(std::string_view bytes) {
     }
     for (int step = 0; passed && step < 8; ++step) {
         for (int reads = 0; reads < 8; ++reads) {
-            host.streams.complete_reads();
+            // A slow disk: a search can start when the ring has a part of its blocks.
+            // The size of the file tells how many reads are done in an update.
+            host.streams.complete_reads(1 + (bytes.size() % 4));
             passed = passed && rkau_context_update(context, 0.0F) == RKAU_OK;
         }
         for (const rkau_instance instance : instances) {
