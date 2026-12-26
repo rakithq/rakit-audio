@@ -267,9 +267,9 @@ std::expected<void, Prepare> VorbisSearch::start_walk(const StreamFile& file) no
     return {};
 }
 
-std::expected<VorbisPlace, Prepare> VorbisSearch::find(const StreamFile& file, std::uint64_t frame,
+std::expected<StreamPlace, Prepare> VorbisSearch::find(const StreamFile& file, std::uint64_t frame,
                                                        std::span<std::byte> out_state) noexcept {
-    const std::expected<VorbisPlace, Prepare> place = walk_to(file, frame, out_state);
+    const std::expected<StreamPlace, Prepare> place = walk_to(file, frame, out_state);
     if (place || place.error() == Prepare::failed) {
         // The next search starts from the header.
         step_ = Step::begin;
@@ -277,7 +277,7 @@ std::expected<VorbisPlace, Prepare> VorbisSearch::find(const StreamFile& file, s
     return place;
 }
 
-std::expected<VorbisPlace, Prepare> VorbisSearch::walk_to(const StreamFile& file,
+std::expected<StreamPlace, Prepare> VorbisSearch::walk_to(const StreamFile& file,
                                                           std::uint64_t frame,
                                                           std::span<std::byte> out_state) noexcept {
     if (step_ != Step::walk) {
@@ -309,7 +309,7 @@ std::expected<VorbisPlace, Prepare> VorbisSearch::walk_to(const StreamFile& file
         }
         if (known_ && position_ + packet->frame_count > frame) {
             // A packet needs the one before it: decode that one too.
-            VorbisPlace place{.offset = offset, .skip = frame - position_, .end = offset_};
+            StreamPlace place{.offset = offset, .skip = frame - position_, .end = offset_};
             std::size_t from = here;
             if (before_.exists) {
                 place.offset = before_.offset;

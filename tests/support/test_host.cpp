@@ -297,6 +297,16 @@ std::size_t MemoryStreams::total_reads() const {
     return total_reads_;
 }
 
+void MemoryStreams::record_reads() {
+    const std::scoped_lock lock(mutex_);
+    records_ = true;
+}
+
+std::vector<MemoryStreams::ByteRange> MemoryStreams::read_ranges() const {
+    const std::scoped_lock lock(mutex_);
+    return read_ranges_;
+}
+
 std::size_t MemoryStreams::open_streams() const {
     const std::scoped_lock lock(mutex_);
     return open_count_;
@@ -360,6 +370,9 @@ rkau_result MemoryStreams::read(void* user_data, void* stream, std::uint64_t off
             .stream = number - 1,
         };
         ++self->total_reads_;
+        if (self->records_) {
+            self->read_ranges_.push_back(ByteRange{.offset = offset, .size = size});
+        }
         ++self->stream_reads_[number - 1];
         if (self->mode_ == Mode::synchronous) {
             now = true;

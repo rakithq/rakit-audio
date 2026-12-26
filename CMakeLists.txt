@@ -58,6 +58,8 @@ add_library(rakit_audio_core OBJECT
     src/codec/ima_adpcm.cpp
     src/codec/mp3_dec.c
     src/codec/mp3_file.cpp
+    src/codec/mp3_frames.cpp
+    src/codec/mp3_stream.cpp
     src/codec/vorbis.cpp
     src/codec/vorbis_file.cpp
     src/codec/vorbis_stb.c
@@ -75,6 +77,7 @@ add_library(rakit_audio_core OBJECT
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/mp3_search.cpp
     src/core/music_player.cpp
     src/core/music_store.cpp
     src/core/music_timeline.cpp
@@ -92,6 +95,7 @@ add_library(rakit_audio_core OBJECT
     src/core/mix_names.cpp
     src/core/mixer.cpp
     src/core/reverb.cpp
+    src/core/ring_cursor.cpp
     src/core/snapshots.cpp
     src/core/source_pool.cpp
     src/core/stream_window.cpp

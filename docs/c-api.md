@@ -835,6 +835,11 @@ keeps it in memory for all plays of the sound. With the default blocks, it
 lasts 0.43 seconds in stereo at 48 kHz: when the reads for the rest take longer
 than that, the part after the loop has a gap.
 
+The first play of an MP3 file that loops, with a variable bit rate or with no
+header of LAME or FFmpeg, counts the MP3 frames of the file before it starts.
+With a variable bit rate and no loop, a start position is only near the frame:
+[MP3 streams](event-files.md#mp3-streams) tells when.
+
 ## Hot reload
 
 `rkau_file_changed` loads a changed file of the context again: an event file,

@@ -463,8 +463,9 @@ class Mixer {
     // Fades a voice out, and then ends it. With `keeps_shorter`, a fade out that
     // ends first goes on.
     void stop_voice(VoiceSlot& slot, std::uint32_t fade_frames, bool keeps_shorter) noexcept;
-    // Counts an underrun once for each time that a stream voice has no data.
-    void underrun(Voice& voice) noexcept;
+    // Counts an underrun once for each time that a stream voice has no data. A
+    // damaged part of a file is data.
+    void underrun(Voice& voice, const SourceRead& read) noexcept;
     // True when a voice of a group, whose stream had a long delay, made
     // `reads` reads in this block of `frames` frames that only move it on. The
     // limit keeps the render call short.

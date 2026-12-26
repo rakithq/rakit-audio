@@ -1,5 +1,7 @@
 #include "core/event_store.hpp"
 
+#include "rkau_build_options.h"
+
 #include "codec/file_loop.hpp"
 #include "codec/mp3_file.hpp"
 #include "codec/vorbis.hpp"
@@ -20,6 +22,7 @@
 #include "core/parameters.hpp"
 #include "core/plugins.hpp"
 #include "core/stream_ending.hpp"
+#include "core/stream_places.hpp"
 #include "core/voice_source.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
@@ -103,6 +106,7 @@ void link_data(Sound& sound) noexcept {
     data.markers = sound.marker_points.points();
     data.loop = sound.loop;
     data.endings = sound.endings;
+    data.places = sound.places;
     sound.data = data;
 }
 
@@ -491,6 +495,8 @@ std::expected<void, Error> EventStore::add_layer(std::uint32_t file, data::LoadM
                !added) {
         // The frames of its file after the last bar.
         return added;
+    } else if (const std::expected<void, Error> placed = add_places(*sound); !placed) {
+        return placed;
     }
     MusicLayer layer{
         .sound = sound,
@@ -733,6 +739,11 @@ std::expected<void, Error> EventStore::load_set(std::uint32_t file, data::LoadMo
             if (const std::expected<void, Error> added = add_ending(**found, settings); !added) {
                 return added;
             }
+            if (settings.loop) {
+                if (const std::expected<void, Error> added = add_places(**found); !added) {
+                    return added;
+                }
+            }
             report_loop_problem(**found, settings, variant.position, sink);
             lists.variants.push_back_within_capacity(*found);
             ++set.variant_count;
@@ -933,12 +944,13 @@ std::expected<void, Error> EventStore::reload_sound(std::string_view path,
                                                     const DiagnosticSink& sink) noexcept {
     // A file can be one sound for each load mode. A failed sound needs its
     // event files again (misses_sound()), and each play of a stream opens
-    // its file again: only its kept endings are from the old file.
+    // its file again: only what it keeps for its loops is from the old file.
     std::expected<void, Error> result;
     for (std::size_t index = 0; index < sounds_.size(); ++index) {
         const Sound* const old = sounds_[index];
         if (old->path() != path || old->problem != SoundProblem::none ||
-            (old->data.kind == SourceKind::stream && old->endings == nullptr)) {
+            (old->data.kind == SourceKind::stream && old->endings == nullptr &&
+             old->places == nullptr)) {
             continue;
         }
         if (const std::expected<void, Error> replaced = replace_sound(index, sink); !replaced) {
@@ -975,6 +987,12 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
         if (const std::expected<void, Error> added =
                 add_ending(*sound, ending->loop, ending->samples.size());
             !added) {
+            destroy_sound(sound);
+            return added;
+        }
+    }
+    if (old->places != nullptr) {
+        if (const std::expected<void, Error> added = add_places(*sound); !added) {
             destroy_sound(sound);
             return added;
         }
@@ -1048,6 +1066,23 @@ std::expected<void, Error> EventStore::add_ending(Sound& sound, const LoopKey& l
     (*ending)->next = sound.endings;
     sound.endings = *ending;
     sound.data.endings = *ending;
+    return {};
+}
+
+std::expected<void, Error> EventStore::add_places(Sound& sound) const noexcept {
+#if RKAU_MP3
+    if (sound.data.kind == SourceKind::stream && sound.places == nullptr) {
+        const std::expected<StreamPlaces*, Error> places =
+            allocator_.create<StreamPlaces>(RKAU_MEMORY_TAG_SOUND);
+        if (!places) {
+            return std::unexpected(places.error());
+        }
+        sound.places = *places;
+        sound.data.places = *places;
+    }
+#else
+    static_cast<void>(sound);
+#endif
     return {};
 }
 
@@ -1620,6 +1655,9 @@ void EventStore::clear_sound(Sound& sound) const noexcept {
     }
     while (sound.endings != nullptr) {
         release_ending(std::exchange(sound.endings, sound.endings->next));
+    }
+    if (sound.places != nullptr) {
+        allocator_.destroy(sound.places, RKAU_MEMORY_TAG_SOUND);
     }
     Sound failed;
     failed.key = sound.key;

@@ -398,19 +398,22 @@ TEST_CASE("thread stress: the game thread plays and stops while the audio thread
     CHECK(host.allocator.live_allocations() == 0);
 }
 
-TEST_CASE("thread stress: streams play, loop and stop while a third thread completes reads") {
+namespace {
+
+// Plays, loops and stops streams of the file `music` while the audio thread
+// renders and a third thread completes the reads.
+void check_stream_threads(const std::string& music) {
     TestHost host;
-    const std::string music = rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg");
     REQUIRE(!music.empty());
-    host.files.add("events.toml", "[events.once]\nsounds = ['music.ogg']\nload = 'stream'\n"
-                                  "[events.loop]\nsounds = ['music.ogg']\nload = 'stream'\n"
+    host.files.add("events.toml", "[events.once]\nsounds = ['music']\nload = 'stream'\n"
+                                  "[events.loop]\nsounds = ['music']\nload = 'stream'\n"
                                   "loop = true\n"
-                                  "[events.part]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "[events.part]\nsounds = ['music']\nload = 'stream'\n"
                                   "loop = true\nloop_start = 5000\nloop_end = 20000\n"
-                                  "[events.now]\nsounds = ['music.ogg']\nload = 'stream'\n"
+                                  "[events.now]\nsounds = ['music']\nload = 'stream'\n"
                                   "loop = true\nloop_start = 5000\nloop_end = 20000\n"
                                   "loop_exit = 'now'\nloop_exit_fade = 0.02\n");
-    host.streams.add("music.ogg", music);
+    host.streams.add("music", music);
     host.streams.set_mode(MemoryStreams::Mode::threaded);
     rkau_context_desc desc = host.context_desc();
     // Small blocks and few streams, so that reads, full pools and late
@@ -447,6 +450,18 @@ TEST_CASE("thread stress: streams play, loop and stop while a third thread compl
     CHECK(host.streams.open_streams() == 0);
     CHECK(host.streams.errors() == 0);
     CHECK(host.allocator.live_allocations() == 0);
+}
+
+} // namespace
+
+TEST_CASE("thread stress: streams play, loop and stop while a third thread completes reads") {
+    check_stream_threads(rakit::test::golden_bytes("input_vorbis_sweep_mono.ogg"));
+}
+
+TEST_CASE("thread stress: MP3 streams play, loop and stop while a third thread completes reads") {
+    check_stream_threads(rakit::test::golden_bytes("input_mp3_long_cbr.mp3"));
+    // The first plays of a loop count the frames of the file.
+    check_stream_threads(rakit::test::golden_bytes("input_mp3_long_vbr.mp3"));
 }
 
 TEST_CASE("thread stress: music starts, changes and stops while a third thread completes reads") {

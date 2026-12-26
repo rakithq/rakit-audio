@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 
 namespace rakit::audio {
@@ -19,6 +20,17 @@ struct StreamFile {
     void* stream = nullptr;
     StreamSlot* slot = nullptr;
     std::uint64_t size = 0;
+    // Other memory than the ring, or empty.
+    std::span<std::byte> memory;
+};
+
+// A place where a decoder can go on: the byte of a packet and the frames to
+// drop from there. The decoder needs its state at that place too.
+struct StreamPlace {
+    std::uint64_t offset = 0;
+    std::uint64_t skip = 0;
+    // The byte after the packet that has the frame.
+    std::uint64_t end = 0;
 };
 
 class StreamWindow {

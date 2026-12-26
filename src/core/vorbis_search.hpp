@@ -15,15 +15,6 @@
 
 namespace rakit::audio {
 
-// A place where a decoder can go on: the byte of a packet and the frames to
-// drop from there. The decoder needs its state at that place too.
-struct VorbisPlace {
-    std::uint64_t offset = 0;
-    std::uint64_t skip = 0;
-    // The byte after the packet that has the frame.
-    std::uint64_t end = 0;
-};
-
 // The search of one stream, on the game thread. Each function gives
 // Prepare::wait while the host reads: call it again with the same values, and
 // no other function, until it gives a result. Call length() first. The search
@@ -48,7 +39,7 @@ class VorbisSearch {
 
     // The place for a decode from `frame`, which must be in the file. Puts the
     // state of the decoder there into `out_state`, unless that is empty.
-    [[nodiscard]] std::expected<VorbisPlace, Prepare>
+    [[nodiscard]] std::expected<StreamPlace, Prepare>
     find(const StreamFile& file, std::uint64_t frame, std::span<std::byte> out_state) noexcept;
 
     // The ring has other bytes now: the search reads the ones that it needs
@@ -70,7 +61,7 @@ class VorbisSearch {
     [[nodiscard]] std::expected<void, Prepare> go_near(const StreamFile& file,
                                                        std::uint64_t frame) noexcept;
     // find(), up to its result.
-    [[nodiscard]] std::expected<VorbisPlace, Prepare>
+    [[nodiscard]] std::expected<StreamPlace, Prepare>
     walk_to(const StreamFile& file, std::uint64_t frame, std::span<std::byte> out_state) noexcept;
     // Puts the decoder at low_offset_, for the walk to the frame.
     [[nodiscard]] std::expected<void, Prepare> start_walk(const StreamFile& file) noexcept;

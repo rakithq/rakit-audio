@@ -88,7 +88,8 @@ The options:
     format unless the user asks for it.
 11. MP3 streams are not part of this decision. The load of a stream cannot
     read the file, so the first play finds the format: the instance ends with a
-    warning that names the file.
+    warning that names the file. [ADR 0030](0030-mp3-streams.md) changes this:
+    MP3 files play as streams.
 12. The build option `RKAU_MP3` (`RAKIT_AUDIO_MP3`) leaves the decoder out. A
     test checks that such a library has no symbol of it.
 

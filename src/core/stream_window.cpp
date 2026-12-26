@@ -17,7 +17,7 @@ namespace rakit::audio {
 
 std::expected<std::string_view, Prepare>
 StreamWindow::get(const StreamFile& file, std::uint64_t offset, std::size_t size) noexcept {
-    const std::span<std::byte> memory = file.slot->ring;
+    const std::span<std::byte> memory = file.memory.empty() ? file.slot->ring : file.memory;
     StreamBlock& request = file.slot->tail;
     for (;;) {
         const std::uint64_t state = request.state.load(std::memory_order_acquire);

@@ -32,6 +32,7 @@ typedef struct RakitAudioMp3Header {
     unsigned int frame_count;
     unsigned int sample_rate;
     unsigned int channel_count;
+    unsigned int bits_per_second;
     /* The bytes of the header, its checksum and the side information. The rest
        of the frame is main data. A frame is always larger than this. */
     unsigned int side_end;
@@ -62,9 +63,18 @@ void rakit_audio_mp3_reset(void* state);
 /* Gives the main data of a frame to the frames after it, with no decode. */
 void rakit_audio_mp3_feed(void* state, const unsigned char* frame, int size);
 
+/* The count of the samples that rakit_audio_mp3_decode() would give now. */
+int rakit_audio_mp3_peek(const void* state, const unsigned char* frame, int size);
+
+/* Moves on over a frame as rakit_audio_mp3_decode() does, with the same result
+   but no samples: the frames right after it give wrong ones. */
+int rakit_audio_mp3_skip(void* state, const unsigned char* frame, int size);
+
 /* Decodes a frame to interleaved samples and gives their count for one channel.
    Gives 0 when the frame is broken or needs main data that the decoder does not
-   have. `samples` has room for RAKIT_AUDIO_MP3_MAX_SAMPLES. */
+   have. The frame after it then starts as after rakit_audio_mp3_reset(), but the
+   decoder keeps the main data of a frame that is not broken. `samples` has room
+   for RAKIT_AUDIO_MP3_MAX_SAMPLES. */
 int rakit_audio_mp3_decode(void* state, const unsigned char* frame, int size, float* samples);
 
 #ifdef __cplusplus
