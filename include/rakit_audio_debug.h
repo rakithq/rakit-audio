@@ -219,14 +219,18 @@ typedef struct rkau_debug_voice {
      * refuse the handle of a layer of the music.
      */
     rkau_instance instance;
-    /** @brief The event of the instance, or 0 for a layer of the music. */
+    /**
+     * @brief The event of the instance, or 0 for a layer of the music and for an
+     * instance of rkau_file_play.
+     */
     rkau_event_id event;
     /** @brief The bus of the voice, and its name. */
     rkau_bus_id bus;
     /**
      * @brief The name of the event, or of the piece of music for a layer of
-     * it, with no terminating zero. It stays valid
-     * until the next event file load, reload or unload, or rkau_context_destroy.
+     * it, or the path of rkau_file_play, with no terminating zero. It stays valid
+     * until the next event file load, reload or unload, or rkau_context_destroy,
+     * and a path until the next rkau_context_update.
      */
     const char* event_name;
     size_t event_name_length;
