@@ -724,8 +724,7 @@ std::expected<std::uint64_t, Error> Context::play_file(const FilePlay& play) noe
     };
     // Before the load, so that a play with no room for it does not read the
     // file.
-    if (const auto room =
-            find_room(play.mode == data::LoadMode::stream && streams_.available());
+    if (const auto room = find_room(play.mode == data::LoadMode::stream && streams_.available());
         !room) {
         return std::unexpected(room.error());
     }
@@ -754,8 +753,7 @@ std::expected<std::uint64_t, Error> Context::play_file(const FilePlay& play) noe
     start.rules = rules;
     start.voice.sound = &sound;
     // With no marker queue, the voice reaches no markers.
-    start.voice.markers =
-        pools_.markers.empty() ? std::span<const MarkerPoint>() : sound.markers;
+    start.voice.markers = pools_.markers.empty() ? std::span<const MarkerPoint>() : sound.markers;
     start.voice.volume_db = play.volume_db;
     start.voice.fade_in_frames = seconds_to_frames(play.fade_in_seconds);
     start.voice.range.start_seconds = play.start_seconds;
@@ -1197,9 +1195,8 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
     const std::uint32_t event = instance.start.rules.event;
     const std::uint32_t bus = instance.start.voice.bus;
     const bool known_bus = bus < mix_.bus_count();
-    std::string_view name = instance.start.voice.sound != nullptr
-                                ? instance.start.voice.sound->path
-                                : std::string_view();
+    std::string_view name = instance.start.voice.sound != nullptr ? instance.start.voice.sound->path
+                                                                  : std::string_view();
     if (has_event(instance)) {
         name = events_.found_event(event).name.view();
     } else if (is_music(instance)) {

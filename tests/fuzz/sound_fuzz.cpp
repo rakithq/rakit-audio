@@ -432,7 +432,8 @@ bool check_file_play(std::string_view bytes) {
             rkau_instance instance = 0;
             const rkau_result result = rkau_file_play(context, &play, &instance);
             const bool can_fail = mode != RKAU_LOAD_MODE_STREAM;
-            passed = passed && (result == RKAU_OK || (can_fail && result == RKAU_ERROR_INVALID_FILE));
+            passed =
+                passed && (result == RKAU_OK || (can_fail && result == RKAU_ERROR_INVALID_FILE));
             if (result == RKAU_OK) {
                 instances.push_back(instance);
             }

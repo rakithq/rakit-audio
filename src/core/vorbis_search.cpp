@@ -92,8 +92,8 @@ std::expected<void, Prepare> VorbisSearch::open_page(const StreamFile& file) noe
     return {};
 }
 
-std::expected<void, Prepare>
-VorbisSearch::count_first_page(const StreamFile& file, std::uint64_t most_bytes) noexcept {
+std::expected<void, Prepare> VorbisSearch::count_first_page(const StreamFile& file,
+                                                            std::uint64_t most_bytes) noexcept {
     // The frames that the decoder gives start at 0, and the positions of the
     // pages can start at another number. The first page in which a packet
     // ends tells the difference.
@@ -197,7 +197,8 @@ std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file
 std::expected<std::uint64_t, Prepare> VorbisSearch::length(const StreamFile& file,
                                                            std::uint64_t most_bytes) noexcept {
     if (step_ == Step::first_page) {
-        if (const std::expected<void, Prepare> counted = count_first_page(file, most_bytes); !counted) {
+        if (const std::expected<void, Prepare> counted = count_first_page(file, most_bytes);
+            !counted) {
             return std::unexpected(counted.error());
         }
         step_ = Step::last_page;

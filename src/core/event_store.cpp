@@ -210,9 +210,9 @@ void EventLists::swap(EventLists& other) noexcept {
 EventStore::EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept
     : allocator_(allocator), settings_(settings), setups_(allocator, RKAU_MEMORY_TAG_EVENT),
       sounds_(allocator, RKAU_MEMORY_TAG_EVENT), unused_sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
-      file_sounds_(allocator, RKAU_MEMORY_TAG_EVENT),
-      events_(allocator, RKAU_MEMORY_TAG_EVENT), files_(allocator, RKAU_MEMORY_TAG_EVENT),
-      lists_(allocator), music_(allocator), param_names_(allocator),
+      file_sounds_(allocator, RKAU_MEMORY_TAG_EVENT), events_(allocator, RKAU_MEMORY_TAG_EVENT),
+      files_(allocator, RKAU_MEMORY_TAG_EVENT), lists_(allocator), music_(allocator),
+      param_names_(allocator),
       event_names_(allocator, RKAU_MEMORY_TAG_EVENT, EventName{.events = &events_}),
       sound_paths_(allocator, RKAU_MEMORY_TAG_EVENT, SoundPath{.sounds = &sounds_}) {}
 
@@ -1024,8 +1024,7 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
     }
     Sound* const sound = *made;
     if (sound->problem != SoundProblem::none) {
-        report_problem(*sound, Severity::warning, SourcePosition(), "; the old sound stays",
-                       sink);
+        report_problem(*sound, Severity::warning, SourcePosition(), "; the old sound stays", sink);
         const Error error =
             sound->problem == SoundProblem::unreadable ? Error::file_read : Error::invalid_file;
         destroy_sound(sound);
@@ -1209,8 +1208,8 @@ std::expected<Sound*, Error> EventStore::find_or_load_sound(std::string_view eve
     }
     // The sound path is relative to the folder of the event file.
     SoundKey joined(allocator_);
-    if (const std::expected<void, Error> made = joined.make(
-            mode, event_file.substr(0, folder_length(event_file)), definition.path);
+    if (const std::expected<void, Error> made =
+            joined.make(mode, event_file.substr(0, folder_length(event_file)), definition.path);
         !made) {
         return std::unexpected(made.error());
     }
@@ -1310,8 +1309,8 @@ Sound* EventStore::find_file_sound(std::string_view key) const noexcept {
     return nullptr;
 }
 
-std::expected<Sound*, Error>
-EventStore::load_file_sound(std::string_view key, const DiagnosticSink& sink) noexcept {
+std::expected<Sound*, Error> EventStore::load_file_sound(std::string_view key,
+                                                         const DiagnosticSink& sink) noexcept {
     if (const std::expected<void, Error> reserved = file_sounds_.reserve_more(1); !reserved) {
         return std::unexpected(reserved.error());
     }

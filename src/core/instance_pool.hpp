@@ -344,8 +344,8 @@ class InstancePool {
     std::uint64_t play(const PlayPlan& plan, const InstanceStart& start,
                        const InstanceParams& params, const SourceTicket& source) noexcept;
 
-    // The event of the instance of `handle`, or 0 for a file by its path. Gives Error::invalid_argument
-    // for a handle that was never given and for a layer of the music, and
+    // The event of the instance of `handle`, or 0 for a file by its path. Gives
+    // Error::invalid_argument for a handle that was never given and for a layer of the music, and
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<std::uint32_t, Error> event_of(std::uint64_t handle) noexcept;
 

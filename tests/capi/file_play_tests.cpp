@@ -477,8 +477,8 @@ TEST_CASE("file play: the ended notification can play the next file") {
 
 TEST_CASE("file play: the markers of the file come with the event 0") {
     FileContext files;
-    files.add("ramp.wav",
-              with_chunks(ramp_wav(2000), marker_chunks({{.id = 1, .position = 500, .name = "hit"}})));
+    files.add("ramp.wav", with_chunks(ramp_wav(2000),
+                                      marker_chunks({{.id = 1, .position = 500, .name = "hit"}})));
     const rkau_instance instance = files.play(file_desc("ramp.wav", RKAU_LOAD_MODE_DECODED));
     files.update();
     static_cast<void>(files.render(1024));

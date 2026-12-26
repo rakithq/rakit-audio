@@ -101,8 +101,8 @@ TEST_CASE("length: an MP3 file with an encoder header has an exact length in eac
         const std::string prefix = "mp3_" + std::string(name);
         const rakit::test::WavAudio golden = golden_audio(prefix + "_decoded.wav");
         const FileContext::Length wanted{
-            .seconds = static_cast<double>(golden.frame_count()) /
-                       static_cast<double>(golden.sample_rate),
+            .seconds =
+                static_cast<double>(golden.frame_count()) / static_cast<double>(golden.sample_rate),
             .kind = RKAU_LENGTH_EXACT,
         };
         for (const rkau_load_mode mode : load_modes) {

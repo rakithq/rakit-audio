@@ -79,10 +79,8 @@ extern "C" rkau_result rkau_file_play(rkau_context* context, const rkau_file_pla
     if (context == nullptr || desc == nullptr) {
         return RKAU_ERROR_INVALID_ARGUMENT;
     }
-    const std::expected<std::uint64_t, Error> instance =
-        to_play(*desc).and_then([context](const FilePlay& play) noexcept {
-            return from_handle(context)->play_file(play);
-        });
+    const std::expected<std::uint64_t, Error> instance = to_play(*desc).and_then(
+        [context](const FilePlay& play) noexcept { return from_handle(context)->play_file(play); });
     if (!instance) {
         return to_result(instance.error());
     }

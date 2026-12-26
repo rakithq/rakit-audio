@@ -78,9 +78,9 @@ TEST_CASE("length: an instance of an event has the length of its file, with no p
     for (const std::string_view mode : {"stream", "compressed", "decoded"}) {
         FileContext files;
         files.add("sound.wav", ramp_wav(24000));
-        files.host.files.add("events.toml",
-                             "[events.a]\nsounds = ['sound.wav']\npitch_semitones = 12.0\nload = '" +
-                                 std::string(mode) + "'\n");
+        files.host.files.add(
+            "events.toml", "[events.a]\nsounds = ['sound.wav']\npitch_semitones = 12.0\nload = '" +
+                               std::string(mode) + "'\n");
         REQUIRE(rkau_event_file_load(files.get(), "events.toml", 11) == RKAU_OK);
         rkau_event_id event = 0;
         REQUIRE(rkau_event_find(files.get(), "a", 1, &event) == RKAU_OK);
