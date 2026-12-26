@@ -1279,6 +1279,13 @@ EventStore::find_or_load_file(std::string_view path, data::LoadMode mode, bool l
             return loaded;
         }
         sound = *loaded;
+    } else if (mode == data::LoadMode::stream && !can_open_stream(path)) {
+        // Each play of a stream opens the file again.
+        Sound gone;
+        gone.key = sound->key;
+        gone.problem = SoundProblem::unreadable;
+        report_problem(gone, Severity::error, SourcePosition(), {}, sink);
+        return std::unexpected(Error::file_read);
     }
     if (loop) {
         EventSettings settings;
@@ -1360,6 +1367,16 @@ void EventStore::report_problem(const Sound& sound, Severity severity, SourcePos
     sink.report(severity, position, message.append(result).view());
 }
 
+bool EventStore::can_open_stream(std::string_view path) const noexcept {
+    void* stream = nullptr;
+    std::uint64_t file_size = 0;
+    if (settings_.streams->open(path, &stream, &file_size) != RKAU_OK) {
+        return false;
+    }
+    settings_.streams->close(stream);
+    return true;
+}
+
 std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& sound) noexcept {
     clear_sound(sound);
     sound.problem = SoundProblem::none;
@@ -1370,13 +1387,10 @@ std::expected<void, Error> EventStore::read_sound(std::string_view key, Sound& s
     if (mode == data::LoadMode::stream) {
         // Stream reads are asynchronous, so the load only checks that the
         // host can open the file. The first play reads its header.
-        void* stream = nullptr;
-        std::uint64_t file_size = 0;
-        if (settings_.streams->open(path, &stream, &file_size) != RKAU_OK) {
+        if (!can_open_stream(path)) {
             sound.problem = SoundProblem::unreadable;
             return {};
         }
-        settings_.streams->close(stream);
         if (settings_.plugins != nullptr &&
             !settings_.plugins->may_fit(path, settings_.decoder_memory_size)) {
             sound.problem = SoundProblem::undecodable;

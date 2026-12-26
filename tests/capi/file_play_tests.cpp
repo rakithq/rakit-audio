@@ -230,6 +230,29 @@ TEST_CASE("file play: a file that is not there fails with its path") {
     }
 }
 
+TEST_CASE("file play: a stream whose file is gone fails also while another play has it") {
+    FileContext files;
+    files.add("ramp.wav", ramp_wav(48000));
+    const rkau_instance first = files.play(file_desc("ramp.wav"));
+    files.settle();
+    files.host.streams.remove("ramp.wav");
+    CHECK(files.fail(file_desc("ramp.wav")) == RKAU_ERROR_FILE_READ);
+    CHECK(files.host.diagnostics.text().starts_with("error ramp.wav:0:0 "));
+    static_cast<void>(files.render(1024));
+    CHECK(files.state(first) == RKAU_INSTANCE_STATE_PLAYING);
+}
+
+TEST_CASE("file play: a stream whose file goes before the update ends with a warning") {
+    FileContext files;
+    files.add("ramp.wav", ramp_wav(48000));
+    const rkau_instance instance = files.play(file_desc("ramp.wav"));
+    files.host.streams.remove("ramp.wav");
+    files.settle();
+    CHECK(files.ended() == std::vector<rkau_instance>{instance});
+    CHECK(files.host.diagnostics.text().starts_with("warning ramp.wav:0:0 "));
+    CHECK(contains(files.host.diagnostics.text(), "cannot open"));
+}
+
 TEST_CASE("file play: a file with no known audio fails, and a stream of it ends with a warning") {
     const std::string text_file(4000, 'x');
     for (const rkau_load_mode mode : {RKAU_LOAD_MODE_COMPRESSED, RKAU_LOAD_MODE_DECODED}) {

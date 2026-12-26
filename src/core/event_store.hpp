@@ -549,6 +549,8 @@ class EventStore {
     // Loads the sound of a file by its path.
     [[nodiscard]] std::expected<Sound*, Error> load_file_sound(std::string_view key,
                                                                const DiagnosticSink& sink) noexcept;
+    // Whether the host can open the stream file at `path`.
+    [[nodiscard]] bool can_open_stream(std::string_view path) const noexcept;
     // Reads the sound with `key` (mode and path) into `sound`. A file that
     // the host cannot give or the decoder does not take sets the problem of
     // the sound; only Error::out_of_memory fails.

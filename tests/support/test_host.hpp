@@ -143,6 +143,8 @@ class MemoryStreams {
     // Adds or replaces the file at `path`. A stream that is open reads the
     // old file until its close.
     void add(std::string path, std::string bytes);
+    // Removes the file at `path`, so that an open of it fails.
+    void remove(std::string_view path);
     // Sets the mode. The threaded mode starts the worker thread.
     void set_mode(Mode mode);
     // While true, the worker thread completes no read: a late disk.
