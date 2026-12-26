@@ -57,10 +57,15 @@ struct ByteDecoder {
             rkau_context* context = std::exchange(decoder->reenter, nullptr);
             rkau_event_id event = 0;
             rkau_event_find(context, "other", 5, &event);
+            rkau_file_play_desc play{};
+            play.struct_size = sizeof(play);
+            play.path = "other.wav";
+            play.path_length = 9;
             decoder->reentry_results = {
                 rkau_event_file_load(context, "events2.toml", 12),
                 rkau_mix_load(context, "mix.toml", 8),
                 rkau_event_play(context, event, nullptr),
+                rkau_file_play(context, &play, nullptr),
                 rkau_context_update(context, 0.0F),
                 rkau_file_changed(context, "events.toml", 11),
                 rkau_context_destroy(context),
