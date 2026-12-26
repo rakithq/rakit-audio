@@ -25,6 +25,7 @@ using rakit::audio::is_supported_channel_count;
 using rakit::audio::is_supported_sample_rate;
 using rakit::audio::MemoryMeter;
 using rakit::audio::capi::from_handle;
+using rakit::audio::capi::read_desc;
 using rakit::audio::capi::to_handle;
 using rakit::audio::capi::to_result;
 
@@ -41,19 +42,6 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
 // `clock`. It never changes: the library accepts each size from this one to
 // sizeof(rkau_context_desc).
 constexpr std::size_t context_desc_first_size = offsetof(rkau_context_desc, clock);
-
-// Copies the fields of a host description that its struct_size covers into a
-// description of the size that this library knows. Fields that the host does
-// not know are zero.
-template <class Desc>
-std::expected<Desc, Error> read_desc(const Desc& from_host, std::size_t first_size) noexcept {
-    if (from_host.struct_size < first_size || from_host.struct_size > sizeof(Desc)) {
-        return std::unexpected(Error::invalid_struct_size);
-    }
-    Desc out{};
-    std::memcpy(&out, &from_host, from_host.struct_size);
-    return out;
-}
 
 // A pool size from a description: 0 gives the default.
 std::uint32_t pool_size(std::uint32_t size, std::uint32_t default_size) noexcept {

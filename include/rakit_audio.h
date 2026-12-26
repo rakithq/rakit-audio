@@ -1763,6 +1763,113 @@ RKAU_API rkau_result rkau_snapshot_set_active(rkau_context* context, rkau_snapsh
                                               uint32_t active);
 
 /* ------------------------------------------------------------------------
+ * Files by path
+ * ------------------------------------------------------------------------ */
+
+/** @brief How a sound file is in memory while it plays. */
+typedef uint32_t rkau_load_mode;
+enum {
+    /**
+     * @brief The stream interface of the host gives the file a block at a time.
+     * For music and other long files.
+     */
+    RKAU_LOAD_MODE_STREAM = 0,
+    /**
+     * @brief The whole file is in memory, and it decodes while it plays.
+     */
+    RKAU_LOAD_MODE_COMPRESSED = 1,
+    /**
+     * @brief The whole file is in memory with all of its samples decoded. For
+     * short sounds.
+     */
+    RKAU_LOAD_MODE_DECODED = 2
+};
+
+/**
+ * @brief How rkau_file_play plays a file. A description that is all zero,
+ * except for struct_size and the path, streams the file on the master bus at
+ * full volume, from its start and once.
+ */
+typedef struct rkau_file_play_desc {
+    /** @brief sizeof(rkau_file_play_desc), set by the host. */
+    uint32_t struct_size;
+    /** @brief RKAU_LOAD_MODE_STREAM, _COMPRESSED or _DECODED. */
+    rkau_load_mode load_mode;
+    /**
+     * @brief The path of the file (UTF-8, `path_length` bytes, with no
+     * terminating zero), as the stream interface or the file interface of the
+     * host gets it. The library keeps its own copy.
+     */
+    const char* path;
+    /** @brief The length of `path` in bytes, 1 or more. */
+    size_t path_length;
+    /**
+     * @brief An id from rkau_bus_find, or 0 for the master bus. A bus that a
+     * reload of the mix removed gives the master bus too.
+     */
+    rkau_bus_id bus;
+    /** @brief The volume in decibels, from -96 to 24. 0 is the volume of the file. */
+    float volume_db;
+    /**
+     * @brief 1 to repeat the sound, or 0 to play it once. The loop points are
+     * the ones of a WAV or an Ogg Vorbis file. Without them, and for another
+     * file, the whole file repeats.
+     */
+    uint32_t loop;
+    /** @brief The time in seconds of the fade in at the start, 0 or more. */
+    float fade_in_seconds;
+    /**
+     * @brief The start position in seconds of the file, 0 or more, as for
+     * rkau_event_play_at.
+     */
+    double start_seconds;
+} rkau_file_play_desc;
+
+/**
+ * @brief Plays a sound file by its path, with no event file: for example a
+ * music file that the player chose. It gives an instance as rkau_event_play
+ * does, and the sound starts at the next rkau_context_update.
+ *
+ * The file can be a WAV file, an Ogg Vorbis file, an MP3 file or a file of a
+ * decoder plug-in (rkau_decoder_register). In the load mode "stream", it comes
+ * from the stream interface of the host, and in the other ones from the file
+ * interface. A context with no stream interface plays a stream with the load
+ * mode "compressed", and the diagnostics callback gets a warning.
+ *
+ * The call loads the file, so a large file in memory takes some time. Plays of
+ * one path at the same time, with the same load mode, share the file. The
+ * library gives it back to the host, and releases its memory, at the first
+ * rkau_context_update after the last of them ended.
+ *
+ * The functions for event instances take the handle too, such as
+ * rkau_instance_stop, rkau_instance_set_paused, rkau_instance_get_state,
+ * rkau_instance_get_play_position and rkau_instance_get_length. The instance
+ * has the priority 128, no instance limit, no parameters and no 3D position,
+ * and RKAU_FADE_EVENT stops it with no fade. Its notifications have the event
+ * 0. A notification callback can call this function, for example to play the
+ * next file when one ended.
+ *
+ * A stream reads its file after this call. When the host cannot read it then,
+ * or when it has no known audio, the instance ends with its "ended"
+ * notification, and the diagnostics callback gets a warning with the path.
+ *
+ * @param context The context.
+ * @param desc How to play the file.
+ * @param out_instance Gets the handle of the new instance, or 0 on failure.
+ * Can be null when the host does not need the handle.
+ * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a path with no
+ * bytes, a value outside its range, a bus id that rkau_bus_find never gave, a
+ * context with no interface for the load mode, and a call from a stream
+ * callback or from the diagnostics callback of a load),
+ * RKAU_ERROR_INVALID_STRUCT_SIZE, RKAU_ERROR_FILE_READ (the host cannot open
+ * the file), RKAU_ERROR_INVALID_FILE (a file in memory with no known audio),
+ * RKAU_ERROR_POOL_FULL (as for rkau_event_play) or RKAU_ERROR_OUT_OF_MEMORY.
+ * The diagnostics callback gets the reason for a file that cannot play.
+ */
+RKAU_API rkau_result rkau_file_play(rkau_context* context, const rkau_file_play_desc* desc,
+                                    rkau_instance* out_instance);
+
+/* ------------------------------------------------------------------------
  * Music
  * ------------------------------------------------------------------------ */
 

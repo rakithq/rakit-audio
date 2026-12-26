@@ -74,7 +74,7 @@ struct SoundData {
     const codec::DecodedSound* decoded = nullptr;
     // For vorbis.
     const codec::VorbisFile* vorbis = nullptr;
-    // For stream: the path for the host stream interface.
+    // The path of the file, for the host stream interface and the debug tools.
     std::string_view path;
     // For ima.
     ImaSound ima;

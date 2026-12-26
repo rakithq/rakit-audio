@@ -32,6 +32,7 @@
 #include "core/stream_ring.hpp"
 #include "core/voice_source.hpp"
 #include "data/mix_reader.hpp"
+#include "data/sound_keys.hpp"
 #include "rakit_audio.h"
 #include "rakit_audio_debug.h"
 
@@ -468,7 +469,7 @@ std::expected<void, Error> Context::reload_mix() noexcept {
         VoicePlan& plan = instance.start.voice;
         instance.sent_bus = Instance::unknown_bus;
         if (!has_event(instance)) {
-            const Piece* const piece = piece_with_bus(instance);
+            const Piece* const piece = is_music(instance) ? piece_with_bus(instance) : nullptr;
             plan.bus = piece != nullptr ? piece->bus : mix_.moved_bus(plan.bus);
             return;
         }
@@ -501,10 +502,13 @@ const Piece* Context::piece_with_bus(const Instance& instance) const noexcept {
 void Context::use_events(std::uint32_t file) noexcept {
     find_buses(file);
     instances_.change_instances([&](Instance& instance) noexcept {
-        if (!has_event(instance)) {
+        if (is_music(instance)) {
             if (const Piece* const piece = piece_with_bus(instance); piece != nullptr) {
                 instance.start.voice.bus = piece->bus;
             }
+            return;
+        }
+        if (!has_event(instance)) {
             return;
         }
         const Event& event = events_.found_event(instance.start.rules.event);
@@ -695,6 +699,74 @@ std::expected<std::uint64_t, Error> Context::play_event(std::uint32_t event,
     return handle;
 }
 
+std::expected<std::uint64_t, Error> Context::play_file(const FilePlay& play) noexcept {
+    // The play loads the file, so it cannot come in the middle of another load.
+    // A notification callback can call it: the update changes no list of
+    // sounds then.
+    if (loading_ || destroying_ || in_host_call()) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    std::uint32_t bus = 0;
+    if (play.bus != 0) {
+        const std::expected<std::uint32_t, Error> index = mix_.index_of_id(play.bus);
+        if (!index) {
+            return std::unexpected(index.error());
+        }
+        bus = *index == MixNames::none ? 0 : *index;
+    }
+    const PlayRules rules;
+    const auto find_room = [&](bool needs_stream) noexcept {
+        std::expected<InstancePool::PlayPlan, Error> plan = instances_.plan(rules, needs_stream);
+        if (plan && needs_stream && !sources_.has_free_stream()) {
+            plan = std::unexpected(Error::pool_full);
+        }
+        return plan;
+    };
+    // Before the load, so that a play with no room for it does not read the
+    // file.
+    if (const auto room =
+            find_room(play.mode == data::LoadMode::stream && streams_.available());
+        !room) {
+        return std::unexpected(room.error());
+    }
+    loading_ = true;
+    const std::string_view outer_file = diagnostics_file_;
+    diagnostics_file_ = play.path;
+    const std::expected<const Sound*, Error> loaded = events_.find_or_load_file(
+        play.path, play.mode, play.loop, DiagnosticSink(&Context::report, this));
+    diagnostics_file_ = outer_file;
+    loading_ = false;
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+    // The diagnostics callback can play sounds too.
+    const SoundData& sound = (*loaded)->data;
+    const std::expected<InstancePool::PlayPlan, Error> plan =
+        find_room(sound.kind == SourceKind::stream);
+    if (!plan) {
+        return std::unexpected(plan.error());
+    }
+    const std::expected<SourceTicket, Error> source = sources_.reserve(sound);
+    if (!source) {
+        return std::unexpected(source.error());
+    }
+    InstanceStart start;
+    start.rules = rules;
+    start.voice.sound = &sound;
+    // With no marker queue, the voice reaches no markers.
+    start.voice.markers =
+        pools_.markers.empty() ? std::span<const MarkerPoint>() : sound.markers;
+    start.voice.volume_db = play.volume_db;
+    start.voice.fade_in_frames = seconds_to_frames(play.fade_in_seconds);
+    start.voice.range.start_seconds = play.start_seconds;
+    start.voice.range.loop = play.loop;
+    start.voice.bus = bus;
+    apply_curve_values(start.voice, start.curve);
+    const std::uint64_t handle = instances_.play(*plan, start, InstanceParams(), *source);
+    use_pool(Pool::instances, instances_.live_count());
+    return handle;
+}
+
 SpatialValues Context::evaluate_place(std::uint32_t event, const SourcePlace& place) noexcept {
     // The event of an instance exists: an event never leaves the store.
     return spatial_values(events_.spatial(events_.found_event(event)), listener_, place,
@@ -827,8 +899,10 @@ std::expected<void, Error> Context::set_instance_param(std::uint64_t instance, s
     if (!event) {
         return std::unexpected(event.error());
     }
-    const std::expected<ParamValue, Error> checked =
-        checked_param(events_.params(events_.found_event(*event)), param, value);
+    // A file by its path has no parameters.
+    const std::span<const EventParam> params =
+        *event != 0 ? events_.params(events_.found_event(*event)) : std::span<EventParam>();
+    const std::expected<ParamValue, Error> checked = checked_param(params, param, value);
     if (!checked) {
         return std::unexpected(checked.error());
     }
@@ -894,8 +968,7 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     notify_markers();
     const rkau_notification_callback& callback = settings_.notifications;
     instances_.notify_ended([&callback](std::uint64_t instance, std::uint32_t event) noexcept {
-        // The game does not know the layers of the music.
-        if (callback.notify == nullptr || event == 0) {
+        if (callback.notify == nullptr) {
             return;
         }
         const rkau_notification notification{
@@ -911,9 +984,13 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
         };
         callback.notify(callback.user_data, &notification);
     });
-    // The instances that ended do not use their sounds any more.
-    events_.release_unused_sounds(
-        [this](const SoundData& data) noexcept { return instances_.uses_sound(data); });
+    // The instances that ended do not use their sounds any more. The
+    // diagnostics callback of a load can call this function: the load still uses
+    // its sounds then.
+    if (!loading_) {
+        events_.release_unused_sounds(
+            [this](const SoundData& data) noexcept { return instances_.uses_sound(data); });
+    }
     track_pools();
     updating_ = false;
     return {};
@@ -1120,13 +1197,19 @@ Context::DebugVoice Context::debug_voice(std::uint32_t index,
     const std::uint32_t event = instance.start.rules.event;
     const std::uint32_t bus = instance.start.voice.bus;
     const bool known_bus = bus < mix_.bus_count();
+    std::string_view name = instance.start.voice.sound != nullptr
+                                ? instance.start.voice.sound->path
+                                : std::string_view();
+    if (has_event(instance)) {
+        name = events_.found_event(event).name.view();
+    } else if (is_music(instance)) {
+        name = events_.music().found_piece(instance.start.music.piece).name.view();
+    }
     DebugVoice voice{
         .handle = values.handle,
         .state = values.state,
         .event = event,
-        .event_name = has_event(instance)
-                          ? events_.found_event(event).name.view()
-                          : events_.music().found_piece(instance.start.music.piece).name.view(),
+        .event_name = name,
         .bus = known_bus ? mix_.bus_id(bus) : 0,
         .bus_name = known_bus ? mix_.bus_name(bus) : std::string_view(),
         .priority = instance.start.rules.priority,

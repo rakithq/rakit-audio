@@ -144,6 +144,7 @@ add_library(rakit_audio
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/event.cpp
+    src/capi/file.cpp
     src/capi/music.cpp
     src/capi/param.cpp
     src/capi/plugin.cpp

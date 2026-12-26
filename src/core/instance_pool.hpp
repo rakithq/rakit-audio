@@ -96,7 +96,8 @@ struct SpatialSource {
 
 // The place of an instance in the music: a layer of a section.
 struct MusicPlace {
-    // The number of the play of the section, or 0 for an instance of an event.
+    // The number of the play of the section, or 0 for an instance of an event
+    // or of a file by its path.
     // The layers with one number start on the same frame.
     std::uint32_t group = 0;
     // The ids of the piece and of the section.
@@ -113,8 +114,8 @@ struct MusicPlace {
     bool started = false;
 };
 
-// All that a new instance needs. An instance of the music has the event 0,
-// which is never the id of an event.
+// All that a new instance needs. An instance of the music and one of a file by
+// its path have the event 0, which is never the id of an event.
 struct InstanceStart {
     PlayRules rules;
     VoicePlan voice;
@@ -224,6 +225,11 @@ struct Instance {
     // The next free slot, while this one is free.
     std::uint32_t next_free = 0;
 };
+
+// True for a layer of the music. The game does not know it.
+[[nodiscard]] inline bool is_music(const Instance& instance) noexcept {
+    return instance.start.music.group != 0;
+}
 
 // True for an instance that plays or fades out after a stop.
 [[nodiscard]] inline bool is_live(const Instance& instance) noexcept {
@@ -338,7 +344,7 @@ class InstancePool {
     std::uint64_t play(const PlayPlan& plan, const InstanceStart& start,
                        const InstanceParams& params, const SourceTicket& source) noexcept;
 
-    // The event of the instance of `handle`. Gives Error::invalid_argument
+    // The event of the instance of `handle`, or 0 for a file by its path. Gives Error::invalid_argument
     // for a handle that was never given and for a layer of the music, and
     // Error::stale_handle for an instance that ended.
     [[nodiscard]] std::expected<std::uint32_t, Error> event_of(std::uint64_t handle) noexcept;
@@ -455,15 +461,19 @@ class InstancePool {
                             std::span<const float> bus_gains) const noexcept;
 
     // Calls `notify(handle, event)` for each instance that ended since the
-    // last call, and frees its slot first. `notify` can play and stop.
+    // last call, except for the layers of the music, and frees its slot first.
+    // `notify` can play and stop.
     template <class Notify> void notify_ended(const Notify& notify) noexcept {
         for (std::size_t index = 0; index < instances_.size(); ++index) {
             if (instances_[index].phase == InstancePhase::ended) {
                 const auto slot = static_cast<std::uint32_t>(index);
                 const std::uint64_t handle = handle_of(slot);
                 const std::uint32_t event = instances_[index].start.rules.event;
+                const bool music = is_music(instances_[index]);
                 free_instance(slot);
-                notify(handle, event);
+                if (!music) {
+                    notify(handle, event);
+                }
             }
         }
     }

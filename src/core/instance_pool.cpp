@@ -68,10 +68,6 @@ bool is_stream(const Instance& instance) noexcept {
     return instance.source.stream != SourceTicket::none;
 }
 
-bool is_music(const Instance& instance) noexcept {
-    return instance.start.music.group != 0;
-}
-
 // True for an instance that has a real voice for its whole life. A stream
 // would have to read its file again after a time with no voice, and the
 // layers of the music must stay together.

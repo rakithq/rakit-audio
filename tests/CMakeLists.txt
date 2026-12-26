@@ -172,6 +172,7 @@ rakit_add_test(rakit_audio_capi_tests
         plugins/bit_crusher.c
         plugins/raw_pcm.c
         capi/event_tests.cpp
+        capi/file_play_tests.cpp
         capi/instance_tests.cpp
         capi/loop_ending_tests.cpp
         capi/stream_ending_tests.cpp

@@ -57,6 +57,17 @@ bool has_request(const StreamSlot& slot) noexcept {
            });
 }
 
+// True when the host could not do a read of the ring, or gave fewer bytes than
+// the library asked for.
+bool has_failed_read(const StreamSlot& slot) noexcept {
+    return std::ranges::any_of(slot.blocks, [](const StreamBlock& block) noexcept {
+        const std::uint64_t state = block.state.load(std::memory_order_acquire);
+        const std::uint64_t phase = state & block_state::phase_mask;
+        return phase == block_state::failed ||
+               (phase == block_state::done && (state & block_state::size_mask) != block.requested);
+    });
+}
+
 // Memory for the markers of one stream: each allocation takes the next
 // bytes, and a release gives nothing back. The markers stay until the next
 // open of the stream makes new ones from the start of the memory.
@@ -242,7 +253,7 @@ void restart_ring(StreamSlot& slot, StreamReader& reader, std::uint64_t byte,
     reader.on_hold = false;
 }
 
-// Sets the frames of a play with no loop. Gives Prepare::failed for a start
+// Sets the frames of a play with no loop. Gives Prepare::ended for a start
 // after the end of the sound.
 std::expected<void, Prepare> set_frames_once(const SoundLength& length,
                                              SourceStart& start) noexcept {
@@ -252,7 +263,7 @@ std::expected<void, Prepare> set_frames_once(const SoundLength& length,
     start.pass_end = length.frame_count;
     if (start.first_frame > 0 && length.frame_count > 0 &&
         start.first_frame >= length.frame_count) {
-        return std::unexpected(Prepare::failed);
+        return std::unexpected(Prepare::ended);
     }
     return {};
 }
@@ -273,8 +284,8 @@ LoopProblem set_section_frames(const PlayRange& range, const SoundLength& length
 
 // Sets the frames that a play of `range` plays of a sound of `length`.
 // `points` are the loop points of its file, and a loop has at least
-// `min_frames`. Gives the problem with the loop points, or Prepare::failed for
-// a start after the end.
+// `min_frames`. Gives the problem with the loop points, or Prepare::ended for a
+// start after the end.
 std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const LoopPoints& points,
                                                const SoundLength& length, std::uint64_t min_frames,
                                                SourceStart& start) noexcept {
@@ -521,6 +532,9 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
     case SourceKind::stream: {
         if (const std::expected<void, Prepare> prepared = prepare_stream(ticket, sound, range);
             !prepared) {
+            if (prepared.error() == Prepare::failed) {
+                note_failure(ticket);
+            }
             return std::unexpected(prepared.error());
         }
         start = memory_.readers[ticket.stream].start;
@@ -532,6 +546,22 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
     return std::unexpected(Prepare::failed);
 }
 
+void SourcePool::note_failure(const SourceTicket& ticket) noexcept {
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (!reader.failure.empty()) {
+        return;
+    }
+    if (reader.phase == StreamReader::Phase::reserved) {
+        reader.failure = "the stream cannot play: the host cannot open its file";
+    } else if (has_failed_read(memory_.streams[ticket.stream])) {
+        reader.failure = "the stream cannot play: the host cannot read its file";
+    } else if (!reader.header_read) {
+        reader.failure = "the stream cannot play: its file has no known audio";
+    } else {
+        reader.failure = "the stream cannot play: its file is broken, or the host cannot read it";
+    }
+}
+
 std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& ticket,
                                                         const SoundData& sound,
                                                         const PlayRange& range) noexcept {
@@ -539,12 +569,12 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
     if (reader.phase == StreamReader::Phase::reserved) {
         void* handle = nullptr;
         std::uint64_t size = 0;
+        reader.path = sound.path;
         if (host_->open(sound.path, &handle, &size) != RKAU_OK) {
             return std::unexpected(Prepare::failed);
         }
         reader.phase = StreamReader::Phase::opening;
         reader.host_stream = handle;
-        reader.path = sound.path;
         reader.file_size = size;
         reader.pass_end = size;
         reader.loop = range.loop;
@@ -887,7 +917,7 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
                                                        const PlayRange& range) noexcept {
     const std::expected<void, Prepare> found = find_range(ticket, range);
     StreamReader& reader = memory_.readers[ticket.stream];
-    if (!found && found.error() == Prepare::failed && lost_bit_rate(reader)) {
+    if (!found && found.error() != Prepare::wait && lost_bit_rate(reader)) {
         // The file is damaged: find the places again, with a count. A second
         // failure ends the play.
         reader.mp3_calculates = false;
@@ -964,7 +994,7 @@ std::expected<void, Prepare> SourcePool::start_range(const SourceTicket& ticket)
         return std::unexpected(Prepare::wait);
     }
     if (reader.start_byte >= first_end) {
-        return std::unexpected(Prepare::failed);
+        return std::unexpected(Prepare::ended);
     }
     reader.range_step = RangeStep::ready;
     restart_ring(slot, reader, reader.start_byte, first_end);
@@ -1541,6 +1571,10 @@ void SourcePool::release(SourceTicket& ticket) noexcept {
     }
     reader.ending = nullptr;
     leave_places(reader);
+    if (reader.phase == StreamReader::Phase::playing &&
+        has_failed_read(memory_.streams[ticket.stream])) {
+        reader.failure = "the host could not read a part of the file of the stream";
+    }
     if (reader.phase == StreamReader::Phase::reserved) {
         reader.phase = StreamReader::Phase::free;
         reader.next_free = first_free_stream_;

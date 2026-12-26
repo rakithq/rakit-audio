@@ -50,7 +50,7 @@ struct StreamReader {
     std::uint64_t loop_start = 0;
     std::uint64_t loop_end = 0;
     std::uint32_t next_free = 0;
-    // The path of the sound, for the warnings about its markers.
+    // The path of the sound, for the warnings about it.
     std::string_view path;
     // The file offset of the chunks after the samples of a WAV stream, and
     // the size of the header (up to the samples).
@@ -191,7 +191,8 @@ class SourcePool {
     // the start of its voice. With no decoder, the start of a Vorbis file
     // has no reader memory: it is for a virtual voice. A stream is ready when its
     // header is read and its first blocks are done. A start position after the
-    // end of a sound with no loop gives Prepare::failed.
+    // end of a sound with no loop gives Prepare::ended. The next
+    // report_stream_problems() tells why a stream gives Prepare::failed.
     [[nodiscard]] std::expected<SourceStart, Prepare>
     prepare(const SourceTicket& ticket, const SoundData& sound, const PlayRange& range) noexcept;
     // Gives back the slots of a play that ended. A stream closes when its
@@ -212,12 +213,14 @@ class SourcePool {
         }
     }
     // Gives the warnings about the streams that opened since the last call, and
-    // about the MP3 files among them. Call it when no stream callback and no
+    // about the ones that cannot play or that lost a read. Call it when no stream callback and no
     // change of the instances is in progress: the warning callback of the host
     // can play and stop events.
     void report_stream_problems(StreamWarning warn, void* user_data) noexcept;
 
   private:
+    // Notes why the stream of `ticket` cannot play, for a warning.
+    void note_failure(const SourceTicket& ticket) noexcept;
     [[nodiscard]] std::expected<void, Prepare> prepare_stream(const SourceTicket& ticket,
                                                               const SoundData& sound,
                                                               const PlayRange& range) noexcept;
