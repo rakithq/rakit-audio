@@ -7,6 +7,7 @@
 #include "test_host.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -31,7 +32,7 @@ inline rkau_file_play_desc file_desc(std::string_view path, rkau_load_mode mode)
 }
 
 // All load modes.
-constexpr rkau_load_mode load_modes[] = {
+constexpr std::array<rkau_load_mode, 3> load_modes = {
     RKAU_LOAD_MODE_STREAM,
     RKAU_LOAD_MODE_COMPRESSED,
     RKAU_LOAD_MODE_DECODED,

@@ -5,9 +5,9 @@
 #include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "test_host.hpp"
 #include "wav_chunks.hpp"
 
-#include <cstddef>
 #include <string>
 #include <string_view>
 

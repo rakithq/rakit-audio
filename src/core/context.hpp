@@ -22,6 +22,7 @@
 #include "core/source_pool.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
+#include "core/voice_source.hpp"
 #include "data/mix_reader.hpp"
 #include "data/sound_keys.hpp"
 #include "rakit_audio.h"

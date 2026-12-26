@@ -47,6 +47,27 @@ std::vector<float> ramp(std::size_t first, std::size_t frames, std::size_t file_
     return samples;
 }
 
+// The left channel of ramp.wav from its start, with the loop from `start` to
+// `end`.
+std::vector<float> looped_ramp(std::size_t start, std::size_t end, std::size_t frames) {
+    std::vector<float> samples;
+    samples.reserve(frames);
+    for (std::size_t frame = 0; samples.size() < frames;) {
+        samples.push_back(ramp_at(frame));
+        frame = frame + 1 == end ? start : frame + 1;
+    }
+    return samples;
+}
+
+std::vector<float> left_of(const std::vector<float>& stereo) {
+    std::vector<float> left;
+    left.reserve(stereo.size() / 2);
+    for (std::size_t index = 0; index < stereo.size(); index += 2) {
+        left.push_back(stereo[index]);
+    }
+    return left;
+}
+
 // The left channel after the fade in of a start in the middle of a sound.
 std::vector<float> after_fade(const std::vector<float>& samples) {
     constexpr std::size_t fade_frames = 240;
@@ -54,7 +75,7 @@ std::vector<float> after_fade(const std::vector<float>& samples) {
 }
 
 bool contains(const std::string& text, std::string_view part) {
-    return text.find(part) != std::string::npos;
+    return text.contains(part);
 }
 
 rkau_result load_mix(FileContext& files, const std::string& toml) {
@@ -181,18 +202,9 @@ TEST_CASE("file play: a loop repeats the loop points of a WAV file, or the whole
             desc.loop = 1;
             const rkau_instance instance = files.play(desc);
             files.settle();
-            const std::vector<float> all = files.render(60000);
-            std::vector<float> left;
-            std::vector<float> wanted;
-            const std::size_t start = has_points ? 6000 : 0;
-            const std::size_t end = has_points ? 18000 : 24000;
-            std::size_t frame = 0;
-            for (std::size_t index = 0; index < all.size(); index += 2) {
-                left.push_back(all[index]);
-                wanted.push_back(ramp_at(frame));
-                frame = frame + 1 == end ? start : frame + 1;
-            }
-            CHECK(count_differences(left, wanted, 0.0F) == 0);
+            const std::vector<float> wanted =
+                has_points ? looped_ramp(6000, 18000, 60000) : looped_ramp(0, 24000, 60000);
+            CHECK(count_differences(left_of(files.render(60000)), wanted, 0.0F) == 0);
             CHECK(files.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
             CHECK(files.host.diagnostics.text().empty());
         }
@@ -416,11 +428,6 @@ TEST_CASE("file play: the functions of an instance work as for an event") {
     for (const rkau_load_mode mode : load_modes) {
         FileContext files;
         files.add("ramp.wav", ramp_wav(48000));
-        files.host.files.add("events.toml", "[events.a]\nsounds = ['ramp.wav']\n"
-                                            "params.speed = { range = [0, 1] }\n");
-        REQUIRE(rkau_event_file_load(files.get(), "events.toml", 11) == RKAU_OK);
-        rkau_param_id param = 0;
-        REQUIRE(rkau_param_find(files.get(), "speed", 5, &param) == RKAU_OK);
         const rkau_instance instance = files.play(file_desc("ramp.wav", mode));
         files.settle();
         static_cast<void>(files.render(4800));
@@ -431,16 +438,28 @@ TEST_CASE("file play: the functions of an instance work as for an event") {
         CHECK(rkau_instance_set_paused(files.get(), instance, 0) == RKAU_OK);
         static_cast<void>(files.render(2400));
         CHECK(peak(files.render(256)) > 0.0F);
-        // It has no parameters and no place.
-        CHECK(rkau_instance_set_param(files.get(), instance, param, 0.5F) == RKAU_ERROR_NOT_FOUND);
-        rkau_instance_position place{};
-        place.struct_size = sizeof(place);
-        CHECK(rkau_instance_set_position(files.get(), instance, &place) == RKAU_OK);
         CHECK(rkau_instance_stop(files.get(), instance, RKAU_FADE_EVENT) == RKAU_OK);
         static_cast<void>(files.render(1024));
         CHECK(files.state(instance) == RKAU_INSTANCE_STATE_ENDED);
         CHECK(files.ended() == std::vector<rkau_instance>{instance});
     }
+}
+
+TEST_CASE("file play: an instance of a file has no parameters and no place") {
+    FileContext files;
+    files.add("ramp.wav", ramp_wav(48000));
+    files.host.files.add("events.toml", "[events.a]\nsounds = ['ramp.wav']\n"
+                                        "params.speed = { range = [0, 1] }\n");
+    REQUIRE(rkau_event_file_load(files.get(), "events.toml", 11) == RKAU_OK);
+    rkau_param_id param = 0;
+    REQUIRE(rkau_param_find(files.get(), "speed", 5, &param) == RKAU_OK);
+    const rkau_instance instance = files.play(file_desc("ramp.wav"));
+    files.settle();
+    CHECK(rkau_instance_set_param(files.get(), instance, param, 0.5F) == RKAU_ERROR_NOT_FOUND);
+    rkau_instance_position place{};
+    place.struct_size = sizeof(place);
+    CHECK(rkau_instance_set_position(files.get(), instance, &place) == RKAU_OK);
+    CHECK(files.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
 }
 
 TEST_CASE("file play: rkau_instance_end_loop plays the rest of the file") {

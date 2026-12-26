@@ -6,7 +6,6 @@
 #include "core/prepare.hpp"
 #include "core/stream_window.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <string_view>

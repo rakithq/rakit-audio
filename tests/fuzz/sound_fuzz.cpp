@@ -402,6 +402,15 @@ bool check_mp3_stream(std::string_view bytes) {
            host.streams.open_streams() == 0 && host.streams.errors() == 0;
 }
 
+// The length of an instance is a time, or not known.
+bool has_good_length(rkau_context* context, rkau_instance instance) {
+    double seconds = 0.0;
+    rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
+    const rkau_result result = rkau_instance_get_length(context, instance, &seconds, &kind);
+    return (result == RKAU_OK || result == RKAU_ERROR_STALE_HANDLE) && std::isfinite(seconds) &&
+           seconds >= 0.0 && (kind != RKAU_LENGTH_UNKNOWN || seconds == 0.0);
+}
+
 // Plays the file by its path in each load mode, from its start and looped from a
 // place in the middle, with reads that need an update each. A file with no known
 // audio fails or ends, and a length is a time.
@@ -446,14 +455,9 @@ bool check_file_play(std::string_view bytes) {
             host.streams.complete_reads(1 + (bytes.size() % 4));
             passed = passed && rkau_context_update(context, 0.0F) == RKAU_OK;
         }
-        for (const rkau_instance instance : instances) {
-            double seconds = 0.0;
-            rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
-            const rkau_result result = rkau_instance_get_length(context, instance, &seconds, &kind);
-            passed = passed && (result == RKAU_OK || result == RKAU_ERROR_STALE_HANDLE) &&
-                     std::isfinite(seconds) && seconds >= 0.0 &&
-                     (kind != RKAU_LENGTH_UNKNOWN || seconds == 0.0);
-        }
+        passed = passed && std::ranges::all_of(instances, [&](rkau_instance instance) {
+                     return has_good_length(context, instance);
+                 });
         std::vector<float> block(std::size_t{1024} * 2);
         passed = passed && rkau_context_render(context, block.data(), 1024) == RKAU_OK &&
                  std::ranges::all_of(block, [](float sample) {

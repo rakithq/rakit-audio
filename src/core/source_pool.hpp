@@ -1,6 +1,5 @@
 #pragma once
 
-#include "codec/mp3_stream.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav_markers.hpp"
 #include "core/error.hpp"
@@ -228,7 +227,7 @@ class SourcePool {
 
   private:
     // Notes why the stream of `ticket` cannot play, for a warning.
-    void note_failure(const SourceTicket& ticket) noexcept;
+    void note_failure(const SourceTicket& ticket) const noexcept;
     [[nodiscard]] std::expected<void, Prepare> prepare_stream(const SourceTicket& ticket,
                                                               const SoundData& sound,
                                                               const PlayRange& range) noexcept;

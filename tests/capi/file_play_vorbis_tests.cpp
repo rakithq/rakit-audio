@@ -3,9 +3,11 @@
 #include "file_context.hpp"
 #include "global_new_counter.hpp"
 #include "golden_audio.hpp"
+#include "golden_wav.hpp"
 #include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "test_host.hpp"
 
 #include <algorithm>
 #include <cmath>

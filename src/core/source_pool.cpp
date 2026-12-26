@@ -562,7 +562,7 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
     return std::unexpected(Prepare::failed);
 }
 
-void SourcePool::note_failure(const SourceTicket& ticket) noexcept {
+void SourcePool::note_failure(const SourceTicket& ticket) const noexcept {
     StreamReader& reader = memory_.readers[ticket.stream];
     if (!reader.failure.empty()) {
         return;

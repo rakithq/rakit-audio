@@ -19,6 +19,7 @@
 #include "core/markers.hpp"
 #include "core/mix.hpp"
 #include "core/mix_loops.hpp"
+#include "core/mix_names.hpp"
 #include "core/mixer.hpp"
 #include "core/mono_mix.hpp"
 #include "core/music_player.hpp"

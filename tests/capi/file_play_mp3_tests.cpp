@@ -2,13 +2,14 @@
 // stream, through the C API.
 #include "file_context.hpp"
 #include "golden_audio.hpp"
+#include "golden_wav.hpp"
 #include "mp3_support.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
+#include "test_host.hpp"
 
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
