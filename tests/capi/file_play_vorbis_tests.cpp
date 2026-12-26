@@ -1,6 +1,7 @@
 // Tests of Ogg Vorbis files that play by their path, and of the length of an
 // Ogg Vorbis stream, through the C API.
 #include "file_context.hpp"
+#include "global_new_counter.hpp"
 #include "golden_audio.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -212,6 +213,34 @@ TEST_CASE("length: a new file at the path of an Ogg Vorbis stream has its own le
     files.settle();
     CHECK(files.length(next) == length_in_memory(second));
     CHECK(files.length(old) == length_in_memory(first));
+}
+
+TEST_CASE("the audio callback allocates no memory while a file plays by its path") {
+    const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
+    for (const rkau_load_mode mode : load_modes) {
+        FileContext files(&small_blocks);
+        files.add("music.ogg", bytes);
+        rkau_file_play_desc desc = file_desc("music.ogg", mode);
+        desc.loop = 1;
+        const rkau_instance looped = files.play(desc);
+        const rkau_instance once = files.play(file_desc("music.ogg", mode));
+        const std::size_t allocations = files.host.allocator.total_allocations();
+        std::vector<float> samples(std::size_t{2} * 256);
+        for (int block = 0; block < 1000; ++block) {
+            if (block == 600) {
+                CHECK(rkau_instance_end_loop(files.get(), looped) == RKAU_OK);
+            }
+            // The updates allocate nothing after the play.
+            files.update();
+            const std::size_t heap_allocations = rakit::test::global_new_calls();
+            rkau_context_render(files.get(), samples.data(), 256);
+            CHECK(rakit::test::global_new_calls() == heap_allocations);
+        }
+        files.update();
+        CHECK(files.state(looped) == RKAU_INSTANCE_STATE_ENDED);
+        CHECK(files.state(once) == RKAU_INSTANCE_STATE_ENDED);
+        CHECK(files.host.allocator.total_allocations() == allocations);
+    }
 }
 
 TEST_CASE("file play: many Ogg Vorbis files, one after the other, keep no memory") {

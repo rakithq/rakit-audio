@@ -402,6 +402,71 @@ bool check_mp3_stream(std::string_view bytes) {
            host.streams.open_streams() == 0 && host.streams.errors() == 0;
 }
 
+// Plays the file by its path in each load mode, from its start and looped from a
+// place in the middle, with reads that need an update each. A file with no known
+// audio fails or ends, and a length is a time.
+bool check_file_play(std::string_view bytes) {
+    TestHost host;
+    host.files.add("a", std::string(bytes));
+    host.streams.add("a", std::string(bytes));
+    host.streams.set_mode(MemoryStreams::Mode::deferred);
+    rkau_context_desc desc = host.context_desc();
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+    rkau_context* context = nullptr;
+    if (rkau_context_create(&desc, &context) != RKAU_OK) {
+        return false;
+    }
+    bool passed = true;
+    std::vector<rkau_instance> instances;
+    for (const rkau_load_mode mode :
+         {RKAU_LOAD_MODE_STREAM, RKAU_LOAD_MODE_COMPRESSED, RKAU_LOAD_MODE_DECODED}) {
+        for (const std::uint32_t loop : {0U, 1U}) {
+            rkau_file_play_desc play{};
+            play.struct_size = sizeof(play);
+            play.load_mode = mode;
+            play.path = "a";
+            play.path_length = 1;
+            play.loop = loop;
+            play.start_seconds = loop == 0 ? 0.0 : 0.19;
+            rkau_instance instance = 0;
+            const rkau_result result = rkau_file_play(context, &play, &instance);
+            const bool can_fail = mode != RKAU_LOAD_MODE_STREAM;
+            passed = passed && (result == RKAU_OK || (can_fail && result == RKAU_ERROR_INVALID_FILE));
+            if (result == RKAU_OK) {
+                instances.push_back(instance);
+            }
+        }
+    }
+    for (int step = 0; passed && step < 8; ++step) {
+        for (int reads = 0; reads < 8; ++reads) {
+            host.streams.complete_reads();
+            passed = passed && rkau_context_update(context, 0.0F) == RKAU_OK;
+        }
+        for (const rkau_instance instance : instances) {
+            double seconds = 0.0;
+            rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
+            const rkau_result result = rkau_instance_get_length(context, instance, &seconds, &kind);
+            passed = passed && (result == RKAU_OK || result == RKAU_ERROR_STALE_HANDLE) &&
+                     std::isfinite(seconds) && seconds >= 0.0 &&
+                     (kind != RKAU_LENGTH_UNKNOWN || seconds == 0.0);
+        }
+        std::vector<float> block(std::size_t{1024} * 2);
+        passed = passed && rkau_context_render(context, block.data(), 1024) == RKAU_OK &&
+                 std::ranges::all_of(block, [](float sample) {
+                     return std::isfinite(sample) && std::fabs(sample) <= 10.0F * max_resampled;
+                 });
+    }
+    host.streams.set_mode(MemoryStreams::Mode::synchronous);
+    while (host.streams.pending_reads() > 0) {
+        host.streams.complete_reads();
+    }
+    passed = rkau_context_destroy(context) == RKAU_OK && passed;
+    return passed && host.allocator.live_allocations() == 0 && host.allocator.errors() == 0 &&
+           host.files.live_files() == 0 && host.files.errors() == 0 &&
+           host.streams.open_streams() == 0 && host.streams.errors() == 0;
+}
+
 } // namespace
 
 bool check_sound_bytes(std::string_view bytes) {
@@ -410,7 +475,8 @@ bool check_sound_bytes(std::string_view bytes) {
     const bool mp3 = check_mp3(bytes);
     const bool mp3_stream = check_mp3_stream(bytes);
     const bool context = check_context(bytes);
-    return wav && vorbis && mp3 && mp3_stream && context;
+    const bool file_play = check_file_play(bytes);
+    return wav && vorbis && mp3 && mp3_stream && context && file_play;
 }
 
 } // namespace rakit::test
