@@ -19,36 +19,24 @@ using rakit::test::golden_audio;
 using rakit::test::golden_bytes;
 using rakit::test::id3v1_tag;
 using rakit::test::id3v2_tag;
+using rakit::test::length_in_memory;
 using rakit::test::load_modes;
 using rakit::test::max_difference;
 using rakit::test::MemoryStreams;
+using rakit::test::smallest_blocks;
 
 namespace {
 
 constexpr float tolerance = 1e-4F;
-
-// A context whose streams read small blocks, so that the ring has only a part
-// of a long file.
-void small_blocks(rkau_context_desc& desc) {
-    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
-}
 
 // `bytes` without their first frame, which is the header of the encoder.
 std::string without_header(const std::string& bytes) {
     return bytes.substr(bytes.find(bytes.substr(0, 2), 2));
 }
 
-// The length of the file in memory, which has a table of all frames.
-FileContext::Length length_in_memory(const std::string& bytes) {
-    FileContext files;
-    files.add("music.mp3", bytes);
-    return files.length(files.play(file_desc("music.mp3", RKAU_LOAD_MODE_COMPRESSED)));
-}
-
 // The length of a stream of the file.
 FileContext::Length length_of_stream(const std::string& bytes) {
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.add("music.mp3", bytes);
     const rkau_instance instance = files.play(file_desc("music.mp3"));
     files.settle();
@@ -80,7 +68,7 @@ TEST_CASE("file play: a loop repeats a whole MP3 file, with and without a header
         const auto sound_frames = static_cast<std::size_t>(std::lround(length.seconds * 48000.0));
         std::vector<std::vector<float>> plays;
         for (const rkau_load_mode mode : load_modes) {
-            FileContext files(&small_blocks);
+            FileContext files(&smallest_blocks);
             files.add("music.mp3", bytes);
             rkau_file_play_desc desc = file_desc("music.mp3", mode);
             desc.loop = 1;
@@ -160,7 +148,7 @@ TEST_CASE("length: an MP3 stream that was cut after its header is an estimate") 
 
 TEST_CASE("length: an MP3 stream gets an exact length from a count of its frames") {
     const std::string bytes = without_header(golden_bytes("input_mp3_long_vbr.mp3"));
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.add("music.mp3", bytes);
     const rkau_instance once = files.play(file_desc("music.mp3"));
     files.settle();
@@ -176,7 +164,7 @@ TEST_CASE("length: an MP3 stream gets an exact length from a count of its frames
 
 TEST_CASE("length: an MP3 stream does not know it before its first blocks") {
     const std::string bytes = golden_bytes("input_mp3_long_vbr.mp3");
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.host.streams.set_mode(MemoryStreams::Mode::deferred);
     files.add("music.mp3", bytes);
     const rkau_instance instance = files.play(file_desc("music.mp3"));
@@ -194,4 +182,23 @@ TEST_CASE("file play: an MP3 stream with no audio ends with a warning that names
     files.settle();
     CHECK(files.ended() == std::vector<rkau_instance>{instance});
     CHECK(files.host.diagnostics.text().starts_with("warning music.mp3:0:0 "));
+}
+
+TEST_CASE("file play: a start after the end of an MP3 file ends with no warning") {
+    for (const std::string_view name : {"input_mp3_long_cbr.mp3", "input_mp3_long_vbr.mp3"}) {
+        for (const std::string& bytes : {golden_bytes(name), without_header(golden_bytes(name))}) {
+            for (const rkau_load_mode mode : load_modes) {
+                FileContext files(&smallest_blocks);
+                files.add("music.mp3", bytes);
+                rkau_file_play_desc desc = file_desc("music.mp3", mode);
+                desc.start_seconds = 100.0;
+                const rkau_instance instance = files.play(desc);
+                for (int round = 0; round < 8; ++round) {
+                    files.settle();
+                }
+                CHECK(files.ended() == std::vector<rkau_instance>{instance});
+                CHECK(files.host.diagnostics.text().empty());
+            }
+        }
+    }
 }

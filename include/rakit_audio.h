@@ -1450,8 +1450,8 @@ enum {
  * - Ogg Vorbis: exact. The first play of the file reads the end of the file for
  *   it. When that read fails, the length stays unknown, and a file that lost its
  *   end gives an estimate.
- * - MP3: exact when the header of the encoder has the count of the frames, or
- *   when the first blocks have the whole file. Else it is an estimate from the
+ * - MP3: exact when the header of the encoder has the count of the frames and
+ *   fits the file, or when the first blocks have the whole file. Else it is an estimate from the
  *   size of the file and the bit rate of its first frames, which can be far off
  *   for a variable bit rate. It gets exact when a loop needs a count of all
  *   frames.
@@ -1920,7 +1920,8 @@ typedef struct rkau_file_play_desc {
  * @return RKAU_OK, or RKAU_ERROR_INVALID_ARGUMENT (also for a path with no
  * bytes, a value outside its range, a bus id that rkau_bus_find never gave, a
  * context with no interface for the load mode, and a call from a stream
- * callback or from the diagnostics callback of a load),
+ * callback, from `release` of the file interface or from the diagnostics
+ * callback of a load),
  * RKAU_ERROR_INVALID_STRUCT_SIZE, RKAU_ERROR_FILE_READ (the host cannot open
  * the file), RKAU_ERROR_INVALID_FILE (a file in memory with no known audio),
  * RKAU_ERROR_POOL_FULL (as for rkau_event_play) or RKAU_ERROR_OUT_OF_MEMORY.

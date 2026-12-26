@@ -111,6 +111,11 @@ void link_data(Sound& sound) noexcept {
     sound.data = data;
 }
 
+// The error of a call for a sound file that did not load.
+Error error_of(SoundProblem problem) noexcept {
+    return problem == SoundProblem::unreadable ? Error::file_read : Error::invalid_file;
+}
+
 // The key of a sound (Sound::key), in work memory.
 class SoundKey {
   public:
@@ -994,7 +999,11 @@ std::expected<void, Error> EventStore::reload_sound(std::string_view path,
         sound->outdated = sound->outdated || sound->path() == path;
     }
     for (std::size_t index = 0; index < sounds_.size(); ++index) {
-        const Sound* const old = sounds_[index];
+        Sound* const old = sounds_[index];
+        if (old->path() == path) {
+            // The new file can have the size of the old one.
+            old->vorbis_length = VorbisLength();
+        }
         if (old->path() != path || old->problem != SoundProblem::none ||
             (old->data.kind == SourceKind::stream && old->endings == nullptr &&
              old->places == nullptr)) {
@@ -1025,8 +1034,7 @@ std::expected<void, Error> EventStore::replace_sound(std::size_t index,
     Sound* const sound = *made;
     if (sound->problem != SoundProblem::none) {
         report_problem(*sound, Severity::warning, SourcePosition(), "; the old sound stays", sink);
-        const Error error =
-            sound->problem == SoundProblem::unreadable ? Error::file_read : Error::invalid_file;
+        const Error error = error_of(sound->problem);
         destroy_sound(sound);
         return std::unexpected(error);
     }
@@ -1326,8 +1334,7 @@ std::expected<Sound*, Error> EventStore::load_file_sound(std::string_view key,
     Sound* const sound = *made;
     if (sound->problem != SoundProblem::none) {
         report_problem(*sound, Severity::error, SourcePosition(), {}, sink);
-        const Error error =
-            sound->problem == SoundProblem::unreadable ? Error::file_read : Error::invalid_file;
+        const Error error = error_of(sound->problem);
         destroy_sound(sound);
         return std::unexpected(error);
     }

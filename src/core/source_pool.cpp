@@ -117,12 +117,13 @@ std::expected<std::size_t, Prepare> done_prefix(const StreamSlot& slot) noexcept
     return prefix;
 }
 
-// The length that a file tells, or an unknown one for a file that does not.
-FileLength known_length(std::uint64_t frame_count, std::uint32_t sample_rate) noexcept {
-    if (frame_count == 0) {
-        return {};
-    }
+FileLength exact_length(std::uint64_t frame_count, std::uint32_t sample_rate) noexcept {
     return FileLength::make(FileLength::Kind::exact, static_cast<double>(frame_count), sample_rate);
+}
+
+// The length that a decoder plug-in tells: 0 frames when it does not know them.
+FileLength plugin_length(std::uint64_t frame_count, std::uint32_t sample_rate) noexcept {
+    return frame_count > 0 ? exact_length(frame_count, sample_rate) : FileLength();
 }
 
 // Opens the decoder of a Vorbis stream from the start of its file, and gives
@@ -492,9 +493,16 @@ std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) n
         return std::unexpected(Error::pool_full);
     }
     if (sound.kind == SourceKind::stream) {
-        ticket.stream = first_free_stream_;
+        // The diagnostics callback can play a sound while the other streams still
+        // have a warning: take one of them only when there is no other stream.
+        std::uint32_t* link = &first_free_stream_;
+        while (!memory_.readers[*link].failure.empty() &&
+               memory_.readers[*link].next_free != SourceTicket::none) {
+            link = &memory_.readers[*link].next_free;
+        }
+        ticket.stream = *link;
         StreamReader& reader = memory_.readers[ticket.stream];
-        first_free_stream_ = reader.next_free;
+        *link = reader.next_free;
         --free_stream_count_;
         reader = StreamReader{};
         reader.phase = StreamReader::Phase::reserved;
@@ -682,7 +690,7 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
             if (!header) {
                 return std::unexpected(header.error());
             }
-            reader.length = known_length(slot.frame_count, slot.sample_rate);
+            reader.length = plugin_length(slot.frame_count, slot.sample_rate);
             start_after(slot, *header);
             reader.header_read = true;
             return {};
@@ -709,7 +717,7 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
     if (slot.format == StreamFormat::vorbis) {
         reader.file_loop = codec::read_vorbis_loop(bytes);
     } else {
-        reader.length = known_length(slot.frame_count, slot.sample_rate);
+        reader.length = exact_length(slot.frame_count, slot.sample_rate);
     }
     reader.header_read = true;
     return {};
@@ -1098,6 +1106,8 @@ std::expected<void, Prepare> SourcePool::find_vorbis_length(const SourceTicket& 
     const std::string_view front(reinterpret_cast<const char*>(slot.ring.data()), *prefix);
     if (!reader.search.has_started()) {
         start_search(ticket, front);
+        // The search has its own memory here, with no bytes of the file.
+        reader.search.forget_ring();
     }
     const StreamFile file{
         .host = host_,
@@ -1116,6 +1126,8 @@ std::expected<void, Prepare> SourcePool::find_vorbis_length(const SourceTicket& 
         keep_vorbis_length(slot, reader);
     } else if (frames.error() == Prepare::wait) {
         return std::unexpected(Prepare::wait);
+    } else if (reader.search.gave_up()) {
+        *reader.vorbis_length = reader.search.found();
     }
     // The search used the decoder.
     slot.decoder.restart();
@@ -1124,7 +1136,7 @@ std::expected<void, Prepare> SourcePool::find_vorbis_length(const SourceTicket& 
 
 void SourcePool::keep_vorbis_length(const StreamSlot& slot, StreamReader& reader) noexcept {
     *reader.vorbis_length = reader.search.found();
-    reader.length = known_length(reader.vorbis_length->frame_count, slot.sample_rate);
+    reader.length = exact_length(reader.vorbis_length->frame_count, slot.sample_rate);
     if (reader.search.cut()) {
         reader.length.kind = FileLength::Kind::estimate;
     }
@@ -1632,7 +1644,9 @@ void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noe
 FileLength SourcePool::length(const SourceTicket& ticket, const SoundData& sound) const noexcept {
     if (sound.kind != SourceKind::stream) {
         const SoundLength known = length_of(sound);
-        return known_length(known.frame_count, known.sample_rate);
+        return sound.kind == SourceKind::plugin
+                   ? plugin_length(known.frame_count, known.sample_rate)
+                   : exact_length(known.frame_count, known.sample_rate);
     }
     return ticket.stream != SourceTicket::none ? memory_.readers[ticket.stream].length
                                                : FileLength();

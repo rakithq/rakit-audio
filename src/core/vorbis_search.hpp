@@ -28,6 +28,7 @@ struct VorbisLength {
     // See VorbisSearch.
     std::uint64_t data_end = 0;
     bool cut = false;
+    bool gave_up = false;
 };
 
 // The search of one stream, on the game thread. Each function gives
@@ -36,6 +37,8 @@ struct VorbisLength {
 // uses the decoder of the stream, and leaves it at any place.
 class VorbisSearch {
   public:
+    static constexpr std::uint64_t no_limit = std::numeric_limits<std::uint64_t>::max();
+
     // `states` is memory for two decoder states, each of
     // codec::VorbisDecoder::state_size() bytes. The ring has `front`, the first
     // bytes of the file, whose size is `file_size`. `kept` is what an earlier
@@ -47,9 +50,8 @@ class VorbisSearch {
     // The frames of the file. Gives Prepare::failed when the first page or the
     // last one is more than `most_bytes` bytes from its end of the file.
     [[nodiscard]] std::expected<std::uint64_t, Prepare>
-    length(const StreamFile& file,
-           std::uint64_t most_bytes = std::numeric_limits<std::uint64_t>::max()) noexcept;
-    // After length(): what it found, for the later plays.
+    length(const StreamFile& file, std::uint64_t most_bytes = no_limit) noexcept;
+    // After length(): what it found, or that it gave up, for the later plays.
     [[nodiscard]] VorbisLength found() const noexcept {
         return {
             .file_size = file_size_,
@@ -58,8 +60,12 @@ class VorbisSearch {
             .frame_count = frame_count_,
             .data_end = data_end_,
             .cut = cut_,
+            .gave_up = gave_up_,
         };
     }
+    // length() failed because the pages are too far from the ends of the file,
+    // for this play or for an earlier one, and not because of a failed read.
+    [[nodiscard]] bool gave_up() const noexcept { return gave_up_; }
 
     // The end of the last whole page, which has the last of these frames.
     [[nodiscard]] std::uint64_t data_end() const noexcept { return data_end_; }
@@ -121,6 +127,7 @@ class VorbisSearch {
     std::uint64_t frame_count_ = 0;
     std::uint64_t data_end_ = 0;
     bool cut_ = false;
+    bool gave_up_ = false;
 
     // The packet that comes next, the bytes that it needs, and the page that
     // the walk is in (its end is 0 until its header is read).

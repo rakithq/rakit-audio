@@ -3,9 +3,12 @@
 #include "file_context.hpp"
 #include "global_new_counter.hpp"
 #include "golden_audio.hpp"
+#include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -17,20 +20,17 @@ using rakit::test::file_desc;
 using rakit::test::FileContext;
 using rakit::test::golden_audio;
 using rakit::test::golden_bytes;
+using rakit::test::length_in_memory;
 using rakit::test::load_modes;
 using rakit::test::max_difference;
 using rakit::test::MemoryStreams;
+using rakit::test::ramp_at;
+using rakit::test::ramp_wav;
+using rakit::test::smallest_blocks;
 
 namespace {
 
 constexpr float tolerance = 1e-4F;
-
-// A context whose streams read small blocks, so that the ring has only a part
-// of the file.
-void small_blocks(rkau_context_desc& desc) {
-    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
-    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
-}
 
 // The reads that have the last byte of a file of `size` bytes.
 std::size_t end_reads(const FileContext& files, std::size_t size) {
@@ -39,13 +39,6 @@ std::size_t end_reads(const FileContext& files, std::size_t size) {
         count += range.offset + range.size == size ? 1U : 0U;
     }
     return count;
-}
-
-// The length of a file in memory.
-FileContext::Length length_in_memory(const std::string& bytes) {
-    FileContext files;
-    files.add("music.ogg", bytes);
-    return files.length(files.play(file_desc("music.ogg", RKAU_LOAD_MODE_COMPRESSED)));
 }
 
 } // namespace
@@ -107,7 +100,7 @@ TEST_CASE("length: the first play of an Ogg Vorbis stream reads the end of the f
     const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
     const FileContext::Length wanted = length_in_memory(bytes);
     CHECK(wanted.kind == RKAU_LENGTH_EXACT);
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.host.streams.set_mode(MemoryStreams::Mode::deferred);
     files.host.streams.record_reads();
     files.add("music.ogg", bytes);
@@ -148,7 +141,7 @@ TEST_CASE("length: a play that uses the kept length plays the same samples") {
         for (const std::uint32_t loop : {0U, 1U}) {
             std::vector<std::vector<float>> plays;
             for (const bool kept : {false, true}) {
-                FileContext files(&small_blocks);
+                FileContext files(&smallest_blocks);
                 files.add("music.ogg", bytes);
                 if (kept) {
                     const rkau_instance other = files.play(file_desc("music.ogg"));
@@ -172,7 +165,7 @@ TEST_CASE("length: a play that uses the kept length plays the same samples") {
 TEST_CASE("length: an Ogg Vorbis stream that lost its end plays, with an estimate") {
     const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
     const std::string cut = bytes.substr(0, bytes.size() / 2);
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.add("music.ogg", cut);
     const rkau_instance instance = files.play(file_desc("music.ogg"));
     files.settle();
@@ -187,7 +180,7 @@ TEST_CASE("length: an Ogg Vorbis stream with other bytes at its end plays with n
     // More bytes than the search for the last page looks at.
     const std::string bytes =
         golden_bytes("input_vorbis_intro_loop.ogg") + std::string(2'000'000, 'x');
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.host.streams.record_reads();
     files.add("music.ogg", bytes);
     const rkau_instance instance = files.play(file_desc("music.ogg"));
@@ -195,12 +188,80 @@ TEST_CASE("length: an Ogg Vorbis stream with other bytes at its end plays with n
     CHECK(files.length(instance).kind == RKAU_LENGTH_UNKNOWN);
     CHECK(files.host.streams.read_ranges().size() < 60);
     CHECK(rakit::test::peak(files.render(4800)) > 0.0F);
+    // The later plays do not look for it again.
+    CHECK(end_reads(files, bytes.size()) == 1);
+    const rkau_instance next = files.play(file_desc("music.ogg"));
+    files.settle();
+    CHECK(files.length(next).kind == RKAU_LENGTH_UNKNOWN);
+    CHECK(end_reads(files, bytes.size()) == 1);
+    CHECK(files.state(next) == RKAU_INSTANCE_STATE_PLAYING);
+    // A start in the middle needs the length, and looks at the whole file.
+    rkau_file_play_desc desc = file_desc("music.ogg");
+    desc.start_seconds = 0.25;
+    const rkau_instance middle = files.play(desc);
+    for (int round = 0; round < 32; ++round) {
+        files.settle();
+    }
+    CHECK(files.length(middle).kind == RKAU_LENGTH_EXACT);
+    CHECK(files.state(middle) == RKAU_INSTANCE_STATE_PLAYING);
+}
+
+TEST_CASE("length: the search in an Ogg Vorbis stream stays in the memory of its stream") {
+    // The search starts while the ring has only its first blocks. The next
+    // stream has its ring after this one.
+    const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
+    for (const std::size_t reads : {std::size_t{1}, std::size_t{2}, std::size_t{3}, SIZE_MAX}) {
+        for (const std::size_t more : {std::size_t{0}, std::size_t{100'000}}) {
+            FileContext files([](rkau_context_desc& desc) { desc.max_streams = 2; });
+            files.host.streams.set_mode(MemoryStreams::Mode::deferred);
+            files.add("music.ogg", bytes + std::string(more, 'x'));
+            files.add("ramp.wav", ramp_wav(48000));
+            rkau_file_play_desc silent = file_desc("music.ogg");
+            silent.volume_db = -96.0F;
+            const rkau_instance music = files.play(silent);
+            files.play(file_desc("ramp.wav"));
+            for (int round = 0; round < 64; ++round) {
+                CHECK(rkau_context_update(files.get(), 0.0F) == RKAU_OK);
+                files.host.streams.complete_reads(reads);
+            }
+            CHECK(files.length(music) == length_in_memory(bytes));
+            const std::vector<float> left = files.render_left(24000);
+            float difference = 0.0F;
+            for (std::size_t frame = 0; frame < left.size(); ++frame) {
+                difference = std::max(difference, std::abs(left[frame] - ramp_at(frame)));
+            }
+            CHECK(difference < 0.001F);
+        }
+    }
+}
+
+TEST_CASE("length: a changed Ogg Vorbis file has a new length in an event") {
+    // A copy that is not complete can have its full size already.
+    const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
+    const std::string part =
+        bytes.substr(0, bytes.size() / 2) + std::string(bytes.size() - (bytes.size() / 2), '\0');
+    FileContext files(&smallest_blocks);
+    files.add("music.ogg", part);
+    files.host.files.add("events.toml", "[events.a]\nsounds = ['music.ogg']\nload = 'stream'\n");
+    REQUIRE(rkau_event_file_load(files.get(), "events.toml", 11) == RKAU_OK);
+    rkau_event_id event = 0;
+    REQUIRE(rkau_event_find(files.get(), "a", 1, &event) == RKAU_OK);
+    const auto length = [&] {
+        rkau_instance instance = 0;
+        CHECK(rkau_event_play(files.get(), event, &instance) == RKAU_OK);
+        files.settle();
+        return files.length(instance);
+    };
+    CHECK(length().kind != RKAU_LENGTH_EXACT);
+    files.add("music.ogg", bytes);
+    CHECK(rkau_file_changed(files.get(), "music.ogg", 9) == RKAU_OK);
+    CHECK(length() == length_in_memory(bytes));
 }
 
 TEST_CASE("length: a new file at the path of an Ogg Vorbis stream has its own length") {
     const std::string first = golden_bytes("input_vorbis_intro_loop.ogg");
     const std::string second = golden_bytes("input_vorbis_machine_mono.ogg");
-    FileContext files(&small_blocks);
+    FileContext files(&smallest_blocks);
     files.add("music.ogg", first);
     const rkau_instance old = files.play(file_desc("music.ogg"));
     files.settle();
@@ -218,7 +279,7 @@ TEST_CASE("length: a new file at the path of an Ogg Vorbis stream has its own le
 TEST_CASE("the audio callback allocates no memory while a file plays by its path") {
     const std::string bytes = golden_bytes("input_vorbis_intro_loop.ogg");
     for (const rkau_load_mode mode : load_modes) {
-        FileContext files(&small_blocks);
+        FileContext files(&smallest_blocks);
         files.add("music.ogg", bytes);
         rkau_file_play_desc desc = file_desc("music.ogg", mode);
         desc.loop = 1;

@@ -9,6 +9,7 @@
 #include "rakit_test.hpp"
 #include "wav_chunks.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <string_view>
 #include <vector>
 
+using rakit::test::adpcm_wav;
 using rakit::test::byte_file;
 using rakit::test::ByteDecoder;
 using rakit::test::count_differences;
@@ -414,6 +416,11 @@ TEST_CASE("file play: the functions of an instance work as for an event") {
     for (const rkau_load_mode mode : load_modes) {
         FileContext files;
         files.add("ramp.wav", ramp_wav(48000));
+        files.host.files.add("events.toml", "[events.a]\nsounds = ['ramp.wav']\n"
+                                            "params.speed = { range = [0, 1] }\n");
+        REQUIRE(rkau_event_file_load(files.get(), "events.toml", 11) == RKAU_OK);
+        rkau_param_id param = 0;
+        REQUIRE(rkau_param_find(files.get(), "speed", 5, &param) == RKAU_OK);
         const rkau_instance instance = files.play(file_desc("ramp.wav", mode));
         files.settle();
         static_cast<void>(files.render(4800));
@@ -425,7 +432,7 @@ TEST_CASE("file play: the functions of an instance work as for an event") {
         static_cast<void>(files.render(2400));
         CHECK(peak(files.render(256)) > 0.0F);
         // It has no parameters and no place.
-        CHECK(rkau_instance_set_param(files.get(), instance, 1, 0.5F) != RKAU_OK);
+        CHECK(rkau_instance_set_param(files.get(), instance, param, 0.5F) == RKAU_ERROR_NOT_FOUND);
         rkau_instance_position place{};
         place.struct_size = sizeof(place);
         CHECK(rkau_instance_set_position(files.get(), instance, &place) == RKAU_OK);
@@ -573,6 +580,105 @@ TEST_CASE("file play: a play from the diagnostics callback of a load is refused"
     files.add("ramp.wav", ramp_wav(1000));
     CHECK(files.fail(file_desc("gone.wav")) == RKAU_ERROR_FILE_READ);
     CHECK(reporter.result == RKAU_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("file play: an update in the diagnostics callback of a load keeps the new sound") {
+    struct Host {
+        rkau_context* context = nullptr;
+        int updates = 0;
+    };
+    Host reporter;
+    FileContext files([&](rkau_context_desc& desc) {
+        desc.diagnostics = rkau_diagnostic_callback{
+            .user_data = &reporter,
+            .report =
+                [](void* user_data, const rkau_diagnostic*) {
+                    auto& self = *static_cast<Host*>(user_data);
+                    self.updates += rkau_context_update(self.context, 0.0F) == RKAU_OK ? 1 : 0;
+                },
+        };
+    });
+    reporter.context = files.get();
+    // The marker after the end of the sound gives a warning.
+    files.add("ramp.wav", with_chunks(ramp_wav(4000),
+                                      marker_chunks({{.id = 1, .position = 9000, .name = "x"}})));
+    files.play(file_desc("ramp.wav", RKAU_LOAD_MODE_DECODED));
+    CHECK(reporter.updates == 1);
+    files.update();
+    CHECK(count_differences(files.render_left(4000), ramp(0, 4000, 4000), 0.001F) == 0);
+}
+
+TEST_CASE("file play: a play from the release callback of a file is refused") {
+    struct Host {
+        rkau_file_interface files{};
+        rkau_context* context = nullptr;
+        std::vector<rkau_result> results;
+    };
+    Host host;
+    FileContext files([&](rkau_context_desc& desc) {
+        host.files = desc.files;
+        desc.files = rkau_file_interface{
+            .user_data = &host,
+            .load =
+                [](void* user_data, const char* path, std::size_t length, const void** data,
+                   std::size_t* size) {
+                    const rkau_file_interface& inner = static_cast<Host*>(user_data)->files;
+                    return inner.load(inner.user_data, path, length, data, size);
+                },
+            .release =
+                [](void* user_data, const void* data, std::size_t size) {
+                    auto& self = *static_cast<Host*>(user_data);
+                    self.files.release(self.files.user_data, data, size);
+                    if (self.results.size() < 8) {
+                        const rkau_file_play_desc play =
+                            file_desc("next.wav", RKAU_LOAD_MODE_COMPRESSED);
+                        self.results.push_back(rkau_file_play(self.context, &play, nullptr));
+                    }
+                },
+        };
+    });
+    host.context = files.get();
+    files.add("next.wav", adpcm_wav(4000));
+    for (const char* const path : {"a.wav", "b.wav", "c.wav"}) {
+        // This format stays in the memory of the host while it plays.
+        files.add(path, adpcm_wav(500));
+        files.play(file_desc(path, RKAU_LOAD_MODE_COMPRESSED));
+    }
+    files.update();
+    CHECK(host.results.empty());
+    static_cast<void>(files.render(2048));
+    CHECK(files.ended().size() == 3);
+    CHECK(host.results == std::vector<rkau_result>(3, RKAU_ERROR_INVALID_ARGUMENT));
+}
+
+TEST_CASE("file play: a play in the warning of a stream keeps the warnings of the others") {
+    struct Host {
+        rkau_context* context = nullptr;
+        std::vector<std::string> warnings;
+    };
+    Host reporter;
+    FileContext files([&](rkau_context_desc& desc) {
+        desc.diagnostics = rkau_diagnostic_callback{
+            .user_data = &reporter,
+            .report =
+                [](void* user_data, const rkau_diagnostic* diagnostic) {
+                    auto& self = *static_cast<Host*>(user_data);
+                    self.warnings.emplace_back(diagnostic->file, diagnostic->file_length);
+                    const rkau_file_play_desc play = file_desc("other.wav");
+                    CHECK(rkau_file_play(self.context, &play, nullptr) == RKAU_OK);
+                },
+        };
+    });
+    reporter.context = files.get();
+    files.add("other.wav", ramp_wav(4000));
+    for (const char* const path : {"a.txt", "b.txt", "c.txt"}) {
+        files.add(path, std::string(4000, 'x'));
+        files.play(file_desc(path));
+    }
+    files.settle();
+    std::ranges::sort(reporter.warnings);
+    const std::vector<std::string> wanted = {"a.txt", "b.txt", "c.txt"};
+    CHECK(reporter.warnings == wanted);
 }
 
 TEST_CASE("file play: a play with no memory fails, and nothing stays") {

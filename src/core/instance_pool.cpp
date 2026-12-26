@@ -617,7 +617,9 @@ std::expected<double, Error> InstancePool::play_position(std::uint64_t handle) n
 
 std::expected<FileLength, Error> InstancePool::length(std::uint64_t handle) noexcept {
     return find(handle).transform([this](const Instance* instance) noexcept {
-        return sources_->length(instance->source, *instance->start.voice.sound);
+        const SoundData* const sound = instance->start.voice.sound;
+        // An event with no sound that can play still gives an instance.
+        return sound != nullptr ? sources_->length(instance->source, *sound) : FileLength();
     });
 }
 

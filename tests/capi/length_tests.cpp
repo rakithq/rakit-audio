@@ -136,3 +136,22 @@ TEST_CASE("length: bad arguments and an instance that ended give an error") {
     CHECK(seconds == 0.0);
     CHECK(kind == RKAU_LENGTH_UNKNOWN);
 }
+
+TEST_CASE("length: an event with no sound that can play has no known length") {
+    FileContext files;
+    files.host.files.add("events.toml", "[events.a]\nsounds = ['gone.wav']\n");
+    REQUIRE(rkau_event_file_load(files.get(), "events.toml", 11) == RKAU_OK);
+    rkau_event_id event = 0;
+    REQUIRE(rkau_event_find(files.get(), "a", 1, &event) == RKAU_OK);
+    rkau_instance instance = 0;
+    REQUIRE(rkau_event_play(files.get(), event, &instance) == RKAU_OK);
+    CHECK(files.length(instance) == unknown);
+}
+
+TEST_CASE("length: a WAV file with no frames has the exact length 0") {
+    for (const rkau_load_mode mode : {RKAU_LOAD_MODE_COMPRESSED, RKAU_LOAD_MODE_DECODED}) {
+        FileContext files;
+        files.add("sound.wav", ramp_wav(0));
+        CHECK(files.length(files.play(file_desc("sound.wav", mode))) == exact(0));
+    }
+}

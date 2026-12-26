@@ -39,7 +39,8 @@ context:
   `rkau_file_play` and in `rkau_file_changed`. The diagnostics callback also
   runs in `rkau_context_update`, for a stream that cannot play. The `release`
   function of the file interface also runs when the library frees a file: in
-  `rkau_context_update` for a file by path, and in `rkau_context_destroy`.
+  `rkau_context_update` for a sound that nothing uses any more, and in
+  `rkau_context_destroy`. A play by path or a load is refused there.
 - The notification callback runs in `rkau_context_update`.
 - The stream interface runs in `rkau_event_file_load`, `rkau_file_play`,
   `rkau_file_changed`, `rkau_context_update` and `rkau_context_destroy`.

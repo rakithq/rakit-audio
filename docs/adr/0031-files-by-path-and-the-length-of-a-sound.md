@@ -58,8 +58,9 @@ finds. A stream sees only its first blocks:
    call gives `RKAU_ERROR_INVALID_ARGUMENT`.
 8. **Where the call is allowed.** On the game thread, also in a notification
    callback, so that a music player starts the next file when one ended. It is not
-   allowed in a stream callback, in a plug-in callback and in the diagnostics
-   callback of a load, because the library changes its lists there.
+   allowed in a stream callback, in a plug-in callback, in `release` of the file
+   interface and in the diagnostics callback of a load, because the library
+   changes its lists there.
 9. **The length has a kind.** `rkau_instance_get_length` gives the seconds of the
    whole file and tells if they are exact, an estimate or not known. A number with
    no kind would be wrong for some files, and the game could not see it. "Not
@@ -70,9 +71,10 @@ finds. A stream sees only its first blocks:
     The sound keeps the length for its next plays, with the file size and the
     serial number of the stream: another file under the same path gives a new
     search. When the file does not end with the last page of its sound, for
-    example after a copy that stopped, the length is an estimate. The search reads
-    at most 128 KiB from the end, and a search that fails does not stop the sound:
-    its length is not known.
+    example after a copy that stopped, the length is an estimate. For a play of the
+    whole file, the search stops after about 128 KiB from the end: the sound then
+    plays, its length is not known, and later plays do not search again. A start
+    position or loop points need the length, so their search has no such limit.
 11. **MP3 streams.** The length is exact when the header of the encoder fits the
     file, when the first blocks have the whole file, or when a loop counted all
     frames. The size of the file alone never proves a length, also with one bit

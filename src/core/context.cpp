@@ -984,10 +984,13 @@ std::expected<void, Error> Context::update(double delta_seconds) noexcept {
     });
     // The instances that ended do not use their sounds any more. The
     // diagnostics callback of a load can call this function: the load still uses
-    // its sounds then.
+    // its sounds then. The host gets its files back here, and it must not load a
+    // sound in that call: the lists of sounds change.
     if (!loading_) {
+        loading_ = true;
         events_.release_unused_sounds(
             [this](const SoundData& data) noexcept { return instances_.uses_sound(data); });
+        loading_ = false;
     }
     track_pools();
     updating_ = false;

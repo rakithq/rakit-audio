@@ -38,6 +38,13 @@ constexpr rkau_load_mode load_modes[] = {
 };
 
 // A context in stereo at 48 kHz, whose host has files for both interfaces.
+// A context whose streams read small blocks, so that the ring has only a part
+// of a long file.
+inline void smallest_blocks(rkau_context_desc& desc) {
+    desc.stream_block_size = RKAU_MIN_STREAM_BLOCK_SIZE;
+    desc.stream_blocks_ahead = RKAU_MIN_STREAM_BLOCKS_AHEAD;
+}
+
 class FileContext {
   public:
     struct Notified {
@@ -198,5 +205,12 @@ class FileContext {
         }
     }
 };
+
+// The length of a file in memory, which is always exact.
+inline FileContext::Length length_in_memory(const std::string& bytes) {
+    FileContext files;
+    files.add("sound", bytes);
+    return files.length(files.play(file_desc("sound", RKAU_LOAD_MODE_COMPRESSED)));
+}
 
 } // namespace rakit::test

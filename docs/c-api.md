@@ -439,7 +439,7 @@ silence that an MP3 encoder adds does not count. Its kind tells how good it is:
 | Kind | When |
 | --- | --- |
 | `RKAU_LENGTH_EXACT` | A sound in memory. A stream of a WAV or an Ogg Vorbis file, of an MP3 file with the header of LAME or FFmpeg, or of a decoder plug-in that gives a frame count. |
-| `RKAU_LENGTH_ESTIMATE` | An MP3 stream with no such header, calculated from the size of the file and the bit rate of its first frames. An Ogg Vorbis stream that lost its end. |
+| `RKAU_LENGTH_ESTIMATE` | A long MP3 stream with no such header, or one that was cut, calculated from the size of the file and the bit rate of its first frames. An Ogg Vorbis stream that lost its end. |
 | `RKAU_LENGTH_UNKNOWN` | A stream before its first blocks are there, and a file that does not tell its length. |
 
 <!-- example: tests/docs/streamed_music.c#length -->

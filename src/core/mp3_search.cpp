@@ -291,7 +291,12 @@ Mp3Search::find_start(const StreamFile& file, std::uint64_t frame,
         }
         decoder.restart();
     }
-    return walk(file, frame, decoder);
+    const std::expected<StreamPlace, Prepare> place = walk(file, frame, decoder);
+    if (!place && place.error() == Prepare::failed && offset_ >= data_end_) {
+        // All frames of the file are before the start.
+        return std::unexpected(Prepare::ended);
+    }
+    return place;
 }
 
 std::uint64_t Mp3Search::near_offset(std::uint64_t packet) const noexcept {

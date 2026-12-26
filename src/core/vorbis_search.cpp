@@ -31,7 +31,11 @@ void VorbisSearch::start(const codec::VorbisDecoder& decoder, std::span<std::byt
     if (const std::optional<codec::OggPage> page = codec::read_ogg_page(front)) {
         file_serial_ = page->serial;
     }
-    if (kept.file_size == file_size && kept.serial == file_serial_) {
+    if (kept.file_size != file_size || kept.serial != file_serial_) {
+        return;
+    }
+    gave_up_ = kept.gave_up;
+    if (!gave_up_) {
         serial_ = kept.serial;
         base_ = kept.base;
         frame_count_ = kept.frame_count;
@@ -124,6 +128,7 @@ std::expected<void, Prepare> VorbisSearch::count_first_page(const StreamFile& fi
         page_offset_ = page_end_;
         page_end_ = 0;
         if (page_offset_ - decoder_.header_size() > most_bytes) {
+            gave_up_ = true;
             return std::unexpected(Prepare::failed);
         }
     }
@@ -187,6 +192,7 @@ std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file
             return {};
         }
         if (start == first || file.size - start > most_bytes) {
+            gave_up_ = true;
             return std::unexpected(Prepare::failed);
         }
         // A page header can go over the start of this part.
@@ -196,6 +202,10 @@ std::expected<void, Prepare> VorbisSearch::find_last_page(const StreamFile& file
 
 std::expected<std::uint64_t, Prepare> VorbisSearch::length(const StreamFile& file,
                                                            std::uint64_t most_bytes) noexcept {
+    if (gave_up_ && most_bytes != no_limit) {
+        // An earlier play looked there.
+        return std::unexpected(Prepare::failed);
+    }
     if (step_ == Step::first_page) {
         if (const std::expected<void, Prepare> counted = count_first_page(file, most_bytes);
             !counted) {
@@ -209,6 +219,7 @@ std::expected<std::uint64_t, Prepare> VorbisSearch::length(const StreamFile& fil
             return std::unexpected(found.error());
         }
         step_ = Step::begin;
+        gave_up_ = false;
     }
     return frame_count_;
 }

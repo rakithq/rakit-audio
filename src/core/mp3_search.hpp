@@ -72,7 +72,8 @@ class Mp3Search {
          const codec::Mp3StreamDecoder& decoder) noexcept;
     // The same for the start of a play. With no exact place, it gives one near
     // the frame, from the table of the encoder or from the mean bit rate:
-    // start_is_exact() is false then.
+    // start_is_exact() is false then. Gives Prepare::ended when the file ends
+    // before the frame.
     [[nodiscard]] std::expected<StreamPlace, Prepare>
     find_start(const StreamFile& file, std::uint64_t frame,
                const codec::Mp3StreamDecoder& decoder) noexcept;
