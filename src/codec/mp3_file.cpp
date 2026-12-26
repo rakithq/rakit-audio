@@ -4,6 +4,7 @@
 
 #include "codec/mp3_dec.h"
 #include "codec/mp3_frames.hpp"
+#include "codec/mp3_stream.hpp"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
@@ -97,11 +98,6 @@ bool find_audio(std::string_view file, Mp3Audio& out) noexcept {
     return out.first != mp3_not_found;
 }
 
-std::size_t aligned_state_size() noexcept {
-    return (rakit_audio_mp3_state_size() + memory_alignment - 1) / memory_alignment *
-           memory_alignment;
-}
-
 } // namespace
 
 bool is_mp3_file(std::string_view bytes) noexcept {
@@ -149,14 +145,7 @@ std::expected<Mp3File, Mp3Failure> Mp3File::open(std::string_view bytes,
             const bool is_frame = step.kind == Mp3Step::Kind::frame;
             if (is_frame &&
                 leads.add(rest.substr(0, step.size), step.header, offset, follows, lead)) {
-                // A lead is at most 9 frames of MPEG 1 or 257 small ones of MPEG
-                // 2, which are about 10000 bytes.
-                constexpr std::uint64_t offset_mask = (std::uint64_t{1} << 48U) - 1;
-                constexpr std::uint64_t lead_mask = 0xFFFF;
-                Place place;
-                place.offset = offset & offset_mask;
-                place.lead = lead & lead_mask;
-                use(place);
+                use(Mp3Place::make(offset, lead));
             }
             follows = is_frame;
             offset += step.size;
@@ -165,11 +154,12 @@ std::expected<Mp3File, Mp3Failure> Mp3File::open(std::string_view bytes,
     // Two walks: the first one counts, so that the table gets memory of the
     // exact size once.
     std::size_t place_count = 0;
-    each_place([&place_count](const Place&) noexcept { ++place_count; });
+    each_place([&place_count](const Mp3Place&) noexcept { ++place_count; });
     if (place_count == 0) {
         return no_audio();
     }
-    const std::expected<Place*, Error> places = allocator.allocate_array<Place>(place_count, tag);
+    const std::expected<Mp3Place*, Error> places =
+        allocator.allocate_array<Mp3Place>(place_count, tag);
     if (!places) {
         return std::unexpected(Mp3Failure{.error = places.error(), .message = {}});
     }
@@ -177,8 +167,8 @@ std::expected<Mp3File, Mp3Failure> Mp3File::open(std::string_view bytes,
     file.tag_ = tag;
     file.places_ = *places;
     file.place_count_ = place_count;
-    Place* next = *places;
-    each_place([&next](const Place& place) noexcept { *next++ = place; });
+    Mp3Place* next = *places;
+    each_place([&next](const Mp3Place& place) noexcept { *next++ = place; });
 
     file.frame_count_ = std::uint64_t{place_count} * file.packet_frames_;
     // The numbers are for the whole file: a file that lost its first or its last
@@ -192,13 +182,13 @@ std::expected<Mp3File, Mp3Failure> Mp3File::open(std::string_view bytes,
 }
 
 std::size_t Mp3Reader::memory_size() noexcept {
-    return aligned_state_size() + (RAKIT_AUDIO_MP3_MAX_SAMPLES * sizeof(float));
+    return Mp3StreamDecoder::state_size() + (RAKIT_AUDIO_MP3_MAX_SAMPLES * sizeof(float));
 }
 
 void Mp3Reader::start(const Mp3File& file, std::span<std::byte> memory) noexcept {
     file_ = &file;
     state_ = memory.data();
-    samples_ = reinterpret_cast<float*>(memory.data() + aligned_state_size());
+    samples_ = reinterpret_cast<float*>(memory.data() + Mp3StreamDecoder::state_size());
     static_cast<void>(seek(0));
 }
 
@@ -219,7 +209,7 @@ void Mp3Reader::lead_in(std::size_t index) noexcept {
          count > 0 && follows(first_warm); --count) {
         --first_warm;
     }
-    const Mp3File::Place& target = file_->places()[index];
+    const Mp3Place& target = file_->places()[index];
     const std::size_t warm_offset = file_->places()[first_warm].offset;
     // The table has only whole frames that follow each other here.
     std::size_t offset = target.offset - target.lead;

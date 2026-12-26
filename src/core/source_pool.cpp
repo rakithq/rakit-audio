@@ -14,6 +14,7 @@
 #include "core/host_allocator.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
+#include "core/mp3_opening.hpp"
 #include "core/mp3_search.hpp"
 #include "core/music_settings.hpp"
 #include "core/plugins.hpp"
@@ -614,10 +615,9 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
 
 std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
                                                      StreamPlaces* places) const noexcept {
-    using Mp3OpenStep = StreamReader::Mp3OpenStep;
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
-    if (reader.mp3_step != Mp3OpenStep::none) {
+    if (reader.mp3_opening.has_started()) {
         return open_mp3(ticket, places);
     }
     const std::expected<std::size_t, Prepare> prefix = done_prefix(slot);
@@ -655,8 +655,7 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
     const bool vorbis = codec::is_vorbis_file(bytes);
     if (!vorbis && !bytes.starts_with("RIFF")) {
         // Bytes of no format can come before the audio of an MP3 file.
-        reader.is_mp3 = codec::starts_as_mp3(bytes);
-        reader.mp3_step = reader.is_mp3 ? Mp3OpenStep::tags : Mp3OpenStep::scan;
+        reader.mp3_opening.start(codec::starts_as_mp3(bytes));
         return open_mp3(ticket, places);
     }
     const std::expected<std::uint64_t, Prepare> header =
@@ -674,73 +673,40 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
     return {};
 }
 
-std::unexpected<Prepare> SourcePool::move_ring(StreamSlot& slot, StreamReader& reader,
-                                               std::uint64_t offset) const noexcept {
-    reader.on_hold = true;
-    if (!has_request(slot)) {
-        restart_ring(slot, reader, offset, reader.file_size);
-        reader.ring_offset = offset;
-        send_reads(*host_, slot, reader);
-    }
-    return std::unexpected(Prepare::wait);
-}
-
-std::expected<SourcePool::Mp3Bytes, Prepare>
-SourcePool::mp3_bytes(const StreamSlot& slot, const StreamReader& reader) noexcept {
-    return done_prefix(slot).and_then([&](std::size_t size) noexcept {
-        using Result = std::expected<Mp3Bytes, Prepare>;
-        const std::uint64_t end = reader.ring_offset + size;
-        // The voice also starts with a full ring.
-        if (end < reader.file_size && size < std::size_t{slot.block_size} * slot.blocks.size()) {
-            return Result(std::unexpected(Prepare::wait));
-        }
-        Mp3Bytes ring{
-            .bytes = std::string_view(reinterpret_cast<const char*>(slot.ring.data()), size),
-            .end = end,
-            .has_end = end == reader.file_size,
-        };
-        while (ring.has_end) {
-            const std::uint64_t tag = codec::mp3_tag_after(ring.bytes);
-            if (tag == 0 || tag > ring.bytes.size()) {
-                break;
-            }
-            ring.bytes.remove_suffix(static_cast<std::size_t>(tag));
-            ring.end -= tag;
-        }
-        return Result(ring);
-    });
-}
-
 std::expected<void, Prepare> SourcePool::open_mp3(const SourceTicket& ticket,
                                                   StreamPlaces* places) const noexcept {
-    using Mp3OpenStep = StreamReader::Mp3OpenStep;
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
-    const std::expected<Mp3Bytes, Prepare> ring = mp3_bytes(slot, reader);
-    if (!ring) {
-        return std::unexpected(ring.error());
+    Mp3Opening& opening = reader.mp3_opening;
+    const std::expected<std::size_t, Prepare> size = done_prefix(slot);
+    if (!size) {
+        return std::unexpected(size.error());
     }
-    if (reader.mp3_step == Mp3OpenStep::tags) {
-        if (const std::expected<void, Prepare> passed = pass_mp3_tags(slot, reader, *ring);
-            !passed) {
-            return passed;
+    const StreamFile file{
+        .host = host_,
+        .stream = reader.host_stream,
+        .slot = &slot,
+        .size = reader.file_size,
+        // The reads of the ring go on, and the voice does not use the mirror yet.
+        .memory = slot.ring.last(slot.block_size),
+    };
+    const std::expected<void, Prepare> found =
+        opening.run(file, {reinterpret_cast<const char*>(slot.ring.data()), *size});
+    if (opening.needs_new_ring()) {
+        reader.on_hold = true;
+        if (!has_request(slot)) {
+            restart_ring(slot, reader, opening.ring_offset(), reader.file_size);
+            opening.set_new_ring();
+            send_reads(*host_, slot, reader);
         }
-        reader.mp3_step = Mp3OpenStep::first_frame;
     }
-    if (reader.mp3_step != Mp3OpenStep::end_tags) {
-        if (const std::expected<void, Prepare> found = find_mp3_audio(slot, reader, *ring);
-            !found) {
-            return found;
+    if (!found) {
+        if (found.error() == Prepare::failed && opening.is_mp3() && !opening.has_audio()) {
+            reader.failure = "the stream cannot play: its MP3 file has no audio";
         }
-        reader.mp3_end = ring->has_end ? ring->end : reader.file_size;
-        reader.mp3_step = Mp3OpenStep::end_tags;
+        return found;
     }
-    if (!ring->has_end) {
-        if (const std::expected<void, Prepare> found = find_mp3_end(slot, reader); !found) {
-            return found;
-        }
-    }
-    const codec::Mp3Start& start = reader.mp3_start;
+    const codec::Mp3Start& start = opening.audio();
     const std::span<std::byte> memory = decoder_memory_of(ticket.stream);
     if (memory.size() < mp3_memory_size()) {
         reader.failure = "the stream cannot play: an MP3 file needs a larger decoder_memory_size";
@@ -757,108 +723,16 @@ std::expected<void, Prepare> SourcePool::open_mp3(const SourceTicket& ticket,
         places->add_user();
         reader.uses = places;
     }
-    reader.mp3_search.start(start, reader.mp3_end, places, ring->has_end);
+    reader.mp3_search.start(start, opening.audio_end(), places, opening.knows_all());
     slot.format = StreamFormat::mp3;
     slot.mp3.start(memory, start.header);
-    slot.data_end = reader.mp3_end;
+    slot.data_end = opening.audio_end();
     slot.channel_count = start.header.channel_count;
     slot.sample_rate = start.header.sample_rate;
-    const auto first = static_cast<std::size_t>(start.audio - reader.ring_offset);
+    const auto first = static_cast<std::size_t>(start.audio - opening.ring_offset());
     slot.start_block = static_cast<std::uint32_t>(first / slot.block_size);
     slot.start_offset = static_cast<std::uint32_t>(first % slot.block_size);
     reader.header_read = true;
-    return {};
-}
-
-std::expected<void, Prepare> SourcePool::pass_mp3_tags(StreamSlot& slot, StreamReader& reader,
-                                                       const Mp3Bytes& ring) const noexcept {
-    for (;;) {
-        if (!ring.has_end && reader.mp3_offset + codec::mp3_first_frame_bytes > ring.end) {
-            // The tag goes on after the ring: do not read it.
-            return move_ring(slot, reader, reader.mp3_offset);
-        }
-        const auto place = static_cast<std::size_t>(reader.mp3_offset - reader.ring_offset);
-        const std::uint64_t tag = codec::mp3_tag_before(ring.bytes.substr(place));
-        const std::uint64_t file_end = ring.has_end ? ring.end : reader.file_size;
-        if (tag == 0 || tag > file_end - reader.mp3_offset) {
-            return {};
-        }
-        reader.mp3_offset += tag;
-    }
-}
-
-std::expected<void, Prepare> SourcePool::find_mp3_audio(StreamSlot& slot, StreamReader& reader,
-                                                        const Mp3Bytes& ring) const noexcept {
-    using Mp3OpenStep = StreamReader::Mp3OpenStep;
-    const auto place = static_cast<std::size_t>(reader.mp3_offset - reader.ring_offset);
-    const std::optional<codec::Mp3Start> found =
-        codec::find_mp3_start(ring.bytes, place, ring.has_end);
-    if (reader.mp3_step == Mp3OpenStep::first_frame && reader.mp3_offset > 0) {
-        // Some files have zeros between a tag and the audio. After other bytes, the
-        // size of the tag is wrong, and the audio can start before its end.
-        constexpr std::string_view zero("\0", 1);
-        if (!found || ring.bytes.find_first_not_of(zero, place) < found->first) {
-            constexpr std::uint64_t smallest_tag = 10;
-            reader.mp3_step = Mp3OpenStep::scan;
-            reader.mp3_offset = smallest_tag;
-            return move_ring(slot, reader, 0);
-        }
-    }
-    if (!found) {
-        if (!ring.has_end && reader.is_mp3) {
-            reader.mp3_step = Mp3OpenStep::scan;
-            reader.mp3_offset = ring.end - codec::mp3_first_frame_bytes;
-            return move_ring(slot, reader, reader.mp3_offset);
-        }
-        if (reader.is_mp3) {
-            reader.failure = "the stream cannot play: its MP3 file has no audio";
-        }
-        return std::unexpected(Prepare::failed);
-    }
-    constexpr std::size_t least_bytes = codec::mp3_first_frame_bytes + codec::mp3_step_bytes;
-    if (!ring.has_end && ring.bytes.size() - found->first < least_bytes) {
-        // The header of the encoder and the first frames come after the ring.
-        reader.mp3_step = Mp3OpenStep::scan;
-        reader.mp3_offset = reader.ring_offset + found->first;
-        return move_ring(slot, reader, reader.mp3_offset);
-    }
-    reader.mp3_start = *found;
-    reader.mp3_start.first += static_cast<std::size_t>(reader.ring_offset);
-    reader.mp3_start.audio += static_cast<std::size_t>(reader.ring_offset);
-    return {};
-}
-
-std::expected<void, Prepare> SourcePool::find_mp3_end(StreamSlot& slot,
-                                                      StreamReader& reader) const noexcept {
-    const codec::Mp3Start& start = reader.mp3_start;
-    if (start.fits_end(reader.file_size)) {
-        return {};
-    }
-    // The reads of the ring go on, and the voice does not use the mirror yet.
-    StreamFile file{
-        .host = host_,
-        .stream = reader.host_stream,
-        .slot = &slot,
-        .size = reader.mp3_end,
-        .memory = slot.ring.last(slot.block_size),
-    };
-    // Broken tags can be small and many.
-    constexpr std::uint32_t max_tags = 64;
-    for (; reader.end_tags_seen < max_tags; ++reader.end_tags_seen) {
-        const std::uint64_t size =
-            std::min<std::uint64_t>(codec::mp3_tag_end_size, reader.mp3_end - start.audio);
-        const std::expected<std::string_view, Prepare> bytes =
-            reader.end_window.get(file, reader.mp3_end - size, static_cast<std::size_t>(size));
-        if (!bytes) {
-            return std::unexpected(bytes.error());
-        }
-        const std::uint64_t tag = codec::mp3_tag_after(*bytes);
-        if (tag == 0 || tag > reader.mp3_end - start.audio) {
-            break;
-        }
-        reader.mp3_end -= tag;
-        file.size = reader.mp3_end;
-    }
     return {};
 }
 
