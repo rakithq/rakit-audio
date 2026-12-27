@@ -707,9 +707,9 @@ frame in the file. It depends on the bit rate and on the loop how it finds one:
   points after the damage can differ from the same file in memory by the frames
   that are missing. When the damage is right before a place, the library sees it.
   It then counts the MP3 frames of a loop, and a start position is only near.
-- A stream with no audio gives a warning when it plays, and not at the load. A
-  file that does not start with a tag or an MP3 frame gives no warning, and its
-  audio must start in the first blocks.
+- A stream with no audio gives a warning when it plays, and not at the load. The
+  audio of a file that does not start with a tag or an MP3 frame must start in the
+  first blocks.
 
 ##### The count of an MP3 stream
 
@@ -754,7 +754,8 @@ file, the line and the column.
   cannot play.
 
 For a stream, the load only checks that the stream interface can open the
-file: a broken stream file plays no sound.
+file. A stream file with no known audio, and one that the game cannot read any
+more, ends its instance when it plays, with a warning that names the file.
 
 ## Changes while the game runs
 

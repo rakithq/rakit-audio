@@ -22,6 +22,9 @@ struct StreamFile {
     std::uint64_t size = 0;
     // Other memory than the ring, or empty.
     std::span<std::byte> memory;
+    // With `memory`: the first bytes of the file, which the ring has. The window
+    // does not read them again.
+    std::string_view front;
 };
 
 // A place where a decoder can go on: the byte of a packet and the frames to

@@ -218,6 +218,13 @@ MemoryStreams::~MemoryStreams() {
     }
 }
 
+void MemoryStreams::remove(std::string_view path) {
+    const std::scoped_lock lock(mutex_);
+    if (const auto found = files_.find(path); found != files_.end()) {
+        files_.erase(found);
+    }
+}
+
 void MemoryStreams::add(std::string path, std::string bytes) {
     const std::scoped_lock lock(mutex_);
     files_[std::move(path)] = std::make_shared<const std::string>(std::move(bytes));

@@ -35,13 +35,15 @@ at the next `rkau_context_update` and is heard at the next render after it.
 The callbacks of the game run on the game thread, inside a call of the
 context:
 
-- The file interface and the diagnostics callback run in a load and in
-  `rkau_file_changed`. The `release` function of the file interface also
-  runs when the library frees a file, for example in
-  `rkau_context_destroy`.
+- The file interface and the diagnostics callback run in a load, in
+  `rkau_file_play` and in `rkau_file_changed`. The diagnostics callback also
+  runs in `rkau_context_update`, for a stream that cannot play. The `release`
+  function of the file interface also runs when the library frees a file: in
+  `rkau_context_update` for a sound that nothing uses any more, and in
+  `rkau_context_destroy`. A play by path or a load is refused there.
 - The notification callback runs in `rkau_context_update`.
-- The stream interface runs in `rkau_event_file_load`, `rkau_file_changed`,
-  `rkau_context_update` and `rkau_context_destroy`.
+- The stream interface runs in `rkau_event_file_load`, `rkau_file_play`,
+  `rkau_file_changed`, `rkau_context_update` and `rkau_context_destroy`.
 
 Two exceptions run on the audio thread, in `rkau_context_render`: the clocks
 (`rkau_context_desc.clock` and the one of the debug tools) and the audio
@@ -88,7 +90,8 @@ The stream interface lets a game read stream files on its own thread for
 file reads, so that a slow disk does not stop the game thread:
 
 1. `open` and `close` run on the game thread, in `rkau_event_file_load`,
-   `rkau_file_changed`, `rkau_context_update` and `rkau_context_destroy`.
+   `rkau_file_play`, `rkau_file_changed`, `rkau_context_update` and
+   `rkau_context_destroy`.
    Open files fast.
 2. `read` runs on the game thread too. It gives the read to the file thread
    and returns `RKAU_OK` at once. The buffer of the read stays valid until

@@ -8,6 +8,7 @@
 #include "core/stream_places.hpp"
 #include "core/stream_ring.hpp"
 #include "core/stream_window.hpp"
+#include "core/voice_source.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -70,6 +71,21 @@ std::uint64_t Mp3Search::length() const noexcept {
     const std::uint64_t frames = total() * start_.header.frame_count;
     const codec::Mp3Silence silent = silence();
     return frames > 0 ? frames - silent.before - silent.after : 0;
+}
+
+FileLength Mp3Search::file_length() const noexcept {
+    const std::uint32_t sample_rate = start_.header.sample_rate;
+    if (const std::uint64_t frames = length(); frames > 0) {
+        return FileLength::make(FileLength::Kind::exact, static_cast<double>(frames), sample_rate);
+    }
+    if (start_.mean_size <= 0.0) {
+        return {};
+    }
+    const double packets = static_cast<double>(audio_size()) / start_.mean_size;
+    const codec::Mp3Silence silent = silence();
+    const double frames = (packets * static_cast<double>(start_.header.frame_count)) -
+                          static_cast<double>(silent.before + silent.after);
+    return FileLength::make(FileLength::Kind::estimate, std::max(frames, 0.0), sample_rate);
 }
 
 double Mp3Search::exact_size() const noexcept {
@@ -275,7 +291,12 @@ Mp3Search::find_start(const StreamFile& file, std::uint64_t frame,
         }
         decoder.restart();
     }
-    return walk(file, frame, decoder);
+    const std::expected<StreamPlace, Prepare> place = walk(file, frame, decoder);
+    if (!place && place.error() == Prepare::failed && offset_ >= data_end_) {
+        // All frames of the file are before the start.
+        return std::unexpected(Prepare::ended);
+    }
+    return place;
 }
 
 std::uint64_t Mp3Search::near_offset(std::uint64_t packet) const noexcept {

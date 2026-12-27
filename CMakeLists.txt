@@ -77,6 +77,7 @@ add_library(rakit_audio_core OBJECT
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/mp3_opening.cpp
     src/core/mp3_search.cpp
     src/core/music_player.cpp
     src/core/music_store.cpp
@@ -143,6 +144,7 @@ add_library(rakit_audio
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/event.cpp
+    src/capi/file.cpp
     src/capi/music.cpp
     src/capi/param.cpp
     src/capi/plugin.cpp

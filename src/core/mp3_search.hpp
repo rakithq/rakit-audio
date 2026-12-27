@@ -9,6 +9,7 @@
 #include "core/stream_places.hpp"
 #include "core/stream_ring.hpp"
 #include "core/stream_window.hpp"
+#include "core/voice_source.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,9 @@ class Mp3Search {
 
     // The frames of the sound, or 0 when only a count tells them.
     [[nodiscard]] std::uint64_t length() const noexcept;
+    // The length for the game: with no count, an estimate from the size of the
+    // audio and the bit rate of its first frames.
+    [[nodiscard]] FileLength file_length() const noexcept;
     // The frames of silence before the sound, in the first MP3 frames.
     [[nodiscard]] std::uint64_t silence_before() const noexcept { return silence().before; }
     // The encoder added silence at the end, and only a count tells where.
@@ -68,7 +72,8 @@ class Mp3Search {
          const codec::Mp3StreamDecoder& decoder) noexcept;
     // The same for the start of a play. With no exact place, it gives one near
     // the frame, from the table of the encoder or from the mean bit rate:
-    // start_is_exact() is false then.
+    // start_is_exact() is false then. Gives Prepare::ended when the file ends
+    // before the frame.
     [[nodiscard]] std::expected<StreamPlace, Prepare>
     find_start(const StreamFile& file, std::uint64_t frame,
                const codec::Mp3StreamDecoder& decoder) noexcept;

@@ -3,6 +3,8 @@
 // with a variable bit rate counts them, and the later plays use the result.
 #pragma once
 
+#include "codec/mp3_frames.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -51,7 +53,7 @@ class StreamPlaces {
         if (place.packet % step_ != 0) {
             return;
         }
-        const std::span<Entry> entries = entries_;
+        const std::span<codec::Mp3Place> entries = entries_;
         if (count_ == entries.size()) {
             count_ /= 2;
             step_ *= 2;
@@ -59,12 +61,7 @@ class StreamPlaces {
                 entries[index] = entries[index * 2];
             }
         }
-        constexpr std::uint64_t offset_mask = (std::uint64_t{1} << 48U) - 1;
-        constexpr std::uint64_t lead_mask = 0xFFFF;
-        Entry entry;
-        entry.offset = place.offset & offset_mask;
-        entry.lead = (place.offset - place.start) & lead_mask;
-        entries[count_] = entry;
+        entries[count_] = codec::Mp3Place::make(place.offset, place.offset - place.start);
         ++count_;
     }
     // The file has no more MP3 frames.
@@ -79,7 +76,7 @@ class StreamPlaces {
     [[nodiscard]] Place before(std::uint64_t packet) const noexcept {
         const auto index =
             static_cast<std::size_t>(std::min<std::uint64_t>(packet / step_, count_ - 1));
-        const Entry entry = std::span(entries_)[index];
+        const codec::Mp3Place entry = std::span(entries_)[index];
         const std::uint64_t offset = entry.offset;
         return {.packet = index * step_, .offset = offset, .start = offset - entry.lead};
     }
@@ -95,14 +92,10 @@ class StreamPlaces {
     void remove_user() noexcept { --users_; }
 
   private:
-    struct Entry {
-        std::uint64_t offset : 48 = 0;
-        std::uint64_t lead : 16 = 0;
-    };
     static constexpr std::size_t capacity = 512;
 
     // The places of the MP3 frames 0, step_, 2 * step_ and so on.
-    std::array<Entry, capacity> entries_{};
+    std::array<codec::Mp3Place, capacity> entries_{};
     std::size_t count_ = 0;
     std::uint64_t step_ = 1;
     std::uint64_t packets_ = 0;

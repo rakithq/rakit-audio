@@ -28,8 +28,8 @@ program.
 Click a control, or press its key. Tab and the arrow keys move the focus,
 and Enter and Space press the focused control. Esc quits.
 
-The page has two tabs, Sounds and Music. The key T changes the tab, and the
-keys of both tabs work on each of them.
+The page has three tabs, Sounds, Music and Files. The key T changes the tab, and
+the keys of all tabs work on each of them.
 
 ### The Sounds tab
 
@@ -74,6 +74,22 @@ A button of Rakit UI calls its function when it goes up, and a click can take
 the button, which comes when it goes down: `room.css` names it `beat_press`,
 and `room_play_ui_sound` plays no event for this name, but judges the press.
 
+### The Files tab
+
+![The Files tab](../../docs/images/sound-test-room-files.png)
+
+Drop a WAV, Ogg Vorbis or MP3 file on the window, on each of the tabs: the room
+plays it by its path, with no event file (`rkau_file_play`).
+
+| Part of the tour | Control | Key | What to hear and see |
+| --- | --- | --- | --- |
+| File by path | Play file / Stop file | F | The file plays from its start on the `music` bus. Before the first drop, it is `sounds/calm_melody.ogg` of the room. The other music stops. |
+| Position and length | (the bar) | | `rkau_instance_get_play_position` and `rkau_instance_get_length`. The text tells if the length is exact or an estimate, as for an MP3 stream with no header of its encoder. |
+| Load mode | Stream, Compressed, Decoded | | How the next play has the file in memory. The debug data shows the memory. |
+| Loop | Loop | R | The next play repeats the file, or the loop in it. |
+
+A file that cannot play shows its problem below the debug data.
+
 ## Hot reload
 
 For example, play the drone (O), then open `events.toml` next to the program,
@@ -117,21 +133,21 @@ room --auto
 room --screenshot FILE [STEP]...
 ```
 
-`--auto` runs a tour of all parts but hot reload on a timer for 19 seconds
+`--auto` runs a tour of all parts but hot reload on a timer for 20 seconds
 with no window, then stops. It fails on an error or a warning in a file, a
 file that it cannot read, a failed call, a dialog line that does not show
 all of its subtitles, a control of the tour that does not play its sounds, a
 volume range that does not set the player volume of its bus, a mono output
 with two different sides, a wrong section of the music, a card on the beat that
 is not perfect, a calibration that finds a wrong correction, a control under the
-calibration that works, or a key of the calibration that does not. The tests run
-it with the dummy audio driver of SDL3:
+calibration that works, a key of the calibration that does not, or a file by path
+with no exact length. The tests run it with the dummy audio driver of SDL3:
 `SDL_AUDIO_DRIVER=dummy room --auto`.
 
 `--screenshot` runs the steps with no window and saves the last frame to
 FILE (PNG when FILE ends in `.png`). The steps are `key K` (a key of the
-table, for example `key m`), `click X Y` (in CSS px) and `wait SECONDS` (of
-real time). For example:
+table, for example `key m`), `click X Y` (in CSS px), `wait SECONDS` (of real
+time) and `file PATH` (a sound file, as a drop on the window). For example:
 
 ```sh
 room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
@@ -147,6 +163,8 @@ room --screenshot room.png key m key w key o key h wait 2.5 key l wait 1.5
   and the values that the page shows.
 - `music_tab.c`, `music_tab.h`: the Music tab: the sections, the intensity, the
   lights, the card and the calibration.
+- `files_tab.c`, `files_tab.h`: the Files tab: a file by its path, with its
+  position and its length.
 - `music_tab_test.c`: a test of the Music tab with no audio device: it renders
   the sound and moves the clock itself, so each press is at an exact time.
 - `problems_test.c`: a test of the problems that the hot reload panel shows.

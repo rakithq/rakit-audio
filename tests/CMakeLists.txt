@@ -145,6 +145,7 @@ if(RAKIT_AUDIO_VORBIS)
     set(_capi_vorbis_sources
         capi/adpcm_tests.cpp
         capi/debug_tests.cpp
+        capi/file_play_vorbis_tests.cpp
         capi/load_mode_tests.cpp
         capi/mix_source_tests.cpp
         capi/music_vorbis_tests.cpp
@@ -158,6 +159,7 @@ endif()
 set(_capi_mp3_sources capi/no_mp3_tests.cpp)
 if(RAKIT_AUDIO_MP3)
     set(_capi_mp3_sources
+        capi/file_play_mp3_tests.cpp
         capi/mp3_damage_tests.cpp
         capi/mp3_stream_tests.cpp
         capi/mp3_tests.cpp)
@@ -172,7 +174,9 @@ rakit_add_test(rakit_audio_capi_tests
         plugins/bit_crusher.c
         plugins/raw_pcm.c
         capi/event_tests.cpp
+        capi/file_play_tests.cpp
         capi/instance_tests.cpp
+        capi/length_tests.cpp
         capi/loop_ending_tests.cpp
         capi/stream_ending_tests.cpp
         capi/loop_point_tests.cpp
@@ -359,7 +363,8 @@ if(RAKIT_AUDIO_VORBIS AND RAKIT_AUDIO_MP3)
     target_link_libraries(rakit_audio_sound_fuzz PUBLIC rakit_audio_core rakit_audio_test_host)
     rakit_add_test(rakit_audio_fuzz_tests
         SOURCES fuzz/fuzz_tests.cpp
-        LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav)
+        LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav
+        SHARDS 8)
     target_compile_definitions(rakit_audio_fuzz_tests PRIVATE
         RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
         RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)

@@ -109,6 +109,8 @@ The options for the exact places of a variable bit rate:
 12. A stream that starts as an MP3 file and has no audio, or that has too little
     memory for the decoder, ends with a warning that names the file. A stream of
     another format ends with no warning, as before.
+    ([ADR 0031](0031-files-by-path-and-the-length-of-a-sound.md) changes this:
+    each stream that cannot play gives a warning.)
 13. The decoder and the counter of the frames take bytes in order. They do not
     need the size of the file or the length of the sound. So a later interface for
     a stream with no end can use them.

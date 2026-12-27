@@ -41,6 +41,23 @@ static int hear_sound(rkau_context* context) {
     return 0;
 }
 
+/* doc-part: length */
+/* Shows the time of a sound that plays, for example "12.5 of 180.0 s". */
+static void print_time(rkau_context* context, rkau_instance instance) {
+    double position = 0.0;
+    double length = 0.0;
+    rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
+    check(rkau_instance_get_play_position(context, instance, &position), "position");
+    check(rkau_instance_get_length(context, instance, &length, &kind), "length");
+    if (kind == RKAU_LENGTH_UNKNOWN) {
+        printf("%.1f s\n", position);
+    } else {
+        const char* about = kind == RKAU_LENGTH_ESTIMATE ? "about " : "";
+        printf("%.1f of %s%.1f s\n", position, about, length);
+    }
+}
+/* doc-part-end */
+
 int main(int argc, char** argv) {
     const char* folder = argc > 1 ? argv[1] : ".";
     rkau_context_desc desc;
@@ -67,9 +84,32 @@ int main(int argc, char** argv) {
     rkau_event_id music = 0;
     check(rkau_event_file_load(context, "streamed_music.toml", 19), "rkau_event_file_load");
     check(rkau_event_find(context, "music", 5, &music), "rkau_event_find");
-    check(rkau_event_play(context, music, NULL), "rkau_event_play");
+    rkau_instance music_sound = 0;
+    check(rkau_event_play(context, music, &music_sound), "rkau_event_play");
     if (hear_sound(context)) {
         printf("the music plays\n");
+    } else {
+        ++problems;
+    }
+
+    /* The same file by its path, with no event. */
+    check(rkau_instance_stop(context, music_sound, 0.0f), "rkau_instance_stop");
+    check(rkau_context_update(context, 1.0f / 60.0f), "rkau_context_update");
+    /* doc-part: play-file */
+    /* A file that the player chose: a stream on the master bus. */
+    const char* path = "sounds/music.wav";
+    rkau_file_play_desc play;
+    memset(&play, 0, sizeof(play));
+    play.struct_size = sizeof(play);
+    play.path = path;
+    play.path_length = strlen(path);
+    play.volume_db = -3.0f;
+    play.fade_in_seconds = 0.5f;
+    rkau_instance song = 0;
+    check(rkau_file_play(context, &play, &song), "rkau_file_play");
+    /* doc-part-end */
+    if (hear_sound(context)) {
+        print_time(context, song);
     } else {
         ++problems;
     }
