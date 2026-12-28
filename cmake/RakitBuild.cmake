@@ -141,6 +141,32 @@ function(rakit_add_heap_check name)
     endif()
 endfunction()
 
+# Adds a test that the object files of the targets have no symbol that matches
+# the regular expression REGEX. With EXPECT_SYMBOLS, the test passes when they
+# have one: it shows that the check can fail. There is no check with MSVC, which
+# has no nm.
+#   rakit_add_symbol_check(<name> TARGETS <targets...> REGEX <regex> [EXPECT_SYMBOLS])
+function(rakit_add_symbol_check name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "EXPECT_SYMBOLS" "REGEX" "TARGETS")
+    if(MSVC OR NOT CMAKE_NM)
+        message(STATUS "${name}: no nm, so there is no symbol check")
+        return()
+    endif()
+    set(objects "")
+    foreach(target IN LISTS arg_TARGETS)
+        list(APPEND objects "$<JOIN:$<TARGET_OBJECTS:${target}>,|>")
+    endforeach()
+    list(JOIN objects "|" objects)
+    add_test(NAME ${name}
+        COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DOBJECTS=${objects}"
+            "-DREGEX=${arg_REGEX}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RakitSymbolCheck.cmake")
+    if(arg_EXPECT_SYMBOLS)
+        set_tests_properties(${name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "the code has these symbols:")
+    endif()
+endfunction()
+
 # Adds a test program that uses the Rakit test runner and registers it with
 # CTest.
 #   rakit_add_test(<name> SOURCES <files...> LIBRARIES <targets...> [SHARDS <count>])

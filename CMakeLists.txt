@@ -29,15 +29,21 @@ option(RAKIT_AUDIO_BUILD_FUZZER "Build the libFuzzer program of the decoders (Cl
 # The build options of the library (src/rkau_build_options.h). CMake gives each
 # one to the compiler as RKAU_CMAKE_<NAME>.
 option(RAKIT_AUDIO_VORBIS "Build the Ogg Vorbis decoder (stb_vorbis)" ON)
+option(RAKIT_AUDIO_MP3 "Build the MP3 decoder (minimp3)" ON)
 option(RAKIT_AUDIO_SIMD "Build the mixer loops with SIMD instructions too" ON)
 set(RAKIT_AUDIO_BUILD_OPTIONS
     RKAU_CMAKE_VORBIS=$<BOOL:${RAKIT_AUDIO_VORBIS}>
+    RKAU_CMAKE_MP3=$<BOOL:${RAKIT_AUDIO_MP3}>
     RKAU_CMAKE_SIMD=$<BOOL:${RAKIT_AUDIO_SIMD}>)
 # The sound test room plays Ogg Vorbis files, and the fuzzer starts from Ogg
-# Vorbis files too.
+# Vorbis and MP3 files.
 if(NOT RAKIT_AUDIO_VORBIS AND (RAKIT_AUDIO_BUILD_ROOM OR RAKIT_AUDIO_BUILD_FUZZER))
     message(FATAL_ERROR "RAKIT_AUDIO_BUILD_ROOM and RAKIT_AUDIO_BUILD_FUZZER need the Ogg Vorbis "
         "decoder: set RAKIT_AUDIO_VORBIS to ON")
+endif()
+if(NOT RAKIT_AUDIO_MP3 AND RAKIT_AUDIO_BUILD_FUZZER)
+    message(FATAL_ERROR
+        "RAKIT_AUDIO_BUILD_FUZZER needs the MP3 decoder: set RAKIT_AUDIO_MP3 to ON")
 endif()
 if(RAKIT_AUDIO_BUILD_FUZZER)
     # Coverage marks in all code, so that libFuzzer sees which paths a file
@@ -50,6 +56,10 @@ endif()
 add_library(rakit_audio_core OBJECT
     src/codec/file_loop.cpp
     src/codec/ima_adpcm.cpp
+    src/codec/mp3_dec.c
+    src/codec/mp3_file.cpp
+    src/codec/mp3_frames.cpp
+    src/codec/mp3_stream.cpp
     src/codec/vorbis.cpp
     src/codec/vorbis_file.cpp
     src/codec/vorbis_stb.c
@@ -67,6 +77,8 @@ add_library(rakit_audio_core OBJECT
     src/core/ducking.cpp
     src/core/effects.cpp
     src/core/event_store.cpp
+    src/core/mp3_opening.cpp
+    src/core/mp3_search.cpp
     src/core/music_player.cpp
     src/core/music_store.cpp
     src/core/music_timeline.cpp
@@ -84,6 +96,7 @@ add_library(rakit_audio_core OBJECT
     src/core/mix_names.cpp
     src/core/mixer.cpp
     src/core/reverb.cpp
+    src/core/ring_cursor.cpp
     src/core/snapshots.cpp
     src/core/source_pool.cpp
     src/core/stream_window.cpp
@@ -120,6 +133,10 @@ if("undefined" IN_LIST RAKIT_SANITIZE)
 endif()
 set_source_files_properties(src/codec/vorbis_stb.c PROPERTIES
     COMPILE_OPTIONS "${_vorbis_stb_options}")
+# The build of the third-party MP3 decoder (third_party/minimp3) gets no
+# warnings too, and all checks of the sanitizers.
+set_source_files_properties(src/codec/mp3_dec.c PROPERTIES
+    COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>")
 
 # The public library: the stable C API over the core.
 add_library(rakit_audio
@@ -127,6 +144,7 @@ add_library(rakit_audio
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/event.cpp
+    src/capi/file.cpp
     src/capi/music.cpp
     src/capi/param.cpp
     src/capi/plugin.cpp
@@ -140,22 +158,28 @@ target_include_directories(rakit_audio PRIVATE src)
 target_compile_definitions(rakit_audio PRIVATE ${RAKIT_AUDIO_BUILD_OPTIONS})
 rakit_configure_library(rakit_audio PREFIX RKAU VERSION ${PROJECT_VERSION})
 
-# Desktop helpers: the WAV writer for offline renders. The only module that
-# calls the operating system, so it is a library of its own. The generic file
-# code comes from the desktop family files
+# Desktop helpers: files, streams, the file watch, the clock and the WAV writer
+# for offline renders. The only module that calls the operating system, so it is
+# a library of its own. The generic file code comes from the desktop family files
 # (docs/adr/0021-desktop-helpers-as-family-files.md).
 add_library(rakit_audio_desktop
     src/desktop/clock.cpp
     src/desktop/file_system.cpp
     src/desktop/files.cpp
     src/desktop/native_path.cpp
+    src/desktop/read_thread.cpp
+    src/desktop/stream_file.cpp
+    src/desktop/streams.cpp
+    src/desktop/thread.cpp
     src/desktop/watch.cpp
     src/desktop/watch_list.cpp
     src/desktop/wav_writer.cpp)
 add_library(rakit::audio_desktop ALIAS rakit_audio_desktop)
 target_include_directories(rakit_audio_desktop PRIVATE src)
 rakit_configure_library(rakit_audio_desktop PREFIX RKAU_DESKTOP VERSION ${PROJECT_VERSION})
-target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio)
+# The desktop streams have a read thread.
+find_package(Threads REQUIRED)
+target_link_libraries(rakit_audio_desktop PUBLIC rakit_audio PRIVATE Threads::Threads)
 
 # SDL3 backend adapter: plays the output of a context on the default audio
 # device of SDL3. A library of its own, so that the core does not depend on

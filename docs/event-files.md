@@ -262,6 +262,8 @@ The sound file can have the loop points itself. The event then needs only
 - an Ogg Vorbis file: its comments `LOOPSTART` with `LOOPLENGTH` or `LOOPEND`,
   in frames.
 
+An MP3 file has no loop points of its own: use the keys of the event.
+
 The keys of the event win over the loop points of the file. They apply to all
 variants of the event, so variants with different loops must have them in their
 files.
@@ -325,7 +327,8 @@ blocks of `stream_block_size` bytes (`rkau_context_desc`). With `now`, it also
 takes 8 bytes for each frame of `loop_exit_fade` at 48 kHz: 4 KB for the
 default, and 375 KB for one second. An event with a `loop_start` and no
 `loop_end` takes none
-([adr/0025-loop-ending.md](adr/0025-loop-ending.md)).
+([adr/0025-loop-ending.md](adr/0025-loop-ending.md)). Each looped stream sound
+also takes about 4 KB for the places of the MP3 frames of an [MP3 file](#mp3-streams).
 
 ### `priority`, `max_instances` and `at_limit`
 
@@ -352,8 +355,8 @@ what a play at the limit does:
 How the sound files of the event come into memory:
 
 - `compressed`: the file stays in memory, and decodes while it plays. An Ogg
-  Vorbis file then uses one decoder of `rkau_context_desc.max_decoders`
-  while it has a voice. A PCM or float WAV file decodes at the load, and an
+  Vorbis or MP3 file then uses one decoder of
+  `rkau_context_desc.max_decoders` while it has a voice. A PCM or float WAV file decodes at the load, and an
   IMA ADPCM WAV file decodes while it plays with no decoder.
 - `decoded`: the file decodes at the load. This uses the most memory and the
   least time while it plays.
@@ -361,7 +364,8 @@ How the sound files of the event come into memory:
   game (`rkau_context_desc.streams`) while it plays. Use it for music and
   long sounds. A stream always has a voice, and starts when its first blocks
   are read. With no stream interface, the file loads with `compressed`, with
-  a warning.
+  a warning. An MP3 file with a variable bit rate has some limits as a stream:
+  see [MP3 streams](#mp3-streams).
 
 One file with two load modes loads twice.
 
@@ -635,10 +639,96 @@ frames per second:
   64 KB, so no large cover image). A build without the Ogg Vorbis decoder
   (the CMake option `RAKIT_AUDIO_VORBIS=OFF`) cannot decode it: its load
   gives the same warning as a file of no known format.
+- An MP3 file: see [MP3 files](#mp3-files).
 - A file of a decoder plug-in ([plug-ins](plugins.md)).
 
 The library changes the sample rate of each sound to the rate of the
 context while it plays.
+
+### MP3 files
+
+An MP3 file has Layer III audio of MPEG 1, 2 or 2.5, with a constant or a
+variable bit rate, in mono, stereo or joint stereo. The library finds the format
+from the content of the file, not from its name. It cannot play Layer I and
+Layer II files, and files in free format (their frames do not tell the bit
+rate). A build without the MP3 decoder (the CMake option `RAKIT_AUDIO_MP3=OFF`)
+gives the same warning as for a file of no known format.
+
+- **Prefer Ogg Vorbis for music that loops.** An MP3 encoder adds silence at the
+  start and at the end of the sound. LAME and FFmpeg write the length of this
+  silence into the file, and the library removes it: the sound then has exactly
+  the frames of its source, and a loop has no gap. A file from another encoder
+  can keep the silence, and then a loop has a gap. An Ogg Vorbis file never has
+  this problem, and it can have its loop points itself.
+- **Tags** (ID3v1, ID3v2, APE) can have any size, also with a large cover
+  picture. They stay in memory with the file in the mode `compressed`, so remove
+  a picture that the game does not need. A stream does not read a large tag: it
+  goes on after it.
+- **A damaged part** of a file is left out: the sound goes on with the next good
+  MP3 frame, and the file is shorter. A frame with another sample rate or channel
+  count than the first one is damage too. A file with no MP3 frame gives a
+  warning.
+- **The stack:** each decoder call uses about 17 KB of the stack of the audio
+  thread. Most systems give an audio thread much more. A game that makes this
+  thread itself must give it enough.
+
+#### MP3 streams
+
+With the load mode `stream`, the library does not know the place of each MP3
+frame in the file. It depends on the bit rate and on the loop how it finds one:
+
+| MP3 stream | Start position | Loop points, bars of music | First play |
+| --- | --- | --- | --- |
+| constant bit rate, with the header of LAME or FFmpeg | exact | exact | starts at once |
+| constant bit rate, no header or a cut file, `loop = true` or a layer of music | exact | exact | [counts the MP3 frames first](#the-count-of-an-mp3-stream) |
+| constant bit rate, no header or a cut file, no loop | exact | no loop | starts at once |
+| variable bit rate, `loop = true` or a layer of music | exact | exact | [counts the MP3 frames first](#the-count-of-an-mp3-stream) |
+| variable bit rate, no loop | **near the position** | no loop | starts at once |
+
+- **A near start position** can be wrong by more than one second in a song of
+  four minutes. The sound has no click there, and it plays to the end of the file.
+  With the silence that the encoder added at the end, it can be up to 0.1 seconds
+  longer. `rkau_instance_get_play_position` counts from the position that the game
+  asked for. When the position must be exact, use a constant bit rate, Ogg
+  Vorbis, or the load mode `compressed`.
+- **When the first frames are much larger than the others** and the file has no
+  header of LAME or FFmpeg, the calculated place can come after the end of the
+  file. The library then reads the file from its start to find the position, so
+  the play starts late. For the same reason, a start position after the end of a
+  file with no header reads the whole file before the play ends.
+- **Some MP3 files in one file** (joined, each with its header) play as one
+  sound. Only the first header counts, so a start position in the other parts is
+  near when their bit rate is about the same.
+- **Files joined from parts with different bit rates** can look like one bit
+  rate at their start. A loop is exact, because it counts. A start position with
+  no loop can then be wrong.
+- **Damage and a constant bit rate:** the places of a damaged file come from its
+  bit rate, as if no MP3 frame was missing. So a start position and the loop
+  points after the damage can differ from the same file in memory by the frames
+  that are missing. When the damage is right before a place, the library sees it.
+  It then counts the MP3 frames of a loop, and a start position is only near.
+- A stream with no audio gives a warning when it plays, and not at the load. The
+  audio of a file that does not start with a tag or an MP3 frame must start in the
+  first blocks.
+
+##### The count of an MP3 stream
+
+The library counts the MP3 frames: it reads the file from its start to the end of
+the loop, so the first play of the sound starts late. It is about half a second
+for a loop of four minutes at 128 kbit/s, with 60 updates for each second and the
+default size of the blocks. A slow disk makes it longer. The sound keeps the
+places, so the next plays start at once. A change of the file or of the event file
+starts a new count.
+
+A loop of the whole file, with no loop points and no start position, needs no
+count when the header of LAME or FFmpeg tells the length of the sound.
+
+For music that must start on time, use a constant bit rate with the header of
+LAME or FFmpeg, or Ogg Vorbis. Or play the event once with no volume before the
+game needs it.
+
+[adr/0028-minimp3-for-mp3.md](adr/0028-minimp3-for-mp3.md) and
+[adr/0030-mp3-streams.md](adr/0030-mp3-streams.md) have the reasons.
 
 ### Markers
 
@@ -664,7 +754,8 @@ file, the line and the column.
   cannot play.
 
 For a stream, the load only checks that the stream interface can open the
-file: a broken stream file plays no sound.
+file. A stream file with no known audio, and one that the game cannot read any
+more, ends its instance when it plays, with a warning that names the file.
 
 ## Changes while the game runs
 

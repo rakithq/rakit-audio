@@ -68,10 +68,6 @@ bool is_stream(const Instance& instance) noexcept {
     return instance.source.stream != SourceTicket::none;
 }
 
-bool is_music(const Instance& instance) noexcept {
-    return instance.start.music.group != 0;
-}
-
 // True for an instance that has a real voice for its whole life. A stream
 // would have to read its file again after a time with no voice, and the
 // layers of the music must stay together.
@@ -619,6 +615,14 @@ std::expected<double, Error> InstancePool::play_position(std::uint64_t handle) n
     });
 }
 
+std::expected<FileLength, Error> InstancePool::length(std::uint64_t handle) noexcept {
+    return find(handle).transform([this](const Instance* instance) noexcept {
+        const SoundData* const sound = instance->start.voice.sound;
+        // An event with no sound that can play still gives an instance.
+        return sound != nullptr ? sources_->length(instance->source, *sound) : FileLength();
+    });
+}
+
 double InstancePool::play_position_at(std::uint32_t index) const noexcept {
     const Instance& instance = instances_[index];
     if (!instance.start_sent) {
@@ -701,7 +705,7 @@ InstancePool::RankCounts InstancePool::rank_instances(std::span<const float> bus
 void InstancePool::choose_voices(std::span<const float> bus_gains) noexcept {
     const RankCounts counts = rank_instances(bus_gains);
     const std::span<VoiceRank> ranks = ranks_.first(counts.all);
-    // The Vorbis files that get no reader memory stay virtual. The other
+    // The files with a decoder that get no reader memory stay virtual. The other
     // ones compete with all instances for the voices: so a voice goes to the
     // next instance in the order that can use it.
     const std::size_t readers =
@@ -932,7 +936,7 @@ InstancePool::PendingStep InstancePool::send_make_real(std::uint32_t index) noex
     // For the next time that it is virtual: the new pitch can come in the
     // same update as the voice.
     voices_[index].virtual_step.store(step_of(instance), std::memory_order_relaxed);
-    // Only a Vorbis file and a file of a decoder plug-in have reader memory.
+    // Only a file with a decoder has reader memory.
     const bool keeps_reader =
         !needs_decoder(plan.sound->kind) || instance.source.decoder != SourceTicket::none;
     if (!take_decoder(instance)) {

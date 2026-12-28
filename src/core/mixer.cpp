@@ -1233,7 +1233,7 @@ void Mixer::mix_source(VoiceSlot& slot, const VoiceTarget& target, std::size_t s
         voice.behind = end_frame - advance;
         voice.position = end & position_fraction_mask;
         if (late) {
-            underrun(voice);
+            underrun(voice, read);
             skip_frames(slot, target.frames - done);
             return;
         }
@@ -1263,8 +1263,8 @@ bool Mixer::moved_enough(const Voice& voice, std::uint32_t reads, std::uint32_t 
     return voice.group != 0 && reads >= 2 + (moved / SourceBuffer::max_advance);
 }
 
-void Mixer::underrun(Voice& voice) noexcept {
-    if (!voice.late) {
+void Mixer::underrun(Voice& voice, const SourceRead& read) noexcept {
+    if (!voice.late && !read.damaged) {
         voice.late = true;
         underruns_.fetch_add(1, std::memory_order_relaxed);
     }

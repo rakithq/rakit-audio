@@ -22,7 +22,9 @@
 #include "core/source_pool.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ring.hpp"
+#include "core/voice_source.hpp"
 #include "data/mix_reader.hpp"
+#include "data/sound_keys.hpp"
 #include "rakit_audio.h"
 
 #include <array>
@@ -60,6 +62,19 @@ struct ContextSettings {
     double speed_of_sound = static_cast<double>(RKAU_DEFAULT_SPEED_OF_SOUND);
     // The clock for the beat of the music, or one with no function.
     rkau_clock clock{};
+};
+
+// A play of a file by its path (rkau_file_play_desc), after the C API layer
+// checked it.
+struct FilePlay {
+    std::string_view path;
+    data::LoadMode mode = data::LoadMode::stream;
+    // A bus id, or 0 for the master bus.
+    std::uint32_t bus = 0;
+    double volume_db = 0.0;
+    bool loop = false;
+    double fade_in_seconds = 0.0;
+    double start_seconds = 0.0;
 };
 
 // The fixed-size memory of a context, from the host allocator.
@@ -120,8 +135,8 @@ class Context {
 
     // The memory source of the context.
     [[nodiscard]] const HostAllocator& allocator() const noexcept { return allocator_; }
-    // True during load_event_file(), load_mix() and reload_file(), so also in
-    // their diagnostics callback.
+    // True during load_event_file(), load_mix(), reload_file() and play_file(),
+    // so also in their diagnostics callback.
     [[nodiscard]] bool is_loading() const noexcept { return loading_; }
     // True while the host has a stream read that it did not complete: the
     // context cannot be destroyed then.
@@ -169,7 +184,7 @@ class Context {
         std::uint64_t handle = 0;
         InstanceState state = InstanceState::ended;
         // The event and its name. For a layer of the music, 0 and the name of
-        // the piece.
+        // the piece. For a file by its path, 0 and the path.
         std::uint32_t event = 0;
         std::string_view event_name;
         // The bus id, and its name.
@@ -243,6 +258,14 @@ class Context {
     // (rkau_event_play_at).
     [[nodiscard]] std::expected<std::uint64_t, Error> play_event(std::uint32_t event,
                                                                  double start_seconds) noexcept;
+    // Game thread: plays a file by its path (rkau_file_play).
+    [[nodiscard]] std::expected<std::uint64_t, Error> play_file(const FilePlay& play) noexcept;
+    // Game thread: the length of the sound of an instance
+    // (rkau_instance_get_length).
+    [[nodiscard]] std::expected<FileLength, Error>
+    instance_length(std::uint64_t instance) noexcept {
+        return instances_.length(instance);
+    }
     [[nodiscard]] std::expected<double, Error>
     instance_play_position(std::uint64_t instance) noexcept {
         return instances_.play_position(instance);
@@ -404,7 +427,8 @@ class Context {
     // Loads the mix file again, and moves the events and the instances to
     // their buses in it.
     [[nodiscard]] std::expected<void, Error> reload_mix() noexcept;
-    // True for an instance of an event, and false for a layer of the music.
+    // True for an instance of an event, and false for a layer of the music and
+    // for a file by its path.
     [[nodiscard]] static bool has_event(const Instance& instance) noexcept {
         return instance.start.rules.event != 0;
     }

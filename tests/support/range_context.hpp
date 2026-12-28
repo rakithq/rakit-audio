@@ -8,6 +8,7 @@
 #include "test_host.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -20,9 +21,9 @@ namespace rakit::test {
 // The fade in of a sound that starts in the middle: 5 ms at 48 kHz.
 constexpr std::size_t start_fade_frames = 240;
 
-// A context at 48 kHz in stereo with the events "sound", which plays one
-// sound file with the settings of the test, and "whole", which plays the same
-// file decoded, from its start and with no loop.
+// A context in stereo, at 48 kHz or at the rate of the test, with the events "sound", which plays
+// one sound file with the settings of the test, and "whole", which plays the same file decoded,
+// from its start and with no loop.
 class RangeContext {
   public:
     // `name` is the name of the sound file, and `settings` has lines of the
@@ -31,7 +32,7 @@ class RangeContext {
     template <class Prepare, class Opened>
     RangeContext(const std::string& name, const std::string& bytes, std::string_view settings,
                  const Prepare& prepare, const Opened& opened)
-        : context(create(host, prepare)), load_result(load(name, bytes, settings, opened)) {}
+        : context(create(host, rate, prepare)), load_result(load(name, bytes, settings, opened)) {}
     RangeContext(const std::string& name, const std::string& bytes, std::string_view settings)
         : RangeContext(name, bytes, settings, [](rkau_context_desc&) {}, [](rkau_context*) {}) {}
     ~RangeContext() {
@@ -70,6 +71,16 @@ class RangeContext {
         for (int count = 0; count < updates; ++count) {
             update();
         }
+    }
+
+    // The time of the frame `frame`.
+    [[nodiscard]] double seconds(std::size_t frame) const {
+        return static_cast<double>(frame) / rate;
+    }
+
+    // The fade in of a sound that starts in the middle.
+    [[nodiscard]] std::size_t fade_frames() const {
+        return static_cast<std::size_t>(std::lround(rate / 200.0));
     }
 
     // One update, after the reads of the last one are done.
@@ -120,15 +131,17 @@ class RangeContext {
     // The host completes the reads of the context, which are no part of what a
     // test sees.
     mutable TestHost host;
+    double rate = 0.0;
     rkau_context* context = nullptr;
     rkau_result load_result = RKAU_ERROR_INVALID_ARGUMENT;
 
   private:
-    static rkau_context* create(TestHost& host,
+    static rkau_context* create(TestHost& host, double& rate,
                                 const std::function<void(rkau_context_desc&)>& prepare) {
         rkau_context* made = nullptr;
         rkau_context_desc desc = host.context_desc();
         prepare(desc);
+        rate = desc.sample_rate;
         rkau_context_create(&desc, &made);
         return made;
     }
@@ -160,15 +173,15 @@ constexpr float range_tolerance = 1e-6F;
 // silence after the end of the file, and with the fade in of a start in the
 // middle.
 inline std::vector<float> played_part(const std::vector<float>& whole, std::size_t first,
-                                      std::size_t frames, const PlayedLoop& loop = {}) {
+                                      std::size_t frames, const PlayedLoop& loop,
+                                      std::size_t fade_frames) {
     std::vector<float> samples;
     samples.reserve(frames * 2);
     std::size_t frame = first;
     for (std::size_t count = 0; count < frames; ++count) {
-        const float fade =
-            first > 0 && count < start_fade_frames
-                ? static_cast<float>(count + 1) / static_cast<float>(start_fade_frames)
-                : 1.0F;
+        const float fade = first > 0 && count < fade_frames
+                               ? static_cast<float>(count + 1) / static_cast<float>(fade_frames)
+                               : 1.0F;
         const bool inside = (frame * 2) + 1 < whole.size();
         samples.push_back(inside ? whole[frame * 2] * fade : 0.0F);
         samples.push_back(inside ? whole[(frame * 2) + 1] * fade : 0.0F);
@@ -178,6 +191,11 @@ inline std::vector<float> played_part(const std::vector<float>& whole, std::size
         }
     }
     return samples;
+}
+// The same with the fade in at 48 kHz.
+inline std::vector<float> played_part(const std::vector<float>& whole, std::size_t first,
+                                      std::size_t frames, const PlayedLoop& loop = {}) {
+    return played_part(whole, first, frames, loop, start_fade_frames);
 }
 
 // The settings of a loop between two frames.
@@ -193,9 +211,10 @@ inline void check_starts(const RangeContext& range, const std::vector<std::size_
     REQUIRE(range.ok());
     const std::vector<float> whole = range.whole(file_frames);
     for (const std::size_t start : starts) {
-        const rkau_instance instance = range.play_at(static_cast<double>(start) / 48000.0);
+        const rkau_instance instance = range.play_at(range.seconds(start));
         const std::size_t frames = file_frames - start + 512;
-        CHECK(max_difference(range.render(frames), played_part(whole, start, frames)) <
+        CHECK(max_difference(range.render(frames),
+                             played_part(whole, start, frames, {}, range.fade_frames())) <
               range_tolerance);
         CHECK(range.state(instance) == RKAU_INSTANCE_STATE_ENDED);
     }
@@ -219,8 +238,9 @@ inline void check_loop(const RangeContext& range, const PlayedLoop& loop, std::s
     for (const std::size_t start : starts) {
         const std::size_t first =
             start < loop.end ? start : loop.start + ((start - loop.start) % length);
-        const rkau_instance instance = range.play_at(static_cast<double>(start) / 48000.0);
-        CHECK(max_difference(range.render(frames), played_part(whole, first, frames, loop)) <
+        const rkau_instance instance = range.play_at(range.seconds(start));
+        CHECK(max_difference(range.render(frames),
+                             played_part(whole, first, frames, loop, range.fade_frames())) <
               range_tolerance);
         CHECK(range.state(instance) == RKAU_INSTANCE_STATE_PLAYING);
         CHECK(rkau_instance_stop(range.context, instance, 0.0F) == RKAU_OK);
@@ -229,7 +249,7 @@ inline void check_loop(const RangeContext& range, const PlayedLoop& loop, std::s
     }
     if (loop.end < file_frames) {
         check_starts(range, {loop.end, (loop.end + file_frames) / 2, file_frames - 1}, file_frames);
-        const rkau_instance late = range.play_at(static_cast<double>(file_frames) / 48000.0);
+        const rkau_instance late = range.play_at(range.seconds(file_frames));
         CHECK(range.state(late) == RKAU_INSTANCE_STATE_ENDED);
     }
 }

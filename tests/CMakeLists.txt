@@ -107,6 +107,18 @@ add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
 rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
     EXPECT_HEAP_CALLS)
 
+# A build without the MP3 decoder has no code of it. In the other builds, the
+# same check must find the code.
+if(RAKIT_AUDIO_MP3)
+    set(_mp3_symbols EXPECT_SYMBOLS)
+else()
+    set(_mp3_symbols "")
+endif()
+rakit_add_symbol_check(rakit_audio_mp3_symbol_check
+    TARGETS rakit_audio rakit_audio_core
+    REGEX "mp3dec_|L3_|audio_mp3_"
+    ${_mp3_symbols})
+
 # Headless test host: the host side of the C API (counting allocator, files
 # from memory, diagnostics recorder).
 find_package(Threads REQUIRED)
@@ -133,6 +145,7 @@ if(RAKIT_AUDIO_VORBIS)
     set(_capi_vorbis_sources
         capi/adpcm_tests.cpp
         capi/debug_tests.cpp
+        capi/file_play_vorbis_tests.cpp
         capi/load_mode_tests.cpp
         capi/mix_source_tests.cpp
         capi/music_vorbis_tests.cpp
@@ -141,6 +154,15 @@ if(RAKIT_AUDIO_VORBIS)
         capi/stream_tests.cpp
         capi/virtual_voice_tests.cpp
         capi/vorbis_range_tests.cpp)
+endif()
+# The same for a build with RAKIT_AUDIO_MP3=OFF.
+set(_capi_mp3_sources capi/no_mp3_tests.cpp)
+if(RAKIT_AUDIO_MP3)
+    set(_capi_mp3_sources
+        capi/file_play_mp3_tests.cpp
+        capi/mp3_damage_tests.cpp
+        capi/mp3_stream_tests.cpp
+        capi/mp3_tests.cpp)
 endif()
 rakit_add_test(rakit_audio_capi_tests
     SOURCES
@@ -152,7 +174,9 @@ rakit_add_test(rakit_audio_capi_tests
         plugins/bit_crusher.c
         plugins/raw_pcm.c
         capi/event_tests.cpp
+        capi/file_play_tests.cpp
         capi/instance_tests.cpp
+        capi/length_tests.cpp
         capi/loop_ending_tests.cpp
         capi/stream_ending_tests.cpp
         capi/loop_point_tests.cpp
@@ -183,27 +207,32 @@ rakit_add_test(rakit_audio_capi_tests
         capi/variant_tests.cpp
         capi/version_tests.cpp
         ${_capi_vorbis_sources}
+        ${_capi_mp3_sources}
     LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav rakit_test_new_counter
     SHARDS 8)
 # The bits that rkau_get_build_options() must give for the CMake options of
 # this build.
+set(_build_options 0U)
 if(RAKIT_AUDIO_VORBIS)
-    set(_build_options RKAU_BUILD_OPTION_VORBIS)
-else()
-    set(_build_options 0U)
+    string(APPEND _build_options "|RKAU_BUILD_OPTION_VORBIS")
+endif()
+if(RAKIT_AUDIO_MP3)
+    string(APPEND _build_options "|RKAU_BUILD_OPTION_MP3")
 endif()
 target_compile_definitions(rakit_audio_capi_tests PRIVATE
     RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
-    RAKIT_TEST_BUILD_OPTIONS=${_build_options})
+    "RAKIT_TEST_BUILD_OPTIONS=(${_build_options})")
 target_include_directories(rakit_audio_capi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
 
-# The stress test of the two thread roles. CI runs it with ThreadSanitizer
-# too (the ci-tsan preset builds and runs only this test). It plays Ogg Vorbis
-# sounds, so a build without the decoder leaves it out.
+# The stress test of the two thread roles, and of the read thread of the
+# desktop streams. CI runs it with ThreadSanitizer too (the ci-tsan preset
+# builds and runs only this test). It plays Ogg Vorbis sounds, so a build
+# without the decoder leaves it out.
 if(RAKIT_AUDIO_VORBIS)
     rakit_add_test(rakit_audio_thread_tests
-        SOURCES capi/thread_tests.cpp
-        LIBRARIES rakit::audio rakit_audio_test_host rakit_audio_golden_wav Threads::Threads)
+        SOURCES capi/thread_tests.cpp desktop/streams_stress_tests.cpp
+        LIBRARIES rakit::audio rakit::audio_desktop rakit_audio_test_host rakit_audio_golden_wav
+            Threads::Threads)
     # The stress test needs the processor for its threads, so no other test
     # runs with it.
     set_tests_properties(rakit_audio_thread_tests PROPERTIES RUN_SERIAL ON)
@@ -217,6 +246,8 @@ rakit_add_test(rakit_audio_desktop_tests
         desktop/clock_tests.cpp
         desktop/file_system_tests.cpp
         desktop/files_tests.cpp
+        desktop/read_thread_tests.cpp
+        desktop/streams_tests.cpp
         desktop/watch_list_tests.cpp
         desktop/watch_tests.cpp
         desktop/wav_writer_tests.cpp
@@ -237,7 +268,7 @@ add_test(NAME rakit_audio_c_host COMMAND rakit_audio_c_host)
 # The example programs of the user docs, with the files of docs/data
 # (docs/data/make_sounds.py makes the sounds). Each one must exit with 0:
 # a failed call or a warning about a file fails it.
-foreach(_example guide voice_languages)
+foreach(_example guide streamed_music voice_languages)
     add_executable(rakit_audio_docs_${_example} docs/${_example}.c)
     target_link_libraries(rakit_audio_docs_${_example} PRIVATE rakit::audio rakit::audio_desktop)
     set_target_properties(rakit_audio_docs_${_example} PROPERTIES LINKER_LANGUAGE CXX)
@@ -252,6 +283,11 @@ add_test(NAME rakit_audio_docs_guide
         "-DEXPECTED=subtitle: hello;subtitle: there;the car is stopping"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/docs/check_output.cmake
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME rakit_audio_docs_streamed_music
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:rakit_audio_docs_streamed_music>
+        "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/docs/data"
+        "-DEXPECTED=the music plays"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/docs/check_output.cmake)
 add_test(NAME rakit_audio_docs_voice_languages
     COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:rakit_audio_docs_voice_languages>
         "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/docs/data"
@@ -319,14 +355,16 @@ target_compile_definitions(rakit_audio_module_tests PRIVATE
 
 # The fuzz test of the decoders: broken files from the fixtures, with a fixed
 # seed (docs/adr/0008-stb-vorbis-for-ogg-vorbis.md). Its fixtures are Ogg
-# Vorbis files too, so a build without the decoder leaves it out.
-if(RAKIT_AUDIO_VORBIS)
+# Vorbis and MP3 files too, so a build without one of the decoders leaves it
+# out.
+if(RAKIT_AUDIO_VORBIS AND RAKIT_AUDIO_MP3)
     add_library(rakit_audio_sound_fuzz STATIC fuzz/sound_fuzz.cpp)
     target_include_directories(rakit_audio_sound_fuzz PUBLIC fuzz)
     target_link_libraries(rakit_audio_sound_fuzz PUBLIC rakit_audio_core rakit_audio_test_host)
     rakit_add_test(rakit_audio_fuzz_tests
         SOURCES fuzz/fuzz_tests.cpp
-        LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav)
+        LIBRARIES rakit_audio_sound_fuzz rakit_audio_golden_wav
+        SHARDS 8)
     target_compile_definitions(rakit_audio_fuzz_tests PRIVATE
         RAKIT_AUDIO_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
         RAKIT_TEST_SANITIZED=$<IF:$<OR:$<BOOL:${RAKIT_SANITIZE}>,$<CONFIG:Debug>>,1,0>)
@@ -343,8 +381,9 @@ endif()
 # The library built as another build system builds it, with a user config
 # file and none of the CMake files of the library (docs/c-api-rules.md,
 # section 10).
-#   rakit_audio_foreign_build        builds the library without Ogg Vorbis and
-#                                    SIMD from tests/foreign_build/user_config.h,
+#   rakit_audio_foreign_build        builds the library without Ogg Vorbis,
+#                                    MP3 and SIMD from
+#                                    tests/foreign_build/user_config.h,
 #                                    and checks rkau_get_build_options()
 #   rakit_audio_user_config_read     a user config file with #error stops the
 #                                    build: the library reads the file
@@ -385,6 +424,11 @@ _rakit_audio_build_option_test(rakit_audio_vorbis_option_conflict user_config.h
     "-DRAKIT_EXTRA_DEFINES=RKAU_CMAKE_VORBIS=1")
 _rakit_audio_build_option_test(rakit_audio_vorbis_option_bad_value user_config_bad_vorbis.h
     "RKAU_VORBIS must be 0 or 1")
+_rakit_audio_build_option_test(rakit_audio_mp3_option_conflict user_config.h
+    "RKAU_MP3: set the CMake option RAKIT_AUDIO_MP3"
+    "-DRAKIT_EXTRA_DEFINES=RKAU_CMAKE_MP3=1")
+_rakit_audio_build_option_test(rakit_audio_mp3_option_bad_value user_config_bad_mp3.h
+    "RKAU_MP3 must be 0 or 1")
 _rakit_audio_build_option_test(rakit_audio_simd_option_conflict user_config.h
     "RKAU_SIMD: set the CMake option RAKIT_AUDIO_SIMD"
     "-DRAKIT_EXTRA_DEFINES=RKAU_CMAKE_SIMD=1")

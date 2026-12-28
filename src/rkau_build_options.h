@@ -44,12 +44,32 @@
 #endif
 
 /*
+ * RKAU_MP3: 1 builds the MP3 decoder (minimp3,
+ * docs/adr/0028-minimp3-for-mp3.md), 0 leaves it out. Without it, an MP3 file
+ * is a file of no known format: its load gives the same warning as such a
+ * file. A decoder plug-in can still decode it. Default: 1. CMake option:
+ * RAKIT_AUDIO_MP3 (ON or OFF).
+ */
+#ifdef RKAU_CMAKE_MP3
+#ifdef RKAU_MP3
+#error "RKAU_MP3: set the CMake option RAKIT_AUDIO_MP3, not RKAU_USER_CONFIG"
+#endif
+#define RKAU_MP3 RKAU_CMAKE_MP3
+#endif
+#ifndef RKAU_MP3
+#define RKAU_MP3 1
+#endif
+#if RKAU_MP3 != 0 && RKAU_MP3 != 1
+#error "RKAU_MP3 must be 0 or 1"
+#endif
+
+/*
  * RKAU_SIMD: 1 builds the hot loops of the mixer and the inverse MDCT of the
  * Vorbis decoder also with the SIMD instructions of the processor
  * (docs/adr/0026-own-simd-layer.md): SSE2 and AVX2 on x64, NEON on ARM64. The
- * library takes the fastest ones that the processor has. 0 builds only the
- * plain versions, which are slower. The sound of the two is the same but for
- * the last bits of a sample. Default: 1.
+ * library takes the fastest ones that the processor has. The MP3 decoder then
+ * uses SSE2 or NEON. 0 builds only the plain versions, which are slower. The
+ * sound of the two is the same but for the last bits of a sample. Default: 1.
  * CMake option: RAKIT_AUDIO_SIMD (ON or OFF).
  */
 #ifdef RKAU_CMAKE_SIMD

@@ -17,9 +17,10 @@ target_link_libraries(rakit_audio_benchmarks PRIVATE rakit::audio)
 # The WAV file of the render benchmark comes from the WAV maker of the tests.
 target_include_directories(rakit_audio_benchmarks PRIVATE "${RAKIT_BENCH_COMMIT_DIR}"
     "${PROJECT_SOURCE_DIR}/tests/support")
-# The Vorbis file of the full scene is one of the fixtures of the tests.
+# The Vorbis file of the full scene and the MP3 file are fixtures of the tests.
 target_compile_definitions(rakit_audio_benchmarks PRIVATE
-    RAKIT_BENCH_SOUND="${PROJECT_SOURCE_DIR}/tests/golden/input_vorbis_machine_mono.ogg")
+    RAKIT_BENCH_SOUND="${PROJECT_SOURCE_DIR}/tests/golden/input_vorbis_machine_mono.ogg"
+    RAKIT_BENCH_MP3="${PROJECT_SOURCE_DIR}/tests/golden/input_mp3_intro_loop_cbr.mp3")
 add_dependencies(rakit_audio_benchmarks rakit_bench_commit)
 
 # The benchmark that chose the resampler. It reads the resampler header of

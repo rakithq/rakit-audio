@@ -10,17 +10,19 @@
     <div class="header">
       <h1>Sound test room</h1>
       <div class="tabs">
-        <button class="tab" id="tab-sounds" data-class-tab-on="!music_page"
+        <button class="tab" id="tab-sounds" data-class-tab-on="!music_page && !files_page"
                 data-on-click="show_tab('sounds')">Sounds</button>
         <button class="tab" id="tab-music" data-class-tab-on="music_page"
                 data-on-click="show_tab('music')">Music</button>
+        <button class="tab" id="tab-files" data-class-tab-on="files_page"
+                data-on-click="show_tab('files')">Files</button>
         <span class="key">T</span>
       </div>
       <p class="hint">Click a control or press its key. Tab and the arrow keys move the focus,
         Enter and Space press. Esc quits.</p>
     </div>
     <div class="main">
-      <div class="column" data-if="!music_page">
+      <div class="column" data-if="!music_page && !files_page">
         <div class="panel" id="music-panel">
           <h2>Music</h2>
           <p class="note">An Ogg Vorbis loop that plays as a stream.</p>
@@ -92,7 +94,7 @@
           </div>
         </div>
       </div>
-      <div class="column" data-if="!music_page">
+      <div class="column" data-if="!music_page && !files_page">
         <div class="panel" id="source-panel">
           <h2>3D source</h2>
           <div class="source">
@@ -212,6 +214,42 @@
           </div>
         </div>
       </div>
+      <div class="wide" data-if="files_page">
+        <div class="panel" id="file-panel">
+          <h2>Play a file by its path</h2>
+          <p class="note">Drop a WAV, Ogg Vorbis or MP3 file on the window. No event file names it.</p>
+          <p class="file-name">{{file_name}}</p>
+          <div class="progress"><div class="played" style="width: {{file_progress}}%"></div></div>
+          <div class="spread">
+            <span class="file-time">{{file_time}}</span>
+            <span class="file-length">{{file_length}}</span>
+          </div>
+          <div class="row file-controls">
+            <button class="button" id="file" data-class-on="file_playing"
+                    data-on-click="toggle_file()"><span data-if="!file_playing">Play file</span><span
+                    data-if="file_playing">Stop file</span></button>
+            <span class="key">F</span>
+          </div>
+        </div>
+        <div class="panel" id="next-play-panel">
+          <h2>For the next play</h2>
+          <div class="row">
+            <span class="small">Load mode</span>
+            <button class="choice" id="file-stream" data-class-selected="file_mode == 'stream'"
+                    data-on-click="set_file_mode('stream')">Stream</button>
+            <button class="choice" id="file-compressed"
+                    data-class-selected="file_mode == 'compressed'"
+                    data-on-click="set_file_mode('compressed')">Compressed</button>
+            <button class="choice" id="file-decoded" data-class-selected="file_mode == 'decoded'"
+                    data-on-click="set_file_mode('decoded')">Decoded</button>
+          </div>
+          <div class="row">
+            <input type="checkbox" id="file-loop" data-value="file_loop">
+            <label for="file-loop">Loop</label>
+            <span class="key">R</span>
+          </div>
+        </div>
+      </div>
       <div class="debug" id="debug">
         <h2>Debug data</h2>
         <p class="line"><span class="what">Render</span> {{render_text}}</p>
@@ -241,7 +279,7 @@
         <p class="line"><span class="what">Pools</span> {{pool_text}}</p>
         <p class="line"><span class="what">Memory</span> {{memory_text}}</p>
         <p class="line"><span class="what">Counters</span> {{counter_text}}</p>
-        <p class="line bad" data-if="music_page && problem != 'No problems'">{{problem}}</p>
+        <p class="line bad" data-if="(music_page || files_page) && problem != 'No problems'">{{problem}}</p>
       </div>
     </div>
     <div class="subtitles">

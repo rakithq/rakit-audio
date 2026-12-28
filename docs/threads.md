@@ -2,7 +2,9 @@
 
 A context of Rakit Audio has two thread roles
 ([adr/0005-two-thread-roles-and-lock-free-shared-state.md](adr/0005-two-thread-roles-and-lock-free-shared-state.md)).
-The library makes no threads and uses no locks: the game gives the threads.
+The library makes no threads and uses no locks: the game gives the threads. The
+one exception is an optional desktop helper, `rkau_desktop_streams_create`, which
+starts one thread for the reads of streams.
 
 | Role | Calls | Rules |
 | --- | --- | --- |
@@ -33,13 +35,15 @@ at the next `rkau_context_update` and is heard at the next render after it.
 The callbacks of the game run on the game thread, inside a call of the
 context:
 
-- The file interface and the diagnostics callback run in a load and in
-  `rkau_file_changed`. The `release` function of the file interface also
-  runs when the library frees a file, for example in
-  `rkau_context_destroy`.
+- The file interface and the diagnostics callback run in a load, in
+  `rkau_file_play` and in `rkau_file_changed`. The diagnostics callback also
+  runs in `rkau_context_update`, for a stream that cannot play. The `release`
+  function of the file interface also runs when the library frees a file: in
+  `rkau_context_update` for a sound that nothing uses any more, and in
+  `rkau_context_destroy`. A play by path or a load is refused there.
 - The notification callback runs in `rkau_context_update`.
-- The stream interface runs in `rkau_event_file_load`, `rkau_file_changed`,
-  `rkau_context_update` and `rkau_context_destroy`.
+- The stream interface runs in `rkau_event_file_load`, `rkau_file_play`,
+  `rkau_file_changed`, `rkau_context_update` and `rkau_context_destroy`.
 
 Two exceptions run on the audio thread, in `rkau_context_render`: the clocks
 (`rkau_context_desc.clock` and the one of the debug tools) and the audio
@@ -73,13 +77,21 @@ keep the start of the part after its loop. So `decode` can run on the two
 threads at the same time, with different voice memory.
 See [plug-ins](plugins.md).
 
+## The stack of the audio thread
+
+`rkau_context_render` needs the most stack when it decodes an MP3 file: about
+17 KB for one decoder call, and the calls of many voices do not add up. A game
+that makes the audio thread itself must give it enough stack for this. The
+threads of an audio device have much more on desktop systems.
+
 ## Streams on a thread of the game
 
 The stream interface lets a game read stream files on its own thread for
 file reads, so that a slow disk does not stop the game thread:
 
 1. `open` and `close` run on the game thread, in `rkau_event_file_load`,
-   `rkau_file_changed`, `rkau_context_update` and `rkau_context_destroy`.
+   `rkau_file_play`, `rkau_file_changed`, `rkau_context_update` and
+   `rkau_context_destroy`.
    Open files fast.
 2. `read` runs on the game thread too. It gives the read to the file thread
    and returns `RKAU_OK` at once. The buffer of the read stays valid until
@@ -100,11 +112,32 @@ context only when all reads that the game took are complete.
 The [C API guide](c-api.md#streams) has a stream interface that reads at
 once in `read`, which is also allowed.
 
+## Streams on the read thread of the desktop helpers
+
+`rkau_desktop_streams` is a stream interface with such a thread, for files on
+the disk
+([adr/0029-desktop-streams-with-one-read-thread.md](adr/0029-desktop-streams-with-one-read-thread.md)):
+
+- `rkau_desktop_streams_create` starts one thread. It does the reads of all
+  streams, and of all contexts that use them, in the order of the requests. It
+  sleeps while no read waits.
+- `open` and `close` run on the game thread. `read` puts the read into a queue
+  and returns at once. The audio thread never waits for this queue.
+- The queue has room for 256 reads. When it is full, the context asks again at
+  its next update.
+- `rkau_desktop_streams_stop` ends the thread: it waits for the read that runs,
+  and the reads that wait fail. Call it on the game thread, but not from a stream
+  callback. After it, each new read fails at once, so the sounds of the streams
+  end. This is true for all contexts that use the streams: contexts that do not
+  end together need desktop streams of their own, each with its own thread.
+
 ## Stop and destroy
 
 1. Stop the audio thread: close the audio device, or stop the calls of
    `rkau_context_render`.
-2. Complete all stream reads that the game took.
-3. Call `rkau_context_destroy` on the game thread.
-4. Destroy what the context used: the file interface, the watch, and the
-   plug-in data.
+2. Complete all stream reads that the game took. With the desktop streams, call
+   `rkau_desktop_streams_stop`. While a read is not complete,
+   `rkau_context_destroy` gives `RKAU_ERROR_INVALID_ARGUMENT` and does nothing.
+3. Call `rkau_context_destroy` on the game thread. It closes the open streams.
+4. Destroy what the context used: the desktop streams, then the watch and the
+   file interface, and the plug-in data.

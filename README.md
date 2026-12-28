@@ -8,9 +8,10 @@
 Rakit Audio is a game audio library in C++23 with a stable C API. It gives a
 mixer and data-driven sound events: a sound designer writes the events and the
 mix in TOML files, and the game plays an event by name. A change to a TOML
-file applies while the game runs (hot reload).
+file applies while the game runs (hot reload). The game can also play a sound
+file by its path, with no event file.
 
-> **Status: 0.4.0.** Milestone 1 (the sound test room) and milestone 2
+> **Status: 0.5.0.** Milestone 1 (the sound test room) and milestone 2
 > (interactive music) are done. Before 1.0, each minor version can break the
 > API. See [CHANGELOG.md](CHANGELOG.md) for the changes in each release, and
 > the specs of [milestone 1](docs/specs/m1-sound-test-room.md) and
@@ -62,7 +63,8 @@ the ABI ([docs/c-api-rules.md](docs/c-api-rules.md), section 10).
 | Option | CMake option | Values |
 | --- | --- | --- |
 | `RKAU_VORBIS` | `RAKIT_AUDIO_VORBIS` | `1` (`ON`, default): the Ogg Vorbis decoder. `0` (`OFF`): no decoder; an Ogg Vorbis file is then a file of no known format, which a decoder plug-in can still decode. |
-| `RKAU_SIMD` | `RAKIT_AUDIO_SIMD` | `1` (`ON`, default): the hot loops of the mixer and the Vorbis decoder with SSE2 and AVX2 (x64) or NEON (ARM64) instructions, and in plain C++. The library takes the fastest ones that the processor has. `0` (`OFF`): only the plain C++ loops, which are slower. |
+| `RKAU_MP3` | `RAKIT_AUDIO_MP3` | `1` (`ON`, default): the MP3 decoder. `0` (`OFF`): no decoder; an MP3 file is then a file of no known format, which a decoder plug-in can still decode. |
+| `RKAU_SIMD` | `RAKIT_AUDIO_SIMD` | `1` (`ON`, default): the hot loops of the mixer and the decoders with SSE2 and AVX2 (x64) or NEON (ARM64) instructions, and in plain C++. The library takes the fastest ones that the processor has. `0` (`OFF`): only the plain C++ loops, which are slower. |
 
 With CMake, set the CMake option, for example `-DRAKIT_AUDIO_VORBIS=OFF`.
 With another build system, compile the source files of the library with a

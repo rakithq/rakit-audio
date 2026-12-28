@@ -730,8 +730,16 @@ TEST_CASE("a stop with a fade ends a stream that waits for a late block after th
     REQUIRE(streamed.start());
     const rkau_instance instance = streamed.play("stream");
     streamed.update();
-    streamed.host.streams.complete_reads();
-    streamed.update();
+    // The first blocks, then the end of the file for its length, up to the
+    // update that starts the voice.
+    double seconds = 0.0;
+    rkau_length_kind kind = RKAU_LENGTH_UNKNOWN;
+    for (int reads = 0; reads < 8 && kind == RKAU_LENGTH_UNKNOWN; ++reads) {
+        streamed.host.streams.complete_reads();
+        streamed.update();
+        REQUIRE(rkau_instance_get_length(streamed.context, instance, &seconds, &kind) == RKAU_OK);
+    }
+    CHECK(kind == RKAU_LENGTH_EXACT);
     // The disk stops: the stream runs out of blocks.
     for (int step = 0; step < 100 && underruns(streamed.context) == 0; ++step) {
         streamed.update();

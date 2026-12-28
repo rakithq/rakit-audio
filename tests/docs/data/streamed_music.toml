@@ -1,0 +1,4 @@
+[events.music]
+sounds = ["sounds/music.wav"]
+load = "stream"
+loop = true

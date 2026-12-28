@@ -1,6 +1,10 @@
 #include "core/source_pool.hpp"
 
 #include "codec/file_loop.hpp"
+#include "codec/mp3_dec.h"
+#include "codec/mp3_file.hpp"
+#include "codec/mp3_frames.hpp"
+#include "codec/mp3_stream.hpp"
 #include "codec/riff.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
@@ -10,12 +14,16 @@
 #include "core/host_allocator.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
+#include "core/mp3_opening.hpp"
+#include "core/mp3_search.hpp"
 #include "core/music_settings.hpp"
 #include "core/plugins.hpp"
 #include "core/prepare.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ending.hpp"
+#include "core/stream_places.hpp"
 #include "core/stream_ring.hpp"
+#include "core/stream_window.hpp"
 #include "core/voice_source.hpp"
 #include "core/vorbis_search.hpp"
 #include "rakit_audio.h"
@@ -25,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -46,6 +55,17 @@ bool has_request(const StreamSlot& slot) noexcept {
            std::ranges::any_of(slot.blocks, [](const StreamBlock& block) noexcept {
                return phase_of(block) == block_state::requested;
            });
+}
+
+// True when the host could not do a read of the ring, or gave fewer bytes than
+// the library asked for.
+bool has_failed_read(const StreamSlot& slot) noexcept {
+    return std::ranges::any_of(slot.blocks, [](const StreamBlock& block) noexcept {
+        const std::uint64_t state = block.state.load(std::memory_order_acquire);
+        const std::uint64_t phase = state & block_state::phase_mask;
+        return phase == block_state::failed ||
+               (phase == block_state::done && (state & block_state::size_mask) != block.requested);
+    });
 }
 
 // Memory for the markers of one stream: each allocation takes the next
@@ -95,6 +115,15 @@ std::expected<std::size_t, Prepare> done_prefix(const StreamSlot& slot) noexcept
         }
     }
     return prefix;
+}
+
+FileLength exact_length(std::uint64_t frame_count, std::uint32_t sample_rate) noexcept {
+    return FileLength::make(FileLength::Kind::exact, static_cast<double>(frame_count), sample_rate);
+}
+
+// The length that a decoder plug-in tells: 0 frames when it does not know them.
+FileLength plugin_length(std::uint64_t frame_count, std::uint32_t sample_rate) noexcept {
+    return frame_count > 0 ? exact_length(frame_count, sample_rate) : FileLength();
 }
 
 // Opens the decoder of a Vorbis stream from the start of its file, and gives
@@ -233,7 +262,7 @@ void restart_ring(StreamSlot& slot, StreamReader& reader, std::uint64_t byte,
     reader.on_hold = false;
 }
 
-// Sets the frames of a play with no loop. Gives Prepare::failed for a start
+// Sets the frames of a play with no loop. Gives Prepare::ended for a start
 // after the end of the sound.
 std::expected<void, Prepare> set_frames_once(const SoundLength& length,
                                              SourceStart& start) noexcept {
@@ -243,7 +272,7 @@ std::expected<void, Prepare> set_frames_once(const SoundLength& length,
     start.pass_end = length.frame_count;
     if (start.first_frame > 0 && length.frame_count > 0 &&
         start.first_frame >= length.frame_count) {
-        return std::unexpected(Prepare::failed);
+        return std::unexpected(Prepare::ended);
     }
     return {};
 }
@@ -264,8 +293,8 @@ LoopProblem set_section_frames(const PlayRange& range, const SoundLength& length
 
 // Sets the frames that a play of `range` plays of a sound of `length`.
 // `points` are the loop points of its file, and a loop has at least
-// `min_frames`. Gives the problem with the loop points, or Prepare::failed for
-// a start after the end.
+// `min_frames`. Gives the problem with the loop points, or Prepare::ended for a
+// start after the end.
 std::expected<LoopProblem, Prepare> set_frames(const PlayRange& range, const LoopPoints& points,
                                                const SoundLength& length, std::uint64_t min_frames,
                                                SourceStart& start) noexcept {
@@ -303,8 +332,34 @@ bool ends_in_loop(const SourceStart& start) noexcept {
     return start.pads && start.frame_count > 0;
 }
 
-// The places of the decoder states in the memory of a stream. The search uses
-// the last two.
+// The memory of an MP3 stream: its decoder, then the state after the kept frames
+// of the ending and the one at the loop start. A count uses the memory of the
+// states before the stream has them.
+std::size_t mp3_memory_size() noexcept {
+    return codec::Mp3StreamDecoder::memory_size() +
+           std::max(2 * codec::Mp3StreamDecoder::state_size(),
+                    codec::Mp3PacketCounter::memory_size());
+}
+
+// The last MP3 frame that the places of a looped play need, or none when the
+// play needs no place, or the bit rate tells all of them. `kept` are the frames
+// of the ending in memory.
+std::optional<std::uint64_t> last_packet_of(const SourceStart& start, const Mp3Search& search,
+                                            std::uint64_t kept) noexcept {
+    const bool whole = start.first_frame == 0 && start.loop_start == 0 && start.loop_end == 0;
+    if (search.has_one_bit_rate() || (whole && !search.has_unknown_end())) {
+        return std::nullopt;
+    }
+    if (start.frame_count == 0 && (start.pass_end == 0 || search.has_unknown_end())) {
+        // Only all frames tell where the sound ends.
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    const std::uint64_t end = start.loop_end > 0 ? start.loop_end + kept : 0;
+    return search.packet_of(std::max({start.first_frame, start.loop_start, end}));
+}
+
+// The places of the decoder states in the memory of a stream. The search in an
+// Ogg Vorbis file uses the last two.
 constexpr std::size_t ending_state_index = 0;
 constexpr std::size_t loop_state_index = 1;
 constexpr std::size_t search_state_index = 2;
@@ -347,6 +402,43 @@ FramePlace place_of(const StreamSlot& slot, std::uint64_t data_offset,
             std::min(data_offset + (frame / block_frames * slot.wav.block_align), slot.data_end),
         .skip = frame % block_frames,
     };
+}
+
+// True for a file that does not tell the bytes of its frames.
+bool has_packed_frames(const StreamSlot& slot) noexcept {
+    return slot.format == StreamFormat::vorbis || slot.format == StreamFormat::mp3;
+}
+
+// True after a search in an MP3 file whose places did not fit its bit rate.
+bool lost_bit_rate(const StreamReader& reader) noexcept {
+    return reader.mp3_calculates && !reader.mp3_search.has_one_bit_rate();
+}
+
+// The voice starts after the first `size` bytes of the ring, the header of the
+// file. It starts at the end of the last header byte, so that a header that fills
+// its last block starts at the end of that block.
+void start_after(StreamSlot& slot, std::uint64_t size) noexcept {
+    const std::uint64_t last = size > 0 ? size - 1 : 0;
+    slot.start_block = static_cast<std::uint32_t>(last / slot.block_size);
+    slot.start_offset = static_cast<std::uint32_t>((last % slot.block_size) + (size - last));
+}
+
+// Lets another play count the frames of the MP3 file. The table keeps the ones
+// that it has.
+void stop_count(StreamReader& reader) noexcept {
+    if (reader.counts != nullptr) {
+        reader.counts->set_filler(nullptr);
+        reader.counts = nullptr;
+    }
+}
+
+// The play needs no more places of the MP3 file.
+void leave_places(StreamReader& reader) noexcept {
+    stop_count(reader);
+    if (reader.uses != nullptr) {
+        reader.uses->remove_user();
+        reader.uses = nullptr;
+    }
 }
 
 // Lets the ring start again with the ending, when the voice left its loop and
@@ -401,9 +493,16 @@ std::expected<SourceTicket, Error> SourcePool::reserve(const SoundData& sound) n
         return std::unexpected(Error::pool_full);
     }
     if (sound.kind == SourceKind::stream) {
-        ticket.stream = first_free_stream_;
+        // The diagnostics callback can play a sound while the other streams still
+        // have a warning: take one of them only when there is no other stream.
+        std::uint32_t* link = &first_free_stream_;
+        while (!memory_.readers[*link].failure.empty() &&
+               memory_.readers[*link].next_free != SourceTicket::none) {
+            link = &memory_.readers[*link].next_free;
+        }
+        ticket.stream = *link;
         StreamReader& reader = memory_.readers[ticket.stream];
-        first_free_stream_ = reader.next_free;
+        *link = reader.next_free;
         --free_stream_count_;
         reader = StreamReader{};
         reader.phase = StreamReader::Phase::reserved;
@@ -437,6 +536,8 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
         return start;
     case SourceKind::vorbis:
     case SourceKind::plugin:
+    case SourceKind::mp3:
+        start.mp3 = sound.mp3;
         start.vorbis = sound.vorbis;
         start.plugin = sound.plugin;
         if (ticket.decoder != SourceTicket::none) {
@@ -447,6 +548,9 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
     case SourceKind::stream: {
         if (const std::expected<void, Prepare> prepared = prepare_stream(ticket, sound, range);
             !prepared) {
+            if (prepared.error() == Prepare::failed) {
+                note_failure(ticket);
+            }
             return std::unexpected(prepared.error());
         }
         start = memory_.readers[ticket.stream].start;
@@ -458,6 +562,22 @@ std::expected<SourceStart, Prepare> SourcePool::prepare(const SourceTicket& tick
     return std::unexpected(Prepare::failed);
 }
 
+void SourcePool::note_failure(const SourceTicket& ticket) const noexcept {
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (!reader.failure.empty()) {
+        return;
+    }
+    if (reader.phase == StreamReader::Phase::reserved) {
+        reader.failure = "the stream cannot play: the host cannot open its file";
+    } else if (has_failed_read(memory_.streams[ticket.stream])) {
+        reader.failure = "the stream cannot play: the host cannot read its file";
+    } else if (!reader.header_read) {
+        reader.failure = "the stream cannot play: its file has no known audio";
+    } else {
+        reader.failure = "the stream cannot play: its file is broken, or the host cannot read it";
+    }
+}
+
 std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& ticket,
                                                         const SoundData& sound,
                                                         const PlayRange& range) noexcept {
@@ -465,12 +585,12 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
     if (reader.phase == StreamReader::Phase::reserved) {
         void* handle = nullptr;
         std::uint64_t size = 0;
+        reader.path = sound.path;
         if (host_->open(sound.path, &handle, &size) != RKAU_OK) {
             return std::unexpected(Prepare::failed);
         }
         reader.phase = StreamReader::Phase::opening;
         reader.host_stream = handle;
-        reader.path = sound.path;
         reader.file_size = size;
         reader.pass_end = size;
         reader.loop = range.loop;
@@ -485,6 +605,7 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
         opened.ending_state = {};
         opened.ring_use.store(RingUse::loop, std::memory_order_relaxed);
         reader.ending = rakit::audio::find_ending(sound.endings, range.loop_key());
+        reader.vorbis_length = sound.vorbis_length;
         send_reads(*host_, memory_.streams[ticket.stream], reader);
     }
     if (reader.phase == StreamReader::Phase::playing) {
@@ -495,7 +616,8 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
         return std::unexpected(Prepare::failed);
     }
     if (!reader.header_read) {
-        if (const std::expected<void, Prepare> header = read_header(ticket); !header) {
+        if (const std::expected<void, Prepare> header = read_header(ticket, sound.places);
+            !header) {
             return header;
         }
     }
@@ -538,9 +660,13 @@ std::expected<void, Prepare> SourcePool::prepare_stream(const SourceTicket& tick
     return {};
 }
 
-std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket) const noexcept {
+std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket,
+                                                     StreamPlaces* places) const noexcept {
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
+    if (reader.mp3_opening.has_started()) {
+        return open_mp3(ticket, places);
+    }
     const std::expected<std::size_t, Prepare> prefix = done_prefix(slot);
     if (!prefix) {
         return std::unexpected(prefix.error());
@@ -564,14 +690,8 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket)
             if (!header) {
                 return std::unexpected(header.error());
             }
-            slot.start_block = static_cast<std::uint32_t>(*header / slot.block_size);
-            slot.start_offset = static_cast<std::uint32_t>(*header % slot.block_size);
-            if (slot.start_block > 0 && slot.start_offset == 0) {
-                // The audio starts at the end of the block before, as for
-                // the built-in formats.
-                --slot.start_block;
-                slot.start_offset = slot.block_size;
-            }
+            reader.length = plugin_length(slot.frame_count, slot.sample_rate);
+            start_after(slot, *header);
             reader.header_read = true;
             return {};
         }
@@ -580,20 +700,90 @@ std::expected<void, Prepare> SourcePool::read_header(const SourceTicket& ticket)
     if (bytes.size() < magic_size) {
         return std::unexpected(can_grow ? Prepare::wait : Prepare::failed);
     }
+    const bool vorbis = codec::is_vorbis_file(bytes);
+    if (!vorbis && !bytes.starts_with("RIFF")) {
+        // Bytes of no format can come before the audio of an MP3 file.
+        reader.mp3_opening.start(codec::starts_as_mp3(bytes));
+        return open_mp3(ticket, places);
+    }
     const std::expected<std::uint64_t, Prepare> header =
-        codec::is_vorbis_file(bytes) ? read_vorbis_header(bytes, decoder_memory, slot, reader)
-                                     : read_wav_header(bytes, slot, reader);
+        vorbis ? read_vorbis_header(bytes, decoder_memory, slot, reader)
+               : read_wav_header(bytes, slot, reader);
     if (!header) {
         return std::unexpected(header.error() == Prepare::wait && !can_grow ? Prepare::failed
                                                                             : header.error());
     }
-    // The voice starts at the end of the last header byte, so that a header
-    // that fills its last block starts at the end of that block.
-    slot.start_block = static_cast<std::uint32_t>((*header - 1) / slot.block_size);
-    slot.start_offset = static_cast<std::uint32_t>(((*header - 1) % slot.block_size) + 1);
+    start_after(slot, *header);
     if (slot.format == StreamFormat::vorbis) {
         reader.file_loop = codec::read_vorbis_loop(bytes);
+    } else {
+        reader.length = exact_length(slot.frame_count, slot.sample_rate);
     }
+    reader.header_read = true;
+    return {};
+}
+
+std::expected<void, Prepare> SourcePool::open_mp3(const SourceTicket& ticket,
+                                                  StreamPlaces* places) const noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    Mp3Opening& opening = reader.mp3_opening;
+    const std::expected<std::size_t, Prepare> size = done_prefix(slot);
+    if (!size) {
+        return std::unexpected(size.error());
+    }
+    const StreamFile file{
+        .host = host_,
+        .stream = reader.host_stream,
+        .slot = &slot,
+        .size = reader.file_size,
+        // The reads of the ring go on, and the voice does not use the mirror yet.
+        .memory = slot.ring.last(slot.block_size),
+        .front = {},
+    };
+    const std::expected<void, Prepare> found =
+        opening.run(file, {reinterpret_cast<const char*>(slot.ring.data()), *size});
+    if (opening.needs_new_ring()) {
+        reader.on_hold = true;
+        if (!has_request(slot)) {
+            restart_ring(slot, reader, opening.ring_offset(), reader.file_size);
+            opening.set_new_ring();
+            send_reads(*host_, slot, reader);
+        }
+    }
+    if (!found) {
+        if (found.error() == Prepare::failed && opening.is_mp3() && !opening.has_audio()) {
+            reader.failure = "the stream cannot play: its MP3 file has no audio";
+        }
+        return found;
+    }
+    const codec::Mp3Start& start = opening.audio();
+    const std::span<std::byte> memory = decoder_memory_of(ticket.stream);
+    if (memory.size() < mp3_memory_size()) {
+        reader.failure = "the stream cannot play: an MP3 file needs a larger decoder_memory_size";
+        return std::unexpected(Prepare::failed);
+    }
+    if (places != nullptr) {
+        if (!places->has_file(reader.file_size, start.audio)) {
+            if (places->has_users()) {
+                // Another play searches in the file as it was before.
+                return std::unexpected(Prepare::wait);
+            }
+            places->use_file(reader.file_size, start.audio);
+        }
+        places->add_user();
+        reader.uses = places;
+    }
+    reader.mp3_search.start(start, opening.audio_end(), places, opening.knows_all());
+    reader.length = reader.mp3_search.file_length();
+    slot.format = StreamFormat::mp3;
+    slot.mp3.start(memory, start.header);
+    slot.data_end = opening.audio_end();
+    slot.channel_count = start.header.channel_count;
+    slot.sample_rate = start.header.sample_rate;
+    const auto first = static_cast<std::size_t>(start.audio - opening.ring_offset());
+    slot.start_block = static_cast<std::uint32_t>(first / slot.block_size);
+    slot.start_offset = static_cast<std::uint32_t>(first % slot.block_size);
     reader.header_read = true;
     return {};
 }
@@ -675,6 +865,8 @@ std::expected<void, Prepare> SourcePool::hold_ring(StreamSlot& slot,
             .stream = reader.host_stream,
             .slot = &slot,
             .size = reader.file_size,
+            .memory = {},
+            .front = {},
         };
     }
     return {};
@@ -746,21 +938,41 @@ void SourcePool::make_markers(const codec::WavMarkerChunks& chunks, StreamSlot& 
 
 std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticket,
                                                        const PlayRange& range) noexcept {
+    const std::expected<void, Prepare> found = find_range(ticket, range);
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (!found && found.error() != Prepare::wait && lost_bit_rate(reader)) {
+        // The file is damaged: find the places again, with a count. A second
+        // failure ends the play.
+        reader.mp3_calculates = false;
+        reader.range_step = StreamReader::RangeStep::frames;
+        return std::unexpected(Prepare::wait);
+    }
+    if (found) {
+        leave_places(reader);
+    }
+    return found;
+}
+
+std::expected<void, Prepare> SourcePool::find_range(const SourceTicket& ticket,
+                                                    const PlayRange& range) noexcept {
     using RangeStep = StreamReader::RangeStep;
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
     if (reader.range_step == RangeStep::frames) {
-        if (const std::expected<void, Prepare> found = find_frames(ticket, range); !found) {
+        if (const std::expected<void, Prepare> found = slot.format == StreamFormat::mp3
+                                                           ? find_mp3_frames(ticket, range)
+                                                           : find_frames(ticket, range);
+            !found) {
             return found;
         }
     }
     if (reader.range_step == RangeStep::ready) {
         return {};
     }
-    const bool vorbis = slot.format == StreamFormat::vorbis;
+    const bool packed = has_packed_frames(slot);
     if (reader.range_step < RangeStep::ending) {
         if (const std::expected<void, Prepare> found =
-                vorbis ? find_vorbis_loop(ticket) : find_loop(slot, reader);
+                packed ? find_packed_loop(ticket) : find_loop(slot, reader);
             !found) {
             return found;
         }
@@ -776,13 +988,20 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
         reader.range_step = RangeStep::start;
     }
     if (reader.range_step == RangeStep::start) {
-        if (!vorbis) {
+        if (!packed) {
             find_start(slot, reader);
-        } else if (const std::expected<void, Prepare> found = find_vorbis_start(ticket); !found) {
+        } else if (const std::expected<void, Prepare> found = find_packed_start(ticket); !found) {
             return found;
         }
         reader.range_step = RangeStep::refill;
     }
+    return start_range(ticket);
+}
+
+std::expected<void, Prepare> SourcePool::start_range(const SourceTicket& ticket) noexcept {
+    using RangeStep = StreamReader::RangeStep;
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
     const std::uint64_t first_end = reader.loop ? reader.loop_end : slot.data_end;
     if (!reader.on_hold && reader.start.first_frame == 0 &&
         reader.start_byte == reader.data_offset && reader.pass_end == reader.file_size &&
@@ -798,7 +1017,7 @@ std::expected<void, Prepare> SourcePool::prepare_range(const SourceTicket& ticke
         return std::unexpected(Prepare::wait);
     }
     if (reader.start_byte >= first_end) {
-        return std::unexpected(Prepare::failed);
+        return std::unexpected(Prepare::ended);
     }
     reader.range_step = RangeStep::ready;
     restart_ring(slot, reader, reader.start_byte, first_end);
@@ -816,7 +1035,11 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
         const LoopPoints points = range.points.value_or(reader.file_loop);
         const bool part = range.loop && (points.start > 0 || points.end > 0 || range.is_section());
         if (range.start_seconds <= 0.0 && !part) {
-            // The whole file: the voice finds its length at its end.
+            // The whole file: the voice finds its length at its end, and the
+            // game can ask for it before.
+            if (const std::expected<void, Prepare> found = find_vorbis_length(ticket); !found) {
+                return found;
+            }
             reader.range_step = RangeStep::ready;
             return {};
         }
@@ -830,9 +1053,7 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
             if (!prefix) {
                 return std::unexpected(prefix.error());
             }
-            const std::size_t state_size = codec::VorbisDecoder::state_size();
-            reader.search.start(slot.decoder, decoder_memory_of(ticket.stream).last(2 * state_size),
-                                *prefix);
+            start_search(ticket, {reinterpret_cast<const char*>(slot.ring.data()), *prefix});
         }
         const std::expected<std::uint64_t, Prepare> frames =
             reader.search.length(reader.search_file);
@@ -841,6 +1062,7 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
         }
         length.frame_count = *frames;
         slot.data_end = reader.search.data_end();
+        keep_vorbis_length(slot, reader);
     }
     const std::expected<LoopProblem, Prepare> problem =
         set_frames(range, reader.file_loop, length,
@@ -866,14 +1088,215 @@ std::expected<void, Prepare> SourcePool::find_frames(const SourceTicket& ticket,
     return {};
 }
 
+void SourcePool::start_search(const SourceTicket& ticket, std::string_view front) noexcept {
+    StreamReader& reader = memory_.readers[ticket.stream];
+    const std::size_t state_size = codec::VorbisDecoder::state_size();
+    reader.search.start(memory_.streams[ticket.stream].decoder,
+                        decoder_memory_of(ticket.stream).last(2 * state_size), front,
+                        reader.file_size, *reader.vorbis_length);
+}
+
+std::expected<void, Prepare> SourcePool::find_vorbis_length(const SourceTicket& ticket) noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    const std::expected<std::size_t, Prepare> prefix = done_prefix(slot);
+    if (!prefix) {
+        return std::unexpected(prefix.error());
+    }
+    const std::string_view front(reinterpret_cast<const char*>(slot.ring.data()), *prefix);
+    if (!reader.search.has_started()) {
+        start_search(ticket, front);
+        // The search has its own memory here, with no bytes of the file.
+        reader.search.forget_ring();
+    }
+    const StreamFile file{
+        .host = host_,
+        .stream = reader.host_stream,
+        .slot = &slot,
+        .size = reader.file_size,
+        // The reads of the ring go on, and the voice does not use the mirror yet.
+        .memory = slot.ring.last(slot.block_size),
+        .front = front,
+    };
+    // Two pages of the largest size: the last one of a file that was cut is not
+    // whole. The start of the play does not wait for more.
+    constexpr std::uint64_t most_bytes = std::uint64_t{128} * 1024;
+    const std::expected<std::uint64_t, Prepare> frames = reader.search.length(file, most_bytes);
+    if (frames) {
+        keep_vorbis_length(slot, reader);
+    } else if (frames.error() == Prepare::wait) {
+        return std::unexpected(Prepare::wait);
+    } else if (reader.search.gave_up()) {
+        *reader.vorbis_length = reader.search.found();
+    }
+    // The search used the decoder.
+    slot.decoder.restart();
+    return {};
+}
+
+void SourcePool::keep_vorbis_length(const StreamSlot& slot, StreamReader& reader) noexcept {
+    *reader.vorbis_length = reader.search.found();
+    reader.length = exact_length(reader.vorbis_length->frame_count, slot.sample_rate);
+    if (reader.search.cut()) {
+        reader.length.kind = FileLength::Kind::estimate;
+    }
+}
+
 std::span<std::byte> SourcePool::state_of(std::uint32_t stream, std::size_t index) const noexcept {
+    if (memory_.streams[stream].format == StreamFormat::mp3) {
+        const std::size_t size = codec::Mp3StreamDecoder::state_size();
+        return decoder_memory_of(stream).subspan(
+            codec::Mp3StreamDecoder::memory_size() + (index * size), size);
+    }
     const std::size_t state_size = codec::VorbisDecoder::state_size();
     return decoder_memory_of(stream)
         .last(stream_state_memory_size())
         .subspan(index * state_size, state_size);
 }
 
-std::expected<void, Prepare> SourcePool::find_vorbis_loop(const SourceTicket& ticket) noexcept {
+std::expected<void, Prepare> SourcePool::find_mp3_frames(const SourceTicket& ticket,
+                                                         const PlayRange& range) noexcept {
+    using RangeStep = StreamReader::RangeStep;
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    Mp3Search& search = reader.mp3_search;
+    SourceStart& start = reader.start;
+    const std::uint64_t kept =
+        reader.ending != nullptr ? reader.ending->samples.size() / slot.channel_count : 0;
+    LoopProblem loop_problem = LoopProblem::none;
+    for (;;) {
+        if (range.loop) {
+            search.start_loop();
+        }
+        const SoundLength length{
+            .sample_rate = slot.sample_rate,
+            .frame_count = search.length(),
+        };
+        const std::uint64_t min_frames =
+            min_loop_frames(min_stream_loop_seconds, length.sample_rate);
+        const std::expected<LoopProblem, Prepare> problem =
+            set_frames(range, reader.file_loop, length, min_frames, start);
+        if (!problem) {
+            return std::unexpected(problem.error());
+        }
+        loop_problem = *problem;
+        const std::optional<std::uint64_t> packet =
+            range.loop ? last_packet_of(start, search, kept) : std::nullopt;
+        if (!packet || search.knows(*packet)) {
+            break;
+        }
+        if (const std::expected<void, Prepare> counted = count_mp3(ticket, *packet); !counted) {
+            return counted;
+        }
+    }
+    // A count can have told all frames.
+    reader.length = search.file_length();
+    slot.frame_count = start.frame_count;
+    slot.start_skip = search.silence_before();
+    slot.loop_skip = slot.start_skip;
+    slot.loop_state = {};
+    reader.loop = start.loop;
+    reader.loop_start = search.audio().audio;
+    reader.loop_end = search.data_end();
+    reader.mp3_calculates = search.has_one_bit_rate();
+    const bool whole = start.first_frame == 0 && start.loop_start == 0 && start.loop_end == 0;
+    if (whole && range.is_section()) {
+        // Silence takes the place of the frames that a damaged file has not.
+        start.loop_end = start.pass_end;
+        start.pads = true;
+    }
+    // The first pass of a loop ends before a tag at the end of the file.
+    const bool has_tag_block = reader.loop && reader.next_offset >= reader.loop_end &&
+                               reader.next_offset < reader.file_size;
+    if (whole && !reader.on_hold && !has_tag_block) {
+        if (reader.next_offset < reader.loop_end) {
+            reader.pass_end = reader.loop_end;
+        }
+        reader.loop_problem = loop_problem;
+        reader.range_step = RangeStep::ready;
+        return {};
+    }
+    // The search uses the ring, when the host uses no block.
+    reader.on_hold = true;
+    if (has_request(slot)) {
+        return std::unexpected(Prepare::wait);
+    }
+    reader.loop_problem = loop_problem;
+    reader.range_step = RangeStep::loop_start;
+    return hold_ring(slot, reader);
+}
+
+std::expected<void, Prepare> SourcePool::count_mp3(const SourceTicket& ticket,
+                                                   std::uint64_t packet) noexcept {
+    StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    StreamPlaces& places = *reader.mp3_search.places();
+    if (places.filler() != &reader) {
+        reader.on_hold = true;
+        if (places.filler() != nullptr || has_request(slot)) {
+            // Another play counts, or the host still uses a block.
+            return std::unexpected(Prepare::wait);
+        }
+        places.set_filler(&reader);
+        reader.counts = &places;
+        reader.mp3_count.start(
+            slot, reader.mp3_search,
+            decoder_memory_of(ticket.stream).subspan(codec::Mp3StreamDecoder::memory_size()));
+        restart_ring(slot, reader, reader.mp3_count.first_byte(), slot.data_end);
+    }
+    // A host can complete the reads inside the call, and the game thread must
+    // still go on.
+    constexpr int most_rounds = 8;
+    Mp3Count::Result result = Mp3Count::Result::wait;
+    for (int round = 0; round < most_rounds && result == Mp3Count::Result::wait; ++round) {
+        send_reads(*host_, slot, reader);
+        result = reader.mp3_count.run(packet);
+    }
+    if (result == Mp3Count::Result::wait) {
+        return std::unexpected(Prepare::wait);
+    }
+    stop_count(reader);
+    reader.on_hold = true;
+    reader.mp3_search.forget_ring();
+    if (result == Mp3Count::Result::failed) {
+        return std::unexpected(Prepare::failed);
+    }
+    return {};
+}
+
+std::expected<StreamPlace, Prepare>
+SourcePool::find_place(const SourceTicket& ticket, std::uint64_t frame,
+                       std::span<std::byte> state) const noexcept {
+    const StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (slot.format == StreamFormat::vorbis) {
+        return reader.search.find(reader.search_file, frame, state);
+    }
+    const std::expected<StreamPlace, Prepare> place =
+        reader.mp3_search.find(reader.search_file, frame, slot.mp3);
+    if (place && !state.empty()) {
+        slot.mp3.save(state);
+    }
+    return place;
+}
+
+std::expected<StreamPlace, Prepare> SourcePool::find_start_place(const SourceTicket& ticket,
+                                                                 std::uint64_t frame) noexcept {
+    const StreamSlot& slot = memory_.streams[ticket.stream];
+    StreamReader& reader = memory_.readers[ticket.stream];
+    if (slot.format == StreamFormat::mp3) {
+        return reader.mp3_search.find_start(reader.search_file, frame, slot.mp3);
+    }
+    const std::span<std::byte> state = state_of(ticket.stream, search_state_index);
+    const std::expected<StreamPlace, Prepare> place =
+        reader.search.find(reader.search_file, frame, state);
+    if (place) {
+        slot.decoder.restore(state);
+    }
+    return place;
+}
+
+std::expected<void, Prepare> SourcePool::find_packed_loop(const SourceTicket& ticket) noexcept {
     using RangeStep = StreamReader::RangeStep;
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
@@ -881,8 +1304,8 @@ std::expected<void, Prepare> SourcePool::find_vorbis_loop(const SourceTicket& ti
     const std::span<std::byte> loop_state = state_of(ticket.stream, loop_state_index);
     if (reader.range_step == RangeStep::loop_start) {
         if (start.loop_start > 0) {
-            const std::expected<VorbisPlace, Prepare> place =
-                reader.search.find(reader.search_file, start.loop_start, loop_state);
+            const std::expected<StreamPlace, Prepare> place =
+                find_place(ticket, start.loop_start, loop_state);
             if (!place) {
                 return std::unexpected(place.error());
             }
@@ -894,35 +1317,45 @@ std::expected<void, Prepare> SourcePool::find_vorbis_loop(const SourceTicket& ti
     }
     if (reader.range_step == RangeStep::loop_end && start.loop_end > 0 && !ends_in_loop(start)) {
         // The pass ends after the packet of its last frame.
-        const std::expected<VorbisPlace, Prepare> last =
-            reader.search.find(reader.search_file, start.loop_end - 1, {});
+        const std::expected<StreamPlace, Prepare> last = find_place(ticket, start.loop_end - 1, {});
         if (!last) {
             return std::unexpected(last.error());
         }
-        reader.loop_end = last->end;
+        // The bytes after an MP3 frame tell that it is whole.
+        const std::uint64_t more = slot.format == StreamFormat::mp3 ? codec::mp3_step_bytes : 0;
+        reader.loop_end = std::min(last->end + more, slot.data_end);
     }
     return {};
 }
 
-std::expected<void, Prepare> SourcePool::find_vorbis_start(const SourceTicket& ticket) noexcept {
+std::expected<void, Prepare> SourcePool::find_packed_start(const SourceTicket& ticket) noexcept {
     StreamSlot& slot = memory_.streams[ticket.stream];
     StreamReader& reader = memory_.readers[ticket.stream];
-    reader.start_byte = slot.decoder.header_size();
-    slot.start_skip = 0;
+    const bool mp3 = slot.format == StreamFormat::mp3;
     if (reader.start.first_frame == 0) {
-        slot.decoder.restart();
+        reader.start_byte =
+            mp3 ? reader.mp3_search.audio().audio : std::uint64_t{slot.decoder.header_size()};
+        slot.start_skip = mp3 ? reader.mp3_search.silence_before() : 0;
+        if (mp3) {
+            slot.mp3.restart();
+        } else {
+            slot.decoder.restart();
+        }
         return {};
     }
-    // The state of the start goes into the decoder.
-    const std::span<std::byte> state = state_of(ticket.stream, search_state_index);
-    const std::expected<VorbisPlace, Prepare> place =
-        reader.search.find(reader.search_file, reader.start.first_frame - 1, state);
+    const std::expected<StreamPlace, Prepare> place =
+        find_start_place(ticket, reader.start.first_frame - 1);
     if (!place) {
         return std::unexpected(place.error());
     }
     reader.start_byte = place->offset;
     slot.start_skip = place->skip;
-    slot.decoder.restore(state);
+    if (mp3 && !reader.mp3_search.start_is_exact()) {
+        // The sound ends at the last byte, and not after its count of frames.
+        reader.start.frame_count = 0;
+        reader.start.pass_end = 0;
+        slot.frame_count = 0;
+    }
     return {};
 }
 
@@ -932,7 +1365,7 @@ std::expected<void, Prepare> SourcePool::prepare_ending(const SourceTicket& tick
     StreamReader& reader = memory_.readers[ticket.stream];
     if (reader.range_step != RangeStep::ending_kept) {
         const std::expected<void, Prepare> read = read_ending(ticket);
-        if (!read && read.error() == Prepare::wait) {
+        if (!read && (read.error() == Prepare::wait || lost_bit_rate(reader))) {
             return read;
         }
         if (reader.ending != nullptr && reader.ending->filler == &reader) {
@@ -955,6 +1388,7 @@ std::expected<void, Prepare> SourcePool::prepare_ending(const SourceTicket& tick
             return std::unexpected(Prepare::wait);
         }
         reader.search.forget_ring();
+        reader.mp3_search.forget_ring();
     }
     slot.ending = reader.ending;
     return {};
@@ -1017,10 +1451,10 @@ std::expected<void, Prepare> SourcePool::find_ending(const SourceTicket& ticket)
     if (!slot.ending_goes_on) {
         return {};
     }
-    if (slot.format == StreamFormat::vorbis) {
+    if (has_packed_frames(slot)) {
         const std::span<std::byte> state = state_of(ticket.stream, ending_state_index);
-        const std::expected<VorbisPlace, Prepare> place =
-            reader.search.find(reader.search_file, slot.ending_frame, state);
+        const std::expected<StreamPlace, Prepare> place =
+            find_place(ticket, slot.ending_frame, state);
         if (!place) {
             return std::unexpected(place.error());
         }
@@ -1046,16 +1480,13 @@ std::expected<void, Prepare> SourcePool::start_keep(const SourceTicket& ticket) 
     // As a play that starts at the ending.
     const std::uint64_t first_frame = reader.ending->first_frame;
     std::uint64_t byte = 0;
-    if (slot.format == StreamFormat::vorbis) {
-        const std::span<std::byte> state = state_of(ticket.stream, search_state_index);
-        const std::expected<VorbisPlace, Prepare> place =
-            reader.search.find(reader.search_file, first_frame - 1, state);
+    if (has_packed_frames(slot)) {
+        const std::expected<StreamPlace, Prepare> place = find_start_place(ticket, first_frame - 1);
         if (!place) {
             return std::unexpected(place.error());
         }
         byte = place->offset;
         slot.start_skip = place->skip;
-        slot.decoder.restore(state);
     } else {
         const FramePlace place = place_of(slot, reader.data_offset, first_frame - 1);
         byte = place.byte;
@@ -1190,6 +1621,9 @@ void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noe
             message.append("the stream has ").append(other_layer_rate_text);
             warn(user_data, reader.path, message.view());
         }
+        if (!reader.failure.empty()) {
+            warn(user_data, reader.path, std::exchange(reader.failure, std::string_view()));
+        }
         if (!reader.report_markers) {
             continue;
         }
@@ -1207,6 +1641,17 @@ void SourcePool::report_stream_problems(StreamWarning warn, void* user_data) noe
     }
 }
 
+FileLength SourcePool::length(const SourceTicket& ticket, const SoundData& sound) const noexcept {
+    if (sound.kind != SourceKind::stream) {
+        const SoundLength known = length_of(sound);
+        return sound.kind == SourceKind::plugin
+                   ? plugin_length(known.frame_count, known.sample_rate)
+                   : exact_length(known.frame_count, known.sample_rate);
+    }
+    return ticket.stream != SourceTicket::none ? memory_.readers[ticket.stream].length
+                                               : FileLength();
+}
+
 void SourcePool::release(SourceTicket& ticket) noexcept {
     release_decoder(ticket);
     if (ticket.stream == SourceTicket::none) {
@@ -1218,6 +1663,12 @@ void SourcePool::release(SourceTicket& ticket) noexcept {
         reader.ending->filler = nullptr;
     }
     reader.ending = nullptr;
+    reader.vorbis_length = nullptr;
+    leave_places(reader);
+    if (reader.phase == StreamReader::Phase::playing &&
+        has_failed_read(memory_.streams[ticket.stream])) {
+        reader.failure = "the host could not read a part of the file of the stream";
+    }
     if (reader.phase == StreamReader::Phase::reserved) {
         reader.phase = StreamReader::Phase::free;
         reader.next_free = first_free_stream_;
@@ -1258,8 +1709,11 @@ void SourcePool::close(std::uint32_t stream) noexcept {
     }
     slot.tail.state.store(block_state::empty, std::memory_order_relaxed);
     slot.markers = {};
-    reader = StreamReader{};
-    reader.next_free = first_free_stream_;
+    StreamReader closed;
+    closed.failure = reader.failure;
+    closed.path = reader.failure.empty() ? std::string_view() : reader.path;
+    closed.next_free = first_free_stream_;
+    reader = closed;
     first_free_stream_ = stream;
     ++free_stream_count_;
 }

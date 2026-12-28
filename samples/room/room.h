@@ -11,6 +11,7 @@
 #ifndef RAKIT_AUDIO_SAMPLE_ROOM_H
 #define RAKIT_AUDIO_SAMPLE_ROOM_H
 
+#include "files_tab.h"
 #include "music_tab.h"
 #include "rakit_audio.h"
 #include "rakit_ui.h"
@@ -68,6 +69,7 @@ typedef enum room_action {
     ROOM_SWITCH_TAB,
     ROOM_SHOW_SOUNDS,
     ROOM_SHOW_MUSIC,
+    ROOM_SHOW_FILES,
     /* In the order of music_section. */
     ROOM_MUSIC_CALM,
     ROOM_MUSIC_BATTLE,
@@ -79,7 +81,14 @@ typedef enum room_action {
      * press_time. */
     ROOM_PRESS_BEAT,
     ROOM_TOGGLE_CALIBRATION,
-    ROOM_RESET_CORRECTION
+    ROOM_RESET_CORRECTION,
+    /* Plays or stops the file of the Files tab. */
+    ROOM_TOGGLE_FILE,
+    ROOM_TOGGLE_FILE_LOOP,
+    /* In the order of files_mode. */
+    ROOM_FILE_STREAM,
+    ROOM_FILE_COMPRESSED,
+    ROOM_FILE_DECODED
 } room_action;
 
 /* A row of the voice list: one live instance. */
@@ -95,7 +104,7 @@ typedef struct room_voice_row {
 /* The last problem of a file (or of a group of files that load together),
  * until the file loads again with no problem. */
 typedef struct room_problem {
-    char source[96];
+    char source[FILES_TAB_PATH_SIZE];
     char text[320];
     bool used;
     /* The problem came in this frame, before the call of room_show_reload
@@ -137,9 +146,12 @@ typedef struct room_state {
     double path_size;
     /* The ranges of the Volume panel: music, game and ui. */
     room_volume volumes[ROOM_VOLUMES];
-    /* The page has two tabs: the sounds, and the interactive music. */
+    /* The page has three tabs: the sounds, the interactive music, and a file by
+     * its path. At most one of the two is true. */
     bool music_page;
+    bool files_page;
     music_tab tab;
+    files_tab files;
     /* The time of the input event that the host gives to the room or to the
      * UI now, on the clock of the audio context. The host sets it before each
      * press: a press on the beat counts at this time. */
@@ -229,6 +241,10 @@ int room_attach_ui(room_state* room, rkui_context* ui);
 
 /* Does an action of a control or a key. */
 void room_do(room_state* room, room_action action);
+
+/* Shows the Files tab and plays the file at `path` there, for example one that
+ * the player dropped on the window. */
+void room_play_file(room_state* room, const char* path);
 
 /* Runs the logic of a frame of `delta_time` seconds: applies the controls,
  * plays the steps, moves the source, calls rkau_context_update and reads the

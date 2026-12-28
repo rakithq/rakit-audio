@@ -143,6 +143,8 @@ class MemoryStreams {
     // Adds or replaces the file at `path`. A stream that is open reads the
     // old file until its close.
     void add(std::string path, std::string bytes);
+    // Removes the file at `path`, so that an open of it fails.
+    void remove(std::string_view path);
     // Sets the mode. The threaded mode starts the worker thread.
     void set_mode(Mode mode);
     // While true, the worker thread completes no read: a late disk.
@@ -164,6 +166,14 @@ class MemoryStreams {
     [[nodiscard]] std::size_t pending_reads() const;
     // All reads that the host took.
     [[nodiscard]] std::size_t total_reads() const;
+    // The bytes of each read that the host took after record_reads(), in the
+    // order of the calls.
+    void record_reads();
+    struct ByteRange {
+        std::uint64_t offset = 0;
+        std::size_t size = 0;
+    };
+    [[nodiscard]] std::vector<ByteRange> read_ranges() const;
     // Streams that are open now, and all opens so far (also the failed
     // ones).
     [[nodiscard]] std::size_t open_streams() const;
@@ -209,6 +219,8 @@ class MemoryStreams {
     bool short_ = false;
     bool stopping_ = false;
     std::size_t total_reads_ = 0;
+    bool records_ = false;
+    std::vector<ByteRange> read_ranges_;
     std::size_t open_count_ = 0;
     std::size_t opens_ = 0;
     std::size_t errors_ = 0;

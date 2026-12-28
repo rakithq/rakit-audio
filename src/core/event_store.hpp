@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codec/mp3_file.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
@@ -20,7 +21,9 @@
 #include "core/plugins.hpp"
 #include "core/stream_calls.hpp"
 #include "core/stream_ending.hpp"
+#include "core/stream_places.hpp"
 #include "core/voice_source.hpp"
+#include "core/vorbis_search.hpp"
 #include "data/event_reader.hpp"
 #include "data/music_reader.hpp"
 #include "data/param_reader.hpp"
@@ -53,12 +56,14 @@ struct Sound {
     // The samples of the decoded mode, and of a PCM or float WAV file in the
     // compressed mode.
     codec::DecodedSound decoded;
-    // The bytes of a Vorbis file or an IMA ADPCM WAV file in the compressed
-    // mode, from the host file interface. The host gets them back when the
-    // sound is destroyed.
+    // The bytes of a Vorbis file, an MP3 file or an IMA ADPCM WAV file in the
+    // compressed mode, from the host file interface. The host gets them back
+    // when the sound is destroyed.
     std::string_view file;
     // The Vorbis file in `file`.
     codec::VorbisFile vorbis;
+    // The MP3 file in `file`, with 0 channels for another file.
+    codec::Mp3File mp3;
     // The samples of an IMA ADPCM WAV file in the compressed mode, in `file`.
     ImaSound ima;
     // The file of a decoder plug-in in the compressed mode, in `file`.
@@ -72,6 +77,10 @@ struct Sound {
     LoopPoints loop;
     // The endings of the loops of a stream, a list.
     StreamEnding* endings = nullptr;
+    // The places of the MP3 frames of a stream that loops, else null.
+    StreamPlaces* places = nullptr;
+    // What the plays of a stream know about the length of its Ogg Vorbis file.
+    VorbisLength vorbis_length;
     // The load mode (one character, see mode_key()) and then the path that
     // the host got: the key of the sound, so that one file in two modes is
     // two sounds.
@@ -83,8 +92,12 @@ struct Sound {
     std::string_view reason;
     // The load that last asked the host for the file.
     std::uint32_t load_number = 0;
+    // The setup tables of the file in `vorbis`, or null.
+    const codec::VorbisSetup* setup = nullptr;
     // Work value of EventStore::drop_sounds().
     bool named = false;
+    // For the sound of a file by its path: the next play loads the file again.
+    bool outdated = false;
     // Work value of EventStore::report_layer_problems().
     bool reported = false;
 
@@ -203,7 +216,8 @@ struct EventLists {
 };
 
 // The loaded event files: their events, their music, and the sounds that both
-// use. Only the game thread uses it.
+// use. And the sounds of the files that play by their path. Only the game
+// thread uses it.
 class EventStore {
   public:
     EventStore(const HostAllocator& allocator, const SoundSettings& settings) noexcept;
@@ -254,25 +268,31 @@ class EventStore {
     // `path`, which could not load.
     [[nodiscard]] bool misses_sound(std::uint32_t file, std::string_view path) const noexcept;
 
+    // The sound of the file at `path` for a play by its path, which repeats it
+    // when `loop` is true. The sound that another one of these plays uses, or a
+    // new one from the host interfaces. release_unused_sounds() releases it
+    // when no instance uses it. Gives a warning or an error about the file to
+    // `sink`. Gives Error::invalid_argument when the host has no interface for
+    // `mode`, Error::file_read when it cannot give the file,
+    // Error::invalid_file for a file with no known audio, and
+    // Error::out_of_memory.
+    [[nodiscard]] std::expected<const Sound*, Error>
+    find_or_load_file(std::string_view path, data::LoadMode mode, bool loop,
+                      const DiagnosticSink& sink) noexcept;
+
     // Whether an event or a piece of music that is not removed has the
     // parameter `param` (an index in param_names()), and whether such an event
     // has the value with the number `value` of it.
     [[nodiscard]] bool has_param(std::uint32_t param) const noexcept;
     [[nodiscard]] bool has_param_value(std::uint32_t param, std::uint32_t value) const noexcept;
 
-    // Releases the sounds that no event file names any more and for which
-    // `in_use(data)` is false.
+    // Releases the sounds that no event file names any more, and the ones of
+    // files by path, for which `in_use(data)` is false.
     template <class InUse> void release_unused_sounds(const InUse& in_use) noexcept {
-        std::size_t kept = 0;
-        for (Sound* sound : unused_sounds_.span()) {
-            if (in_use(sound->data)) {
-                unused_sounds_[kept] = sound;
-                ++kept;
-            } else {
-                destroy_sound(sound);
-            }
+        const bool released = release_unused(unused_sounds_, in_use);
+        if (release_unused(file_sounds_, in_use) || released) {
+            release_unused_setups();
         }
-        unused_sounds_.truncate(kept);
         if (has_unused_endings_) {
             has_unused_endings_ = false;
             for (Sound* sound : sounds_.span()) {
@@ -376,6 +396,27 @@ class EventStore {
     };
 
     void release_texts(Event& event) const noexcept;
+
+    // Destroys the sounds of `sounds` for which `in_use(data)` is false. Gives
+    // true when there was one.
+    template <class InUse>
+    [[nodiscard]] bool release_unused(Array<Sound*>& sounds, const InUse& in_use) noexcept {
+        const std::size_t count = sounds.size();
+        std::size_t kept = 0;
+        for (Sound* sound : sounds.span()) {
+            if (in_use(sound->data)) {
+                sounds[kept] = sound;
+                ++kept;
+            } else {
+                destroy_sound(sound);
+            }
+        }
+        sounds.truncate(kept);
+        return kept < count;
+    }
+    // Releases the setups that no sound uses. A game can play many files by
+    // path, one after the other, and each can have other encoder settings.
+    void release_unused_setups() noexcept;
 
     // Gives an error for each event and each piece of music of `definitions`
     // that another file than the one with the index `file` has, and true when
@@ -487,6 +528,9 @@ class EventStore {
                                                         const EventSettings& settings) noexcept;
     [[nodiscard]] std::expected<void, Error> add_ending(Sound& sound, const LoopKey& loop,
                                                         std::size_t samples) noexcept;
+    // Takes the memory for the places of the MP3 frames of a stream sound that
+    // loops, when it has none. Only a play tells the format of its file.
+    [[nodiscard]] std::expected<void, Error> add_places(Sound& sound) const noexcept;
     // Marks the endings that an event or a section of music uses.
     void name_endings() noexcept;
     static void name_ending(const Sound& sound, const LoopKey& loop) noexcept;
@@ -500,6 +544,13 @@ class EventStore {
     find_or_load_sound(std::string_view event_file, data::LoadMode mode,
                        const data::SoundDefinition& definition,
                        const DiagnosticSink& sink) noexcept;
+    // The sound of a file by its path with `key`, or null when no play loaded it.
+    [[nodiscard]] Sound* find_file_sound(std::string_view key) const noexcept;
+    // Loads the sound of a file by its path.
+    [[nodiscard]] std::expected<Sound*, Error> load_file_sound(std::string_view key,
+                                                               const DiagnosticSink& sink) noexcept;
+    // Whether the host can open the stream file at `path`.
+    [[nodiscard]] bool can_open_stream(std::string_view path) const noexcept;
     // Reads the sound with `key` (mode and path) into `sound`. A file that
     // the host cannot give or the decoder does not take sets the problem of
     // the sound; only Error::out_of_memory fails.
@@ -507,6 +558,8 @@ class EventStore {
                                                         Sound& sound) noexcept;
     [[nodiscard]] std::expected<void, Error>
     read_vorbis(std::string_view bytes, data::LoadMode mode, Sound& sound) noexcept;
+    [[nodiscard]] std::expected<void, Error> read_mp3(std::string_view bytes, data::LoadMode mode,
+                                                      Sound& sound) const noexcept;
     // The setup for the Vorbis file `bytes`: one that fits, or a new one.
     [[nodiscard]] std::expected<const codec::VorbisSetup*, codec::VorbisFailure>
     find_or_make_setup(std::string_view bytes) noexcept;
@@ -547,10 +600,9 @@ class EventStore {
     // Gives the warning about `problem` of `sound` (loop_problem_text()).
     static void report_problem_text(const Sound& sound, LoopProblem problem,
                                     SourcePosition position, const DiagnosticSink& sink) noexcept;
-    // Gives the warning about the problem of `sound`, and `result`: what the
-    // library does now.
-    static void report_problem(const Sound& sound, SourcePosition position, std::string_view result,
-                               const DiagnosticSink& sink) noexcept;
+    // Tells the problem of `sound`, and `result`: what the library does now.
+    static void report_problem(const Sound& sound, Severity severity, SourcePosition position,
+                               std::string_view result, const DiagnosticSink& sink) noexcept;
     // Reads the markers of the WAV file `bytes` of `frame_count` frames
     // into `sound`. Only Error::out_of_memory fails.
     [[nodiscard]] std::expected<void, Error>
@@ -582,13 +634,16 @@ class EventStore {
     HostAllocator allocator_;
     SoundSettings settings_;
     // The setup tables of the Vorbis files, one for each kind of encoder
-    // settings. They stay until the destroy: few games have more than a few
-    // kinds.
+    // settings.
     Array<codec::VorbisSetup*> setups_;
     Array<Sound*> sounds_;
     // The sounds that a reload replaced or that no event names any more: an
     // instance can still use them.
     Array<Sound*> unused_sounds_;
+    // The sounds of the files that play by their path. They are not in sounds_:
+    // each one goes when its last instance ends, and the list is never longer
+    // than the instances.
+    Array<Sound*> file_sounds_;
     // A sound of sounds_ can have an ending that no event uses.
     bool has_unused_endings_ = false;
     // An event never leaves the list, so that its id stays (Event::removed).

@@ -15,8 +15,16 @@ A TOML file with sound events, each in a table `[events.NAME]`, and pieces of mu
 _Avoid_: Sound bank, event bank
 
 **Event instance**:
-One playing copy of a sound event.
+One playing copy of a sound event, or of a file by path.
 _Avoid_: Sound instance, playback
+
+**File by path**:
+A sound file that the game plays by its path, with no sound event. The library keeps it only while an instance of it plays.
+_Avoid_: Direct sound, one-shot file, external file
+
+**Length**:
+The time that the sound file of an instance lasts, in seconds of the file, with its kind: exact, estimate or not known. A pitch change and a loop do not change it.
+_Avoid_: Duration, play time
 
 **Handle**:
 A small value that names one event instance and becomes harmless when the instance ends.
@@ -236,6 +244,10 @@ _Avoid_: Live edit, refresh
 An optional desktop helper that tells the game which of its files changed on the disk.
 _Avoid_: File monitor, file listener
 
+**Desktop streams**:
+An optional desktop helper that reads the streams from the disk, on one thread of its own: the read thread.
+_Avoid_: Streaming thread, I/O thread, loader
+
 **Effect plug-in**:
 Own sound processing of the host that the mix file puts on a bus, with number settings. It changes the frames of the bus in place.
 _Avoid_: Insert, DSP unit, filter plug-in
@@ -263,7 +275,7 @@ _Avoid_: CPU percent, DSP usage
 ## Relationships
 
 - A **Sound event** has one or more **Variants**, grouped in **Sound sets** when a **Game parameter** picks them
-- An **Event instance** belongs to one **Sound event** and plays one or more **Voices**
+- An **Event instance** belongs to one **Sound event** or to one **File by path**, and plays one or more **Voices**
 - A **Sound event** has a **Priority** and an **Instance limit**; each **Event instance** has an **Instance state** and gives one "ended" **Notification**
 - A **Piece of music** can have **Game parameters**, and each **Layer** can follow them with **Curves**
 - A **Piece of music** has one or more **Sections**, and a **Section** has one to eight **Layers**; each **Layer** that plays has one **Voice**

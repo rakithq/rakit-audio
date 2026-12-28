@@ -93,7 +93,10 @@ Option C.
   poll, and it uses no file change notices of the operating system. Look
   again when this cost shows in a profile with many watched files.
 - Not in this decision: threads, a clock, allocator helpers, a stream reader
-  thread, and window or input code.
+  thread, and window or input code. (Amended 2026-12-25: Rakit Audio now has a
+  stream reader thread in its desktop module, as code of this library and not as
+  family files, see
+  [ADR 0029](0029-desktop-streams-with-one-read-thread.md).)
 - Option B stays possible later, for example if the family files become
   large, or if other people want the desktop code without a Rakit library.
   The list of family files shows what to move.

@@ -1,6 +1,7 @@
 // Tests of the decoder plug-ins (rkau_decoder_register) through the C API.
 #include "byte_decoder.hpp"
 #include "global_new_counter.hpp"
+#include "golden_audio.hpp"
 #include "mix_context.hpp"
 #include "rakit_audio.h"
 #include "rakit_test.hpp"
@@ -182,6 +183,37 @@ TEST_CASE("a sound file plays with the first decoder plug-in whose extension and
     }
 }
 
+// Also in a build without the MP3 decoder.
+TEST_CASE("a decoder plug-in for MP3 files gets them before the decoder of the library") {
+    ByteDecoder decoder;
+    decoder.extensions[0] = rkau_file_extension{.text = "mp3", .length = 3};
+    decoder.magic.clear();
+    MixContext context;
+    decoder.add_to(context.get());
+    const std::string bytes = rakit::test::golden_bytes("input_mp3_tone_mono.mp3");
+    context.host.files.add("a.mp3", bytes);
+    context.host.streams.add("a.mp3", bytes);
+    REQUIRE(context.load_events("[events.compressed]\nsounds = ['a.mp3']\n"
+                                "[events.decoded]\nsounds = ['a.mp3']\nload = 'decoded'\n"
+                                "[events.stream]\nsounds = ['a.mp3']\nload = 'stream'\n") ==
+            RKAU_OK);
+    for (const std::string_view event : {"compressed", "decoded", "stream"}) {
+        REQUIRE(context.play(event) != 0);
+        context.update();
+        const std::vector<float> left = context.render_left(bytes.size() - decoder.header_size);
+        std::size_t wrong = 0;
+        for (std::size_t frame = 0; frame < left.size(); ++frame) {
+            const auto byte = static_cast<unsigned char>(bytes[decoder.header_size + frame]);
+            wrong += left[frame] == (static_cast<float>(byte) - 128.0F) / 128.0F ? 0U : 1U;
+        }
+        CHECK(wrong == 0);
+        context.update();
+        context.skip(512);
+        context.update();
+    }
+    CHECK(context.host.diagnostics.text().empty());
+}
+
 TEST_CASE("a file that its decoder plug-in cannot use does not load, with a warning") {
     ByteDecoder decoder;
     MixContext context;
@@ -359,7 +391,7 @@ TEST_CASE("the callbacks of a decoder plug-in cannot load, play, update or destr
             RKAU_OK);
     decoder.reenter = context.get();
     REQUIRE(context.load_events("[events.a]\nsounds = ['a.tst']\n") == RKAU_OK);
-    CHECK(decoder.reentry_results == std::vector<rkau_result>(6, RKAU_ERROR_INVALID_ARGUMENT));
+    CHECK(decoder.reentry_results == std::vector<rkau_result>(7, RKAU_ERROR_INVALID_ARGUMENT));
 }
 
 TEST_CASE("the sounds of decoder plug-ins give all their memory back") {

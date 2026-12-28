@@ -36,11 +36,22 @@
 /* #define RKAU_VORBIS 0 */
 
 /*
- * RKAU_SIMD: the hot loops of the mixer and the Vorbis decoder with SIMD
- * instructions.
+ * RKAU_MP3: the MP3 decoder (minimp3).
+ *   1  builds the decoder (default).
+ *   0  leaves it out. An MP3 file is then a file of no known format: its load
+ *      gives the same warning as such a file. A decoder plug-in can still
+ *      decode it.
+ * CMake option: RAKIT_AUDIO_MP3 (ON or OFF).
+ */
+/* #define RKAU_MP3 0 */
+
+/*
+ * RKAU_SIMD: the hot loops of the mixer, the Vorbis decoder and the MP3
+ * decoder with SIMD instructions.
  *   1  builds them for SSE2 and AVX2 on x64 and for NEON on ARM64, and the
  *      plain versions too (default). The library takes the fastest ones that
- *      the processor has, so one build runs on each processor.
+ *      the processor has, so one build runs on each processor. The MP3
+ *      decoder uses only SSE2 and NEON.
  *   0  builds only the plain versions. They are slower. The sound is the same
  *      but for the last bits of a sample.
  * With MSVC, compile the files src/codec/mdct_avx2.cpp and

@@ -1,17 +1,21 @@
 // The voice source: where a voice gets its frames from. The mixer reads
 // decoded samples directly, until their loop ends; each other voice pulls its
-// frames in order from a voice source: decoded samples, a Vorbis or IMA ADPCM
-// file in memory (compressed) or a stream ring.
+// frames in order from a voice source: decoded samples, a Vorbis, MP3 or IMA
+// ADPCM file in memory (compressed) or a stream ring.
 #pragma once
 
 #include "codec/ima_adpcm.hpp"
+#include "codec/mp3_file.hpp"
+#include "codec/mp3_stream.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/vorbis_file.hpp"
 #include "codec/wav.hpp"
 #include "core/loop_points.hpp"
 #include "core/markers.hpp"
 #include "core/plugins.hpp"
+#include "core/ring_cursor.hpp"
 #include "core/stream_ending.hpp"
+#include "core/stream_places.hpp"
 #include "core/stream_ring.hpp"
 #include "rakit_audio.h"
 
@@ -36,11 +40,13 @@ enum class SourceKind : std::uint8_t {
     ima,
     // A file in memory that a decoder plug-in decodes while it plays.
     plugin,
+    // An MP3 file in memory that decodes while it plays.
+    mp3,
 };
 
 // True for a kind whose real voices need a decoder slot.
 [[nodiscard]] constexpr bool needs_decoder(SourceKind kind) noexcept {
-    return kind == SourceKind::vorbis || kind == SourceKind::plugin;
+    return kind == SourceKind::vorbis || kind == SourceKind::plugin || kind == SourceKind::mp3;
 }
 
 // The samples of an IMA ADPCM WAV file in memory.
@@ -60,6 +66,8 @@ struct PluginSound {
     std::string_view data;
 };
 
+struct VorbisLength;
+
 // What a loaded sound gives to a play: its kind and where its data is. The
 // event store keeps one for each sound, at an address that does not change.
 struct SoundData {
@@ -68,27 +76,34 @@ struct SoundData {
     const codec::DecodedSound* decoded = nullptr;
     // For vorbis.
     const codec::VorbisFile* vorbis = nullptr;
-    // For stream: the path for the host stream interface.
+    // The path of the file, for the host stream interface and the debug tools.
     std::string_view path;
     // For ima.
     ImaSound ima;
     // For plugin.
     const PluginSound* plugin = nullptr;
+    // For mp3.
+    const codec::Mp3File* mp3 = nullptr;
     // The marker points of the sound.
     std::span<const MarkerPoint> markers;
     // The loop points of the sound file. A stream reads them when it opens.
     LoopPoints loop;
     // For stream: the endings of its loops.
     StreamEnding* endings = nullptr;
+    // For stream: the places of its MP3 frames, or null for a sound with no loop.
+    StreamPlaces* places = nullptr;
+    // For stream: what the plays know about the length of its Ogg Vorbis file.
+    VorbisLength* vorbis_length = nullptr;
 };
 
 // What the game thread gives to the audio thread to start a voice.
 struct SourceStart {
     SourceKind kind = SourceKind::decoded;
     const codec::DecodedSound* decoded = nullptr;
-    // For vorbis: the file, and the memory of its reader. For plugin: the
-    // memory of the voice, empty for a virtual voice.
+    // For vorbis and mp3: the file, and the memory of its reader. For plugin:
+    // the memory of the voice, empty for a virtual voice.
     const codec::VorbisFile* vorbis = nullptr;
+    const codec::Mp3File* mp3 = nullptr;
     std::span<std::byte> reader_memory;
     // For plugin: the sound, which does not move while it plays.
     const PluginSound* plugin = nullptr;
@@ -126,13 +141,15 @@ struct SourceStart {
         return source.ima->format.sample_rate;
     case SourceKind::plugin:
         return source.plugin->info.sample_rate;
+    case SourceKind::mp3:
+        return source.mp3->sample_rate();
     }
     return 0;
 }
 
 // The frames of one pass of the sound of `source`: 0 for a Vorbis stream,
-// whose length only its end tells, and for a stream of a decoder plug-in
-// that does not tell it.
+// whose length only its end tells, and for an MP3 stream or a stream of a
+// decoder plug-in that does not tell it.
 [[nodiscard]] inline std::uint64_t frame_count_of(const SourceStart& source) noexcept {
     switch (source.kind) {
     case SourceKind::decoded:
@@ -145,6 +162,8 @@ struct SourceStart {
         return source.vorbis->frame_count();
     case SourceKind::plugin:
         return source.plugin->info.frame_count;
+    case SourceKind::mp3:
+        return source.mp3->frame_count();
     }
     return 0;
 }
@@ -176,9 +195,23 @@ struct SoundLength {
     source.decoded = sound.decoded;
     source.vorbis = sound.vorbis;
     source.plugin = sound.plugin;
+    source.mp3 = sound.mp3;
     source.ima = &sound.ima;
     return {.sample_rate = sample_rate_of(source), .frame_count = frame_count_of(source)};
 }
+
+// The length of a sound for the game (rkau_instance_get_length).
+struct FileLength {
+    enum class Kind : std::uint8_t { unknown, exact, estimate };
+    double seconds = 0.0;
+    Kind kind = Kind::unknown;
+
+    // The length of `frames` frames.
+    [[nodiscard]] static FileLength make(Kind kind, double frames,
+                                         std::uint32_t sample_rate) noexcept {
+        return {.seconds = frames / static_cast<double>(sample_rate), .kind = kind};
+    }
+};
 
 // The shortest loop of a sound that is not a stream, in frames.
 [[nodiscard]] inline std::uint64_t min_loop_frames_of(SourceKind kind,
@@ -214,8 +247,10 @@ struct SourceRead {
     // The frames from the play position on that the source has.
     std::uint32_t frames = 0;
     // The sound ends after them. When it does not, and there are fewer
-    // frames than the read asked for, a stream block is late.
+    // frames than the read asked for, a stream block is late, or, with
+    // `damaged`, the file has no good frame there.
     bool ended = false;
+    bool damaged = false;
 };
 
 // The frames of one voice that decodes while it plays (a file in memory or
@@ -266,16 +301,9 @@ class VoiceSource {
     [[nodiscard]] std::uint64_t next_frame() const noexcept { return frame_; }
 
   private:
-    enum class Read : std::uint8_t { frame, end, late };
-    enum class Bytes : std::uint8_t { ok, late, failed };
-    // Bytes of a stream from the cursor that are next to each other in
-    // memory: the rest of the block, and the next block when it is done and
-    // in the same pass.
-    struct ByteView {
-        const char* data = nullptr;
-        std::size_t size = 0;
-        bool includes_next = false;
-    };
+    // Damaged: the bytes are there, and the search for a good MP3 frame goes on
+    // in the next read.
+    enum class Read : std::uint8_t { frame, end, late, damaged };
 
     // Reads up to `count` frames that follow each other into `left` and
     // `right`, and gives their count in `count`.
@@ -322,9 +350,20 @@ class VoiceSource {
     // left.
     [[nodiscard]] Read next_packet() noexcept;
     [[nodiscard]] Read next_file_packet() noexcept;
+    // Decodes the next MP3 frame, when the last one has no frames left.
+    [[nodiscard]] Read next_mp3_packet() noexcept;
+    // At the end of a file in memory: goes back to the loop start. Gives
+    // Read::end when the source does not loop.
+    [[nodiscard]] Read end_file() noexcept;
+    // Gives the next frames of `interleaved_`.
+    void read_interleaved(float* left, float* right, std::uint32_t& count) noexcept;
     // Copies decoded samples.
     [[nodiscard]] Read read_decoded(float* left, float* right, std::uint32_t& count) noexcept;
     [[nodiscard]] Read next_stream_packet() noexcept;
+    // The same for an MP3 stream.
+    [[nodiscard]] Read next_mp3_stream_packet() noexcept;
+    // One step over its bytes. Adds the bytes with no sound to `silent_bytes`.
+    [[nodiscard]] Read step_mp3_stream(std::size_t& silent_bytes) noexcept;
     [[nodiscard]] Read read_ima(Frame& out) noexcept;
     // Moves the reader of IMA ADPCM to `frame`.
     void seek_ima(std::uint64_t frame) noexcept;
@@ -333,6 +372,10 @@ class VoiceSource {
     // Decodes the next frames of a decoder plug-in, when the last ones are
     // used.
     [[nodiscard]] Read next_plugin_frames() noexcept;
+    // The formats whose packets have interleaved samples: the decoder plug-ins
+    // and MP3. next_interleaved() gets the next packet when the last one is used.
+    [[nodiscard]] bool has_interleaved_packets() const noexcept;
+    [[nodiscard]] Read next_interleaved() noexcept;
     [[nodiscard]] Read decode_plugin_file() noexcept;
     [[nodiscard]] Read decode_plugin_stream() noexcept;
     // Makes the voice of a decoder plug-in ready for the frame `frame` of a
@@ -343,13 +386,8 @@ class VoiceSource {
     // Takes `count` frames of a packet, after the frames to skip.
     void set_packet(std::uint32_t count) noexcept;
 
-    // stream_bytes() is view_stream_bytes() that also marks a failed read
-    // (failed()).
-    [[nodiscard]] Bytes stream_bytes(ByteView& out) noexcept;
-    [[nodiscard]] Bytes view_stream_bytes(ByteView& out) noexcept;
-    void consume(std::size_t count) noexcept;
-    [[nodiscard]] bool at_pass_end() const noexcept;
-    [[nodiscard]] std::uint32_t block_bytes() const noexcept;
+    // The bytes at the cursor. Also marks a failed read (failed()).
+    [[nodiscard]] RingCursor::Bytes stream_bytes(RingCursor::View& out) noexcept;
     // At the end of a pass: goes to the next pass when the source loops.
     // Gives Read::end when it does not, and Read::frame when it does.
     [[nodiscard]] Read next_pass() noexcept;
@@ -358,7 +396,7 @@ class VoiceSource {
     [[nodiscard]] Read end_bytes() noexcept { return pads_ ? Read::end : next_pass(); }
     // Makes the decoder of a stream ready for the frame `frame`, which comes
     // after `skip` frames of the bytes at the cursor. `state` is the state of
-    // a Vorbis decoder there, empty for the start of the audio.
+    // a Vorbis or MP3 decoder there, empty for the start of the audio.
     void start_part(std::uint64_t frame, std::uint64_t skip,
                     std::span<const std::byte> state) noexcept;
     // Moves the cursor to the end of the pass (for WAV bytes after the
@@ -417,8 +455,10 @@ class VoiceSource {
     // The frames that the source still drops after a seek.
     std::uint64_t skip_ = 0;
 
-    // The last Vorbis packet, and the next frame of it.
+    // The last packet, and the next frame of it: the channels of a Vorbis
+    // packet, or the interleaved samples of an MP3 file or a decoder plug-in.
     const float* const* packet_ = nullptr;
+    const float* interleaved_ = nullptr;
     std::uint32_t packet_frames_ = 0;
     std::uint32_t packet_index_ = 0;
 
@@ -427,6 +467,9 @@ class VoiceSource {
 
     // vorbis
     codec::VorbisReader reader_;
+
+    // mp3
+    codec::Mp3Reader mp3_reader_;
 
     // ima
     const ImaSound* ima_sound_ = nullptr;
@@ -448,10 +491,9 @@ class VoiceSource {
 
     // stream
     codec::VorbisDecoder decoder_;
+    codec::Mp3StreamDecoder mp3_decoder_;
     StreamSlot* stream_ = nullptr;
-    std::uint32_t block_ = 0;
-    std::uint32_t offset_ = 0;
-    bool mirror_valid_ = false;
+    RingCursor cursor_;
 };
 
 } // namespace rakit::audio

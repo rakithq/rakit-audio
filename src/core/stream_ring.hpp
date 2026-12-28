@@ -3,6 +3,7 @@
 // (docs/adr/0005-two-thread-roles-and-lock-free-shared-state.md).
 #pragma once
 
+#include "codec/mp3_stream.hpp"
 #include "codec/vorbis.hpp"
 #include "codec/wav.hpp"
 #include "core/error.hpp"
@@ -37,8 +38,9 @@ constexpr std::uint64_t size_mask = 0xFFFFFFFFU;
 struct StreamBlock {
     // Empty: the game thread can request it. Requested: the host reads into
     // it. Done or failed: the host completed the read
-    // (complete_stream_read()), and the audio thread can use it. The audio
-    // thread makes it empty again after use.
+    // (complete_stream_read()), and the audio thread can use it, or the game
+    // thread before the voice starts, to count MP3 frames. The one that uses
+    // the block makes it empty again.
     std::atomic<std::uint64_t> state{block_state::empty};
     // The game thread writes these before the request. The audio thread
     // reads them after it sees the block done: the read and its completion
@@ -73,6 +75,7 @@ enum class StreamFormat : std::uint8_t {
     vorbis,
     // A file of a decoder plug-in.
     plugin,
+    mp3,
 };
 
 // Who uses the ring of a stream that goes from its loop to its ending.
@@ -102,10 +105,11 @@ struct StreamSlot {
     StreamFormat format = StreamFormat::wav;
     codec::WavFormat wav;
     // The file offset after the last whole frame of WAV samples, or after the
-    // samples of IMA ADPCM or the encoded audio of a decoder plug-in.
+    // samples of IMA ADPCM or the encoded audio of an MP3 file or of a decoder
+    // plug-in.
     std::uint64_t data_end = 0;
-    // The frames of WAV samples in one pass, or of a decoder plug-in (0 when
-    // it does not tell them).
+    // The frames of WAV samples in one pass, or of an MP3 file or a decoder
+    // plug-in (0 when it does not tell them).
     std::uint64_t frame_count = 0;
     // The decoder plug-in, and what it told about the file. The voice
     // memory is the decoder memory of the stream.
@@ -113,6 +117,7 @@ struct StreamSlot {
     rkau_decoder_info plugin_info{};
     std::span<std::byte> plugin_memory;
     codec::VorbisDecoder decoder;
+    codec::Mp3StreamDecoder mp3;
     // Where the voice starts to read: the block and the offset in it.
     std::uint32_t start_block = 0;
     std::uint32_t start_offset = 0;
@@ -120,8 +125,8 @@ struct StreamSlot {
     // at the start of each later pass.
     std::uint64_t start_skip = 0;
     std::uint64_t loop_skip = 0;
-    // The state of the Vorbis decoder at the start of a later pass. Empty when
-    // that is the start of the audio.
+    // The state of the Vorbis or MP3 decoder at the start of a later pass.
+    // Empty when that is the start of the audio.
     std::span<const std::byte> loop_state;
     // The ending after the loop: its start in memory (null when it is not
     // there), whether the ring has frames after that, and the first of them,

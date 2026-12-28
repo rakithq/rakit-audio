@@ -15,7 +15,7 @@ FetchContent_Declare(rakit_ui
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
 
-add_executable(room main.c room.c music_tab.c)
+add_executable(room main.c room.c music_tab.c files_tab.c)
 target_link_libraries(room PRIVATE
     rakit::audio rakit::audio_desktop rakit::audio_sdl3
     rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu SDL3::SDL3)
@@ -88,14 +88,14 @@ if(RAKIT_AUDIO_BUILD_TESTS)
 
     # The problems of the hot reload panel, with no audio device and no
     # window: room.c has no SDL code.
-    add_executable(room_problems_test problems_test.c room.c music_tab.c)
+    add_executable(room_problems_test problems_test.c room.c music_tab.c files_tab.c)
     target_link_libraries(room_problems_test PRIVATE rakit::audio rakit::ui)
     set_target_properties(room_problems_test PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME room_problems COMMAND room_problems_test)
 
     # The link from the UI sounds to the sound events, also with no audio
     # device and no window.
-    add_executable(room_ui_sounds_test ui_sounds_test.c room.c music_tab.c)
+    add_executable(room_ui_sounds_test ui_sounds_test.c room.c music_tab.c files_tab.c)
     target_include_directories(room_ui_sounds_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
     target_link_libraries(room_ui_sounds_test PRIVATE rakit::audio rakit::ui)
     set_target_properties(room_ui_sounds_test PROPERTIES LINKER_LANGUAGE CXX)
@@ -103,7 +103,7 @@ if(RAKIT_AUDIO_BUILD_TESTS)
 
     # The Music tab with the real event and sound files of the room, also with no audio device
     # and no window: the test renders the sound and moves the clock itself.
-    add_executable(room_music_tab_test music_tab_test.c room.c music_tab.c)
+    add_executable(room_music_tab_test music_tab_test.c room.c music_tab.c files_tab.c)
     target_include_directories(room_music_tab_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
     target_link_libraries(room_music_tab_test PRIVATE
         rakit::audio rakit::audio_desktop rakit::ui)
