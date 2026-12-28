@@ -11,7 +11,7 @@ mix in TOML files, and the game plays an event by name. A change to a TOML
 file applies while the game runs (hot reload). The game can also play a sound
 file by its path, with no event file.
 
-> **Status: 0.4.0.** Milestone 1 (the sound test room) and milestone 2
+> **Status: 0.5.0.** Milestone 1 (the sound test room) and milestone 2
 > (interactive music) are done. Before 1.0, each minor version can break the
 > API. See [CHANGELOG.md](CHANGELOG.md) for the changes in each release, and
 > the specs of [milestone 1](docs/specs/m1-sound-test-room.md) and

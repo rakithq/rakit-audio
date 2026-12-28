@@ -3,6 +3,68 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0003-semantic-versioning.md.
 
+## 0.5.0 (2026-12-28)
+
+The library now plays MP3 files, and a game can play a file by its path, with
+no event file. For example, a music file that the player chose:
+
+```c
+const char* path = "music/my song.mp3";
+rkau_file_play_desc play;
+memset(&play, 0, sizeof(play));
+play.struct_size = sizeof(play);
+play.path = path;
+play.path_length = strlen(path);
+rkau_instance song = 0;
+rkau_result result = rkau_file_play(context, &play, &song);
+```
+
+- **MP3 files:** they play in all load modes, in events, in the layers of music
+  and by path. The library removes the silence that LAME and FFmpeg add, so a
+  loop has no gap. Large cover pictures and damaged parts do not stop a file.
+- **Files by path:** `rkau_file_play` gives an instance, as an event does. You
+  can stop it, pause it, and read its position.
+- **The length of a sound:** `rkau_instance_get_length` gives the length in
+  seconds, and tells if it is exact, an estimate or not known. It works for
+  events too.
+- **Streams from the disk:** `rkau_desktop_streams` in the desktop helpers
+  reads long files on a thread of its own, so a game does not have to write
+  its own stream interface.
+
+The guides are in
+[docs/c-api.md](https://github.com/rakithq/rakit-audio/blob/v0.5.0/docs/c-api.md#play-a-file-by-its-path),
+[docs/event-files.md](https://github.com/rakithq/rakit-audio/blob/v0.5.0/docs/event-files.md#mp3-files)
+and [docs/getting-started.md](https://github.com/rakithq/rakit-audio/blob/v0.5.0/docs/getting-started.md#stream-music-from-the-disk).
+The [sound test room](https://github.com/rakithq/rakit-audio/tree/v0.5.0/samples/room)
+has a new Files tab: drop a sound file on the window, and it plays.
+
+A game that does not use the new parts needs no change in its code. Before
+1.0, a program works only with the minor version that it was compiled with, so
+compile the game again with the new header. If you compile the source files
+with your own build system, add the new files in `src/capi`, `src/codec`,
+`src/core` and `src/desktop`. The desktop helpers now also need the thread
+library of the system.
+
+Three things to know:
+
+- An MP3 stream with a variable bit rate and no loop starts only near a start
+  position. The first play of a looped MP3 stream with a variable bit rate, or
+  with no header of LAME or FFmpeg, starts a little later, because the library
+  counts its MP3 frames first.
+- A thread that calls `rkau_context_render` needs about 17 KB of stack for an
+  MP3 file. To leave the MP3 decoder out, set the CMake option
+  `RAKIT_AUDIO_MP3` to `OFF`.
+- The first play of an Ogg Vorbis stream starts about one update later than
+  before, because it reads the length at the end of the file. A stream that
+  cannot play now gives a warning with its path.
+
+### Features
+
+- **audio:** play a file by its path and get its length ([#60](https://github.com/rakithq/rakit-audio/pull/60))
+- **audio:** stream MP3 files ([#59](https://github.com/rakithq/rakit-audio/pull/59))
+- **audio:** play MP3 files from memory ([#58](https://github.com/rakithq/rakit-audio/pull/58))
+- **desktop:** stream files from disk ([#57](https://github.com/rakithq/rakit-audio/pull/57))
+
 ## 0.4.0 (2026-12-24)
 
 The music of a game can now follow the game. A sound designer writes a piece
